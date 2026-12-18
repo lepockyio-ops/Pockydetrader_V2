@@ -63,13 +63,13 @@ def test_wake_uses_existing_agent_by_default(tmp_path):
     """v2.44：不填 profile = 用这个账号当前的 Hermes agent，不加 -p；~/.local/bin 里的 hermes 也能找到。"""
     home = tmp_path / "home"
     (home / ".local/bin").mkdir(parents=True)
-    hb = home / ".local/bin/hermes"
+    hb = home / ".local/bin" / ("hermes.EXE" if os.name == "nt" else "hermes")
     hb.write_text("#!/bin/sh\n"); hb.chmod(0o755)
     run = FakeRun()
     env = {"HOME": str(home), "PATH": "/usr/bin", "S03_HERMES_PROFILE": "", "S03_HERMES_WORKDIR": str(tmp_path)}
     assert wake.main(["s03-ops", "每日例行"], env=env, run=run) == 0
     cmd = run.calls[0][0]
-    assert cmd[0] == str(hb) and cmd[1] == "chat" and "-p" not in cmd
+    assert Path(cmd[0]) == hb and cmd[1] == "chat" and "-p" not in cmd
     assert len(run.calls) == 1                                                          # 没填 DELIVER 不外发
     run = FakeRun()
     assert wake.main(["s03-ops", "x"], env={"S03_HERMES_BIN": "/opt/h/hermes", "S03_HERMES_WORKDIR": str(tmp_path)},
@@ -125,7 +125,7 @@ def test_alerts_runner_advances_state_and_caps_per_run(tmp_path):
 
 def test_monitor_uses_spool_or_openclaw_not_both(tmp_path):
     cfg = tmp_path / "m.toml"
-    cfg.write_text(f'[agent_spool]\nenabled = true\ndir = "{tmp_path / "q"}"\n', "utf-8")
+    cfg.write_text(f'[agent_spool]\nenabled = true\ndir = "{(tmp_path / "q").as_posix()}"\n', "utf-8")
     c = load_config(str(cfg))
     m = BinanceMonitor(MonitorConfig(journal_path=str(tmp_path / "a.jsonl"), agent_spool=c.agent_spool))
     assert isinstance(m.notifier, SpoolNotifier) and m.to_agent
@@ -158,7 +158,7 @@ def test_hermes_dispatcher_and_role_templates():
         r = (H / "roles" / f"{role}.md").read_text("utf-8")
         assert f"`{skill}`" in r and "approved" in r and "freqtrade trade" in r
         assert ("delegate_task" in r) is spawn and (("不能**再派生" in r) is (not spawn))
-    assert set(wake.ROLES) == {"s03-ops", "s03-analyst", "s03-research", "s03-review", "s03-trader"}   # v2.53：s03-trader
+    assert set(wake.ROLES) == {"s03-ops", "s03-analyst", "s03-research", "s03-review", "s03-trader", "s03-observer"}
 
 
 # ------------------------------------------------------------------ 部署
@@ -170,6 +170,7 @@ def test_install_hermes_and_switch_back(tmp_path):
                                             capture_output=True, text=True, env=e)
     r = inst()                                                                          # v2.43：默认就是 Hermes
     assert r.returncode == 0, r.stderr[-2000:]
+    assert (fr / "etc/s03/agent-level").read_text().strip() == "0"
     sd = fr / "etc/systemd/system"
     for u in ("s03-wake-daily.service", "s03-wake-weekly.service", "s03-notify-ops@.service"):
         t = (sd / f"{u}.d/hermes.conf").read_text("utf-8")

@@ -13,7 +13,8 @@
        ├─ s03-analyst 子 agent    监控告警                  只能跑 s03ft gate status / gate pause                               不再派生
        ├─ s03-research 子 agent   研究（只由 Pocky 发起）    研究副本里的 s03ft research / lab、freqtrade download-data           → 每格回测一个叶子子 agent，最多 4 个并行
        ├─ s03-review 子 agent     每周复盘                  只读 inbox、写 drafts，不执行命令                                   → 按类别派最多 4 个阅读叶子子 agent
-       └─ s03-trader 子 agent     方案切换、恢复自动暂停（v2.53，方案清单启用后）  只能跑 s03ft gate policy/status/preset/resume、status、metrics   不再派生
+       ├─ s03-trader 子 agent     模拟盘方案切换、维持记录、单独授权恢复（v2.54）  只能跑 s03ft gate policy/status/maintain/preset/resume、status、metrics   不再派生
+       └─ s03-observer 子 agent   手动观察本地快照（v2.55）  只返回 JSON，不执行命令，不再派生
 ```
 
 | 文件 | 安装到 | 作用 |

@@ -3,8 +3,9 @@
   GET  /status   只读摘要：模式、持仓（标的、入场价、止损价、剩余比例）、暂停/熔断状态、最近告警
   POST /pause    暂停新开仓（写 PAUSE_ENTRY 标记）；不撤止损、不平仓
 
-v2.53（agent 代你交易·第一阶段，用户决定 2026-12-18）：另有三个接口，只在方案清单启用时可用（monitor/agent_policy.py）：
+v2.53（agent 代你交易·第一阶段，用户决定 2026-12-18）：另有以下接口，只在方案清单启用时可用（monitor/agent_policy.py）：
   GET  /policy   方案清单、当前方案、上次切换 / 恢复时间、“别动”标记
+  POST /maintain、/wake  维持决策与唤醒记录（v2.54）
   POST /preset   {"name", "risk_scale", "reason"}：切换到你写好的方案（风险只能调低，间隔、空仓换策略等规则见 agent_policy）
   POST /resume   {"reason"}：只恢复监控“关键告警自动暂停”，原因消失足够久之后
 仍然没有下单、平仓、改风险上限、总开关的接口。
@@ -51,8 +52,10 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None):
                 self._send(404, {"error": "not allowed"})
 
         def _body(self) -> dict:
-            n = min(int(self.headers.get("Content-Length") or 0), 4096)
             try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= 4096:
+                    return {}
                 b = json.loads(self.rfile.read(n) or b"{}")
                 return b if isinstance(b, dict) else {}
             except (ValueError, AttributeError):
@@ -61,16 +64,12 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None):
         def do_POST(self):
             if not self._auth():
                 return
-            if policy is not None and self.path in ("/preset", "/resume"):
+            if policy is not None and self.path in ("/preset", "/resume", "/maintain", "/wake"):
                 b = self._body()
-                reason = str(b.get("reason", ""))[:300]
-                if not reason:
+                if not isinstance(b.get("reason"), str) or not b["reason"].strip():
                     self._send(400, {"ok": False, "error": "必须写明理由"})
                     return
-                if self.path == "/preset":
-                    res = policy.apply(str(b.get("name", ""))[:40], b.get("risk_scale", 1.0), reason)
-                else:
-                    res = policy.resume(reason)
+                res = policy.decide(self.path[1:], b)
                 self._send(200 if res.get("ok") else 409, res)
                 return
             if self.path != "/pause":

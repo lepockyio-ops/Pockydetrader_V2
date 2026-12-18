@@ -1,4 +1,4 @@
-"""agent 代你交易·第一阶段（v2.53，用户决定 2026-12-18）：agent 只能在你写好的方案之间切换。
+"""agent 代你交易·第一阶段（v2.54，限 dry-run）：agent 只能在你写好的方案之间切换。
 
   方案清单（你维护）：/etc/s03/agent-presets.json（S03_AGENT_PRESETS），root 拥有、交易用户只读
   叠加配置（本模块写）：/var/lib/s03-ft/agent-overlay.json（S03_AGENT_OVERLAY），freqtrade 启动时最后一个 -c
@@ -7,7 +7,7 @@
 
 这里只有纯逻辑（读写文件、判断能不能做），由白名单代理（monitor/gate.py）调用；agent 通过 `s03ft gate preset|resume|policy` 使用。
 用户确认的 5 条（2026-12-18，都是示例值，写在方案清单的 limits 里可改）：
-  1 方案由你写进清单就能用，记录里标注“未经验证”（verified: false）；
+  1 只在模拟环境允许使用清单中未验证的方案，记录里标注“未经验证”（verified: false）；
   2 agent 只能调低风险：单笔与总在险风险 × risk_scale，范围 [risk_scale_min（0.25）, 1]；
   3 两次切换至少隔 min_interval_h（24）小时（告警触发的切换也算）；
   4 换策略（strategy / fw_router）只在没有持仓和挂单时允许；gate、方向、槽位、风险系数随时可切（只影响新开仓）；
@@ -19,8 +19,12 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import math
+import threading
+import uuid
 from pathlib import Path
 
+LEVEL_PATH = os.environ.get("S03_AGENT_LEVEL", "/etc/s03/agent-level")
 PRESETS_PATH = os.environ.get("S03_AGENT_PRESETS", "/etc/s03/agent-presets.json")
 OVERLAY_PATH = os.environ.get("S03_AGENT_OVERLAY", "/var/lib/s03-ft/agent-overlay.json")
 STATE_PATH = os.environ.get("S03_AGENT_POLICY_STATE", "/var/lib/s03-ft/agent-policy-state.json")
@@ -49,6 +53,14 @@ def _ts(s) -> _dt.datetime | None:
         return None
 
 
+def read_level(path: str | Path) -> int:
+    """仅开放观察和第一阶段。缺失、不可读、未知或尚未实现的档位均退回观察。"""
+    try:
+        return int(Path(path).read_text("utf-8").strip() == "1")
+    except (OSError, UnicodeError):
+        return 0
+
+
 def load_presets(path: str | Path = PRESETS_PATH) -> dict:
     """读取并校验方案清单。返回 {"enabled", "limits", "presets": {名: {"overlay", "verified", "note"}}}。
     文件不存在 = 功能关闭（enabled False）；内容无效 ValueError（不让 agent 按半份清单切换）。"""
@@ -58,12 +70,19 @@ def load_presets(path: str | Path = PRESETS_PATH) -> dict:
     raw = json.loads(p.read_text("utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("方案清单必须是 JSON 对象")
-    unknown = set(raw) - {"enabled", "limits", "presets", "_说明"}
+    unknown = set(raw) - {"enabled", "allow_resume", "limits", "presets", "_说明"}
     if unknown:
         raise ValueError(f"方案清单含未知字段：{sorted(unknown)}")
-    lim = {**LIMIT_DEFAULTS, **(raw.get("limits") or {})}
+    for key in ("enabled", "allow_resume"):
+        if type(raw.get(key, False)) is not bool:
+            raise ValueError(f"{key} 必须为布尔值")
+    if not isinstance(raw.get("limits", {}), dict) or not isinstance(raw.get("presets", {}), dict):
+        raise ValueError("limits 和 presets 必须为对象")
+    lim = {**LIMIT_DEFAULTS, **raw.get("limits", {})}
     if set(lim) - set(LIMIT_DEFAULTS):
         raise ValueError(f"limits 只能含 {list(LIMIT_DEFAULTS)}")
+    if any(type(v) not in (int, float) or not math.isfinite(v) for v in lim.values()):
+        raise ValueError("limits 必须为有限数字")
     lim = {k: float(v) for k, v in lim.items()}
     if not 0 < lim["risk_scale_min"] <= 1:
         raise ValueError("limits.risk_scale_min 必须在 (0, 1] 之间（agent 只能调低风险）")
@@ -75,7 +94,9 @@ def load_presets(path: str | Path = PRESETS_PATH) -> dict:
             raise ValueError(f"方案名 {name!r} 只能用字母、数字、- 和 _（≤ 40 字）")
         if not isinstance(pr, dict) or set(pr) - {"overlay", "verified", "note"}:
             raise ValueError(f"方案 {name} 只能含 overlay / verified / note")
-        ov = pr.get("overlay") or {}
+        if type(pr.get("verified", False)) is not bool:
+            raise ValueError("verified 必须为布尔值")
+        ov = pr.get("overlay", {})
         if not isinstance(ov, dict):
             raise ValueError(f"方案 {name}：overlay 必须是对象")
         bad = set(ov) - set(PRESET_KEYS)
@@ -84,14 +105,17 @@ def load_presets(path: str | Path = PRESETS_PATH) -> dict:
         if "strategy" in ov and not isinstance(ov["strategy"], str):
             raise ValueError(f"方案 {name}：strategy 必须是策略类名")
         presets[name] = {"overlay": ov, "verified": bool(pr.get("verified", False)), "note": str(pr.get("note", ""))[:300]}
-    return {"enabled": bool(raw.get("enabled", False)), "limits": lim, "presets": presets}
+    return {"enabled": raw.get("enabled", False), "allow_resume": raw.get("allow_resume", False), "limits": lim, "presets": presets}
 
 
 def load_state(path: str | Path = STATE_PATH) -> dict:
     try:
-        return json.loads(Path(path).read_text("utf-8"))
-    except (OSError, ValueError):
+        obj = json.loads(Path(path).read_text("utf-8"))
+    except FileNotFoundError:
         return {}
+    if not isinstance(obj, dict):
+        raise ValueError("状态文件必须为对象")
+    return obj
 
 
 def write_json(path: str | Path, obj: dict) -> None:
@@ -123,12 +147,17 @@ def plan_apply(cfg: dict, name: str, risk_scale: float, state: dict, cur_overlay
         rs = float(risk_scale)
     except (TypeError, ValueError):
         return False, "风险系数必须是数字", None
-    if not lim["risk_scale_min"] - 1e-12 <= rs <= 1.0 + 1e-12:
+    if isinstance(risk_scale, bool) or not lim["risk_scale_min"] <= rs <= 1.0:
         return False, f"风险系数 {rs:g} 超出范围 [{lim['risk_scale_min']:g}, 1]（agent 只能调低风险）", None
     last = _ts(state.get("last_apply_at"))
+    if "last_apply_at" in state and last is None:
+        return False, "上次切换时间无效", None
     if last is not None and (now - last).total_seconds() < lim["min_interval_h"] * 3600:
         nxt = last + _dt.timedelta(hours=lim["min_interval_h"])
         return False, f"距上次切换不到 {lim['min_interval_h']:g} 小时（最早 {nxt.isoformat(timespec='minutes')} 可再切换）", None
+    current = cur_overlay.get("fw_agent", {}).get("risk_scale", 1.0)
+    if type(current) not in (int, float) or not 0 < current <= 1:      # v2.56：系数可在 [下限, 1] 内回升（恢复 v2.53 规则）
+        return False, "当前叠加配置的风险系数无效，需人工核对", None
     if _changes_strategy(cur_overlay, pr["overlay"]) and n_open > 0:
         return False, f"这个方案会换策略，但还有 {n_open} 笔持仓或挂单：只能在空仓时换策略", None
     ov = json.loads(json.dumps(pr["overlay"]))
@@ -136,6 +165,24 @@ def plan_apply(cfg: dict, name: str, risk_scale: float, state: dict, cur_overlay
                       "applied_at": now.isoformat(timespec="seconds")}
     tag = "" if pr["verified"] else "（未经验证）"
     return True, f"可以切换到 {name}{tag}，风险 × {rs:g}", ov
+
+
+def safety_issue(trades: list[dict], records: list[dict], now: _dt.datetime, minutes: float) -> str:
+    """所有恢复路径都检查持仓和最近告警，不能只看引发暂停的那一项。"""
+    for t in trades:
+        if t.get("is_open"):
+            if t.get("partial_stuck"):
+                return "仍有部分成交卡住的入场单"
+            if not t.get("exchange_stop"):
+                return "仍有持仓没有交易所止损单"
+    for r in records:
+        if r.get("kind") in ("auto_pause", "auto_pause_error") or (
+            r.get("kind") == "alert" and (r.get("severity") == "critical" or r.get("rule") in RESUME_RULES)
+        ):
+            when = _ts(r.get("ts"))
+            if when is None or (now - when).total_seconds() < minutes * 60:
+                return "关键告警时间不明或仍在观察期"
+    return ""
 
 
 def plan_resume(cfg: dict, records: list[dict], ft_state: str | None, bot_start, open_trades: list[dict],
@@ -151,42 +198,49 @@ def plan_resume(cfg: dict, records: list[dict], ft_state: str | None, bot_start,
         return False, "你设了“别动”标记（agent-hold），agent 不能恢复"
     if killed:
         return False, "总开关已触发：只能由你解除"
-    pauses = [r for r in records if r.get("kind") == "auto_pause" and r.get("rule") in RESUME_RULES]
+    pauses = [r for r in records if r.get("kind") in ("auto_pause", "gate_pause", "auto_pause_error", "agent_resume_intent")]
     if not pauses:
         return False, "这次暂停不是监控的关键告警自动暂停（可能是你手动暂停或重启后的初始暂停）：不能恢复"
     ap = pauses[-1]
+    if ap.get("kind") != "auto_pause" or ap.get("rule") not in RESUME_RULES or ap.get("was_running") is not True:
+        return False, "无法确认当前暂停由运行中的监控触发，需人工处理"
     t_ap, t_start = _ts(ap.get("ts")), _ts(bot_start)
     if t_ap is None or t_start is None or t_ap < t_start:
         return False, "freqtrade 在自动暂停之后重启过（或时间不明）：现在的暂停算初始暂停，不能恢复"
     t_res = _ts(state.get("last_resume_at"))
+    if "last_resume_at" in state and t_res is None:
+        return False, "恢复记录无效"
     if t_res is not None and t_res >= t_ap:
         return False, "这次自动暂停之后已经恢复过一次；之后的暂停不是自动暂停：不能恢复"
-    same = [r for r in records if r.get("kind") == "alert" and r.get("rule") == ap.get("rule") and _ts(r.get("ts"))]
-    last_alert = max([_ts(r.get("ts")) for r in same] + [t_ap])
-    clear = (now - last_alert).total_seconds() / 60
-    if clear < lim["resume_clear_min"]:
-        return False, f"{ap.get('rule')} 最近一次出现在 {clear:.0f} 分钟前，不到 {lim['resume_clear_min']:g} 分钟"
-    if ap.get("rule") == "stop_missing":
-        miss = [t.get("pair") for t in open_trades if t.get("is_open") and not t.get("exchange_stop")]
-        if miss:
-            return False, f"仍有持仓没有交易所止损单：{miss}"
-    if ap.get("rule") == "entry_partial_stuck":
-        stuck = [t.get("pair") for t in open_trades if t.get("is_open") and t.get("partial_stuck")]
-        if stuck:
-            return False, f"仍有部分成交卡住的入场单：{stuck}"
-    return True, f"可以恢复：{ap.get('rule')} 已消失 {clear:.0f} 分钟"
+    issue = safety_issue(open_trades, records, now, lim["resume_clear_min"])
+    if issue:
+        return False, issue
+    return True, f"可以恢复：{ap['rule']} 已过观察期"
 
 
 # ---------------------------------------------------------------------- 白名单代理用的服务
 def trade_views(trades: list[dict]) -> list[dict]:
     """freqtrade /status → 恢复判断要看的字段：是否有交易所止损单、是否有部分成交卡住的入场单。"""
     out = []
-    for t in trades or []:
+    if not isinstance(trades, list):
+        raise ValueError("持仓数据缺失")
+    for t in trades:
+        if type(t.get("is_open")) is not bool:
+            raise ValueError("持仓状态未知")
         if not t.get("is_open"):
             continue
         side = "sell" if t.get("is_short") else "buy"
-        orders = t.get("orders") or []
-        held = t.get("amount") is None or float(t.get("amount") or 0) > 0
+        orders = t.get("orders")
+        amount = float(t["amount"])
+        if not isinstance(orders, list) or not math.isfinite(amount) or amount < 0 or isinstance(t["amount"], bool):
+            raise ValueError("持仓数据无效")
+        held = amount > 0
+        for o in orders:
+            if type(o.get("is_open")) is not bool or not o.get("ft_order_side"):
+                raise ValueError("订单状态不明确")
+            if o["is_open"] and o["ft_order_side"] == side and (
+                    not math.isfinite(float(o["filled"])) or float(o["filled"]) < 0):
+                raise ValueError("成交数量无效")
         has_stop = any(o.get("ft_order_side") == "stoploss" and o.get("is_open") for o in orders)
         partial = any(o.get("ft_order_side") == side and o.get("is_open") and float(o.get("filled") or 0) > 0 for o in orders)
         out.append({"pair": t.get("pair"), "is_open": True, "exchange_stop": has_stop or not held, "partial_stuck": partial})
@@ -197,9 +251,11 @@ class PolicyService:
     """ft：有 get(path) / post(path) 的 freqtrade API 客户端；journal：有 write / read 的监控日志。"""
 
     def __init__(self, ft, journal, presets_path=None, overlay_path=None, state_path=None, hold_path=None,
-                 kill_path=None, wait_s: float = 90.0, sleep=None):
+                 kill_path=None, wait_s: float = 90.0, sleep=None, level_path=None):
         import time as _time
         self.ft, self.j = ft, journal
+        self.level_path = level_path or LEVEL_PATH
+        self.lock = threading.Lock()
         self.presets_path = presets_path or PRESETS_PATH
         self.overlay_path = overlay_path or OVERLAY_PATH
         self.state_path = state_path or STATE_PATH
@@ -208,10 +264,24 @@ class PolicyService:
         self.wait_s, self.sleep = wait_s, sleep or _time.sleep
 
     def _hold(self) -> bool:
-        return Path(self.hold_path).exists()
+        try:
+            Path(self.hold_path).lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return True
 
     def _killed(self) -> bool:
-        return bool(load_state(self.kill_path).get("killed"))
+        try:
+            obj = json.loads(Path(self.kill_path).read_text("utf-8"))
+            # v2.56：框架平时写的状态文件没有 killed 字段（只有日期、起始权益等），只有 killed 为真才算触发；
+            # 文件损坏或不是对象仍按已触发处理。
+            return not isinstance(obj, dict) or bool(obj.get("killed"))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError):
+            return True
 
     def _overlay(self) -> dict:
         return load_state(self.overlay_path)
@@ -221,23 +291,86 @@ class PolicyService:
             cfg = load_presets(self.presets_path)
         except (ValueError, OSError) as e:
             return {"ok": False, "error": f"方案清单无效：{e}"}
-        st, ov = load_state(self.state_path), self._overlay()
         try:
-            ft_state = str(self.ft.get("show_config").get("state") or "").lower()
+            st, ov = load_state(self.state_path), self._overlay()
+        except (OSError, ValueError):
+            return {"ok": False, "error": "状态文件不可读"}
+        level = read_level(self.level_path)
+        try:
+            show = self.ft.get("show_config")
+            ft_state = str(show.get("state") or "").lower()
         except Exception:                                            # noqa: BLE001
-            ft_state = None
-        aps = [r for r in self.j.read() if r.get("kind") == "auto_pause" and r.get("rule") in RESUME_RULES]
+            ft_state, show = None, {}
+        aps = [r for r in self.j.read() if r.get("kind") in ("auto_pause", "gate_pause", "auto_pause_error", "agent_resume_intent")]
         t_res = _ts(st.get("last_resume_at"))
-        pending = bool(cfg["enabled"] and ft_state == "paused" and aps and not self._hold()
+        allowed = not self._guard(cfg, show) and ft_state in ("running", "paused")
+        pending = bool(allowed and cfg.get("allow_resume") and ft_state == "paused" and aps
+                       and aps[-1].get("kind") == "auto_pause" and aps[-1].get("was_running") is True
                        and (t_res is None or (_ts(aps[-1].get("ts")) or t_res) > t_res))
         return {"ok": True, "enabled": cfg["enabled"], "hold": self._hold(), "limits": cfg["limits"],
-                "ft_state": ft_state, "auto_pause_pending": pending,
+                "ft_state": ft_state, "auto_pause_pending": pending, "agent_level": level,
+                "can_apply": bool(allowed),
+                "allow_resume": bool(allowed and cfg.get("allow_resume")),
                 "last_auto_pause": {k: aps[-1].get(k) for k in ("ts", "rule", "coin")} if aps else None,
                 "presets": {k: {"verified": v["verified"], "note": v["note"], "keys": sorted(v["overlay"])}
                             for k, v in cfg["presets"].items()},
                 "current": ov.get("fw_agent"), "last_apply_at": st.get("last_apply_at"), "last_resume_at": st.get("last_resume_at")}
 
-    def apply(self, name: str, risk_scale: float, reason: str, now: _dt.datetime | None = None) -> dict:
+    def _guard(self, cfg: dict, show: dict, resume: bool = False) -> str:
+        if not cfg["enabled"] or read_level(self.level_path) != 1:
+            return "当前只允许观察"
+        if self._hold() or self._killed():
+            return "别动标记或总开关阻止操作"
+        if show.get("dry_run") is not True or show.get("runmode") == "live":
+            return "v2.54 只允许模拟盘，运行模式不明也拒绝"
+        if not self.j.fresh(_now().timestamp()):
+            return "监控或行情过期，需人工核对"
+        if resume and not cfg.get("allow_resume"):
+            return "未单独授权恢复"
+        return ""
+
+    def decide(self, action: str, body: dict, now: _dt.datetime | None = None) -> dict:
+        """唯一写入口。先记请求，完成后按同一 id 记结果。代理是单进程多线程。"""
+        reason = body.get("reason")
+        confidence = body.get("confidence")
+        evidence = body.get("evidence", "")
+        wake = body.get("wake_id", "")
+        if action != "wake" and (not isinstance(evidence, str) or not evidence.strip() or confidence is None):
+            return {"ok": False, "error": "唤醒决策须填写依据和置信度"}
+        if (action not in ("preset", "resume", "maintain", "wake")
+                or not isinstance(reason, str) or not reason.strip() or len(reason) > 300
+                or not isinstance(evidence, str) or len(evidence) > 600
+                or not isinstance(wake, str) or not wake.strip() or len(wake) > 64
+                or (confidence is not None and (type(confidence) not in (int, float) or not 0 <= confidence <= 1))):
+            return {"ok": False, "error": "决策参数无效"}
+        name, risk = body.get("name", ""), body.get("risk_scale", 1.0)
+        if not isinstance(name, str) or len(name) > 40 or type(risk) not in (int, float) or not 0 < risk <= 1:
+            return {"ok": False, "error": "方案或风险系数无效"}
+        uid = uuid.uuid4().hex
+        with self.lock:
+            try:
+                self.j.write("agent_wake" if action == "wake" else "agent_decision",
+                             decision_id=uid, wake_id=wake, action=action, agent_level=read_level(self.level_path),
+                             reason=reason.strip(), evidence=evidence, confidence=confidence,
+                             preset=name or None, risk_scale=risk if action == "preset" else None)
+                if action == "wake":
+                    return {"ok": True, "wake_id": wake}
+                if action == "preset":
+                    result = self._apply(name, risk, reason, now)
+                elif action == "resume":
+                    result = self._resume(reason, now)
+                else:
+                    result = {"ok": True, "note": "维持"}
+            except Exception as exc:
+                result = {"ok": False, "error": f"操作中断，需核对状态：{type(exc).__name__}"}
+            try:
+                self.j.write("agent_decision_result", decision_id=uid, wake_id=wake, ok=result["ok"],
+                             detail=result.get("error") or result.get("note", ""))
+            except (ValueError, OSError):
+                return {"ok": False, "error": "审计日志异常，请核对状态，禁止自动重试"}
+            return {**result, "decision_id": uid}
+
+    def _apply(self, name: str, risk_scale: float, reason: str, now: _dt.datetime | None = None) -> dict:
         try:
             cfg = load_presets(self.presets_path)
         except (ValueError, OSError) as e:
@@ -247,12 +380,22 @@ class PolicyService:
         except Exception as e:                                       # noqa: BLE001
             return {"ok": False, "error": f"freqtrade API 不可用：{type(e).__name__}"}
         prev_state = str(show.get("state") or "").lower()
-        n_open = sum(1 for t in trades or [] if t.get("is_open"))
+        issue = self._guard(cfg, show)
+        if issue or prev_state not in ("running", "paused"):
+            return {"ok": False, "error": issue or "当前状态不可切换"}
+        views = trade_views(trades)
+        n_open = len(views)
+        if prev_state == "running":
+            issue = safety_issue(views, self.j.read(), now or _now(), cfg["limits"]["resume_clear_min"])
+            if issue:
+                return {"ok": False, "error": issue}
         st, cur = load_state(self.state_path), self._overlay()
         ok, why, ov = plan_apply(cfg, name, risk_scale, st, cur, n_open, self._hold(), now)
         if not ok:
             self.j.write("agent_preset_refused", preset=name, risk_scale=risk_scale, reason=reason, why=why)
             return {"ok": False, "error": why}
+        if load_presets(self.presets_path) != cfg or self._guard(cfg, show):
+            return {"ok": False, "error": "权限已变更"}
         write_json(self.overlay_path, ov)
         now = now or _now()
         st.update(last_apply_at=now.isoformat(timespec="seconds"), last_preset=name, previous_overlay=cur)
@@ -260,11 +403,14 @@ class PolicyService:
         self.j.write("agent_preset", preset=name, risk_scale=float(risk_scale), verified=ov["fw_agent"]["verified"],
                      reason=reason, previous=(cur.get("fw_agent") or {}).get("preset"), prev_state=prev_state)
         back = self._reload(prev_state)
-        if not back["ok"]:                                           # 新配置没能起来：退回上一份叠加配置
+        if not back["ok"] and not back.get("paused"):  # 新配置没能起来：退回上一份叠加配置
             write_json(self.overlay_path, cur)
             self.j.write("agent_preset_rollback", preset=name, error=back["error"])
-            self._reload(prev_state)
-            return {"ok": False, "error": f"freqtrade 没能用新方案启动，已退回上一份方案：{back['error']}"}
+            rollback = self._reload("paused")
+            msg = "已退回上一份方案并暂停" if rollback["ok"] else "已还原文件，运行状态未知，需人工核对"
+            return {"ok": False, "error": f"{msg}：{back['error']}"}
+        if not back["ok"]:
+            return back
         return {"ok": True, "note": why, "state": back.get("state")}
 
     def _reload(self, prev_state: str) -> dict:
@@ -287,15 +433,34 @@ class PolicyService:
         else:
             return {"ok": False, "error": f"{self.wait_s:g} 秒内没有重新起来"}
         try:
-            if prev_state == "running" and state != "running":
-                self.ft.post("start")
-            elif prev_state in ("paused", "stopped") and state == "running":
-                self.ft.post("stopentry")
+            if state not in ("running", "paused"):
+                return {"ok": False, "error": "重载状态未知"}
+            if prev_state == "paused":
+                if state == "running":
+                    self.ft.post("stopentry")
+            else:
+                cfg = load_presets(self.presets_path)
+                show = self.ft.get("show_config")
+                views = trade_views(self.ft.get("status"))
+                records = self.j.read()
+                issue = safety_issue(views, records, _now(), cfg["limits"]["resume_clear_min"])
+                last = next((r for r in reversed(records) if r.get("kind") in
+                             ("agent_preset", "gate_pause", "auto_pause", "auto_pause_error")), {})
+                if last.get("kind") != "agent_preset" or show.get("state") != state:
+                    issue = "重载期间发生暂停或状态变化"
+                # v2.56：切换后回到切换前的运行状态不算“恢复暂停”，不要求 allow_resume（恢复 v2.53 规则）；其余检查照旧。
+                issue = self._guard(cfg, show) or issue
+                if issue:
+                    if state == "running":
+                        self.ft.post("stopentry")
+                    return {"ok": False, "paused": True, "error": "新配置已加载，保持暂停：" + issue}
+                if state == "paused":
+                    self.ft.post("start")
         except Exception as e:                                       # noqa: BLE001
             return {"ok": False, "error": f"恢复切换前的状态失败：{type(e).__name__}"}
         return {"ok": True, "state": prev_state or state}
 
-    def resume(self, reason: str, now: _dt.datetime | None = None) -> dict:
+    def _resume(self, reason: str, now: _dt.datetime | None = None) -> dict:
         try:
             cfg = load_presets(self.presets_path)
         except (ValueError, OSError) as e:
@@ -304,12 +469,20 @@ class PolicyService:
             show, trades, health = self.ft.get("show_config"), self.ft.get("status"), self.ft.get("health")
         except Exception as e:                                       # noqa: BLE001
             return {"ok": False, "error": f"freqtrade API 不可用：{type(e).__name__}"}
+        issue = self._guard(cfg, show, resume=True)
+        if issue:
+            return {"ok": False, "error": issue}
         st = load_state(self.state_path)
         ok, why = plan_resume(cfg, self.j.read(), show.get("state"), health.get("bot_startup_ts"), trade_views(trades),
                               self._hold(), self._killed(), st, now)
         if not ok:
             self.j.write("agent_resume_refused", reason=reason, why=why)
             return {"ok": False, "error": why}
+        current = self.ft.get("show_config")
+        if (current.get("state") != "paused" or load_presets(self.presets_path) != cfg
+                or self._guard(cfg, current, resume=True)):
+            return {"ok": False, "error": "权限或运行状态已变更"}
+        self.j.write("agent_resume_intent", reason=reason)
         try:
             self.ft.post("start")
         except Exception as e:                                       # noqa: BLE001

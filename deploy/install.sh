@@ -130,6 +130,7 @@ PY
 fi
 if newfile "$E/monitor.toml"; then install -m 0644 "$SRC/monitor/monitor.example.toml" "$E/monitor.toml"; fi
 # v2.53：agent 方案清单（默认 enabled false = 不启用）；只有 root 能改，交易用户和代理只读
+if newfile "$E/agent-level"; then printf '0\n' > "$E/agent-level"; chmod 0644 "$E/agent-level"; fi
 if newfile "$E/agent-presets.json"; then install -m 0644 "$SRC/deploy/agent/agent-presets.example.json" "$E/agent-presets.json"; fi
 if newfile "$E/ft-trader.env"; then
   APIU="s03api"; APIP="$(rand)"

@@ -3,6 +3,7 @@
 
   s03-hermes-wake <任务类型> <消息>         任务类型：s03-ops / s03-analyst / s03-review / s03-research / s03-trader
   s03-hermes-wake <任务类型> @<文件>        消息从文件读（告警队列用）
+  s03-hermes-wake s03-observer <唤醒编号>   仅手动。输入为本地未判断快照，返回经校验的模拟判断，不外发通知。
 
 做的事：cd 到 S03_HERMES_WORKDIR（root 拥有，内有 AGENTS.md），用你已经装好的 Hermes agent 跑一次 chat --oneshot
 （v2.44：S03_HERMES_PROFILE 留空 = 这个账号当前的 agent，不加 -p；填了才用 -p <profile>），
@@ -10,17 +11,22 @@
 消息经标准输入传给 Hermes（--query-file -），不经过 shell。失败只返回非 0，不影响交易服务。
 """
 import os
+import json
+import uuid
 import shutil
 import subprocess
 import sys
 
-ROLES = ("s03-ops", "s03-analyst", "s03-review", "s03-research", "s03-trader")   # v2.53：s03-trader
+ROLES = ("s03-ops", "s03-analyst", "s03-review", "s03-research", "s03-trader", "s03-observer")
 TOOLSETS = "terminal,file,delegation,skills,todo"
 MAX_MSG = 8000
 MAX_SEND = 3500
 
 
 def build_prompt(role: str, msg: str) -> str:
+    if role == "s03-observer":
+        return ("任务类型：s03-observer\n按 AGENTS.md 调度，不执行命令。把以下完整快照交给观察员。"
+                "最终只返回观察员的单个 JSON 对象，不加 Markdown 或解释。\n" + msg)
     return (f"任务类型：{role}\n你是调度者：按 AGENTS.md 的固定流程，读 roles/{role}.md 全文作为 context，"
             f"用 delegate_task 交给一个 {role} 子 agent 完成，自己不执行命令。\n\n{msg[:MAX_MSG]}")
 
@@ -47,18 +53,65 @@ def main(argv=None, env=None, run=subprocess.run) -> int:
         print(__doc__)
         return 2
     role, msg = argv[0], " ".join(argv[1:])
+    observer = role == "s03-observer"
+    if observer:
+        # 观察员只获快照，不允许通过 @文件传入自由文本，也不调用 gate。
+        if len(argv) != 2 or not msg or msg.startswith(("@", "-")):
+            return 2
+        wake_id = msg
+        market = [env.get("S03FT_BIN", "/usr/local/bin/s03ft"), "market"]
+        try:
+            review = run([*market, "review", "--wake-id", wake_id], env=env,
+                         capture_output=True, text=True, timeout=30)
+            if review.returncode:
+                return 1
+            record, = json.loads(review.stdout)["records"]
+            if record["decision"] is not None or record["snapshot"]["executable"] is not False:
+                return 1
+            msg = json.dumps({"snapshot_id": record["snapshot_id"], "snapshot": record["snapshot"]},
+                             ensure_ascii=False, allow_nan=False)
+        except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
+            print("需提供仅含一份未判断快照的唤醒编号")
+            return 1
+    source = "regime_change" if msg.startswith("@") else ("check" if msg.startswith("有待恢复") else "daily")
     if msg.startswith("@"):
         with open(msg[1:], encoding="utf-8", errors="replace") as f:
             msg = f.read()
+    if role == "s03-trader":
+        wake_id = uuid.uuid4().hex
+        try:
+            logged = run([env.get("S03FT_BIN", "/usr/local/bin/s03ft"), "gate", "wake", "--wake-id", wake_id, source],
+                         capture_output=True, text=True, timeout=30)
+            if logged.returncode or json.loads(logged.stdout).get("wake_id") != wake_id:
+                return 1
+        except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+            return 1
+        msg = f"唤醒编号 {wake_id}，本次决策必须带 --wake-id {wake_id}。\n{msg}"
     workdir = env.get("S03_HERMES_WORKDIR", "/srv/s03-agent")
     timeout = int(env.get("S03_HERMES_TIMEOUT_S", "1800"))
     try:
-        r = run(hermes_cmd(env, "chat", "--oneshot", "-Q", "--toolsets", TOOLSETS, "--query-file", "-"),
+        toolsets = "file,delegation" if observer else TOOLSETS
+        r = run(hermes_cmd(env, "chat", "--oneshot", "-Q", "--toolsets", toolsets, "--query-file", "-"),
                 input=build_prompt(role, msg), capture_output=True, text=True, cwd=workdir, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"hermes 未运行完成：{type(e).__name__}")
         return 1
     out = (r.stdout or "").strip()
+    if observer:
+        if r.returncode:
+            print("观察未完成，保留缺报状态")
+            return 1
+        try:
+            # 不修补或重写模型原文。编号和结构由本地 CLI 再核验。
+            if json.loads(out)["snapshot_id"] != record["snapshot_id"]:
+                return 1
+            saved = run([*market, "observe", "--wake-id", wake_id], input=out, env=env,
+                        capture_output=True, text=True, timeout=30)
+            print(saved.stdout)
+            return saved.returncode
+        except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
+            print("观察响应无效或写入状态未知，先核对本地记录")
+            return 1
     print(out[-4000:])
     if r.returncode != 0:
         print(f"hermes 退出码 {r.returncode}：{(r.stderr or '')[-500:]}")
