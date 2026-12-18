@@ -1,8 +1,8 @@
-# Pockydetrader · Fool（v2.53，已封存）
+# Pockydetrader_V2 · Learner（第二阶段，基于 Fool v2.53）
 
-> **本仓库已封存（2026-12-18，用户决定）**：版本 Fool = v2.53，标签 `fool`。后续开发（第二阶段，版本 Learner）在新仓库 https://github.com/lepockyio-ops/Learner 进行；这里不再更新。
+> **版本 Learner（2026-12-18，用户决定）**：本仓库从旧仓库 [Pockydetrader](https://github.com/lepockyio-ops/Pockydetrader) 的完整历史继续，起点是版本 Fool（v2.53）。第二阶段（agent 交易计划等）在这里开发，版本号接着 v2.x 往下编；旧仓库保留 Fool 版本。
 
-基于 [freqtrade](https://www.freqtrade.io/) 2026.11 的永续合约自动交易框架，覆盖加密货币与交易所的美股永续。仓库地址：https://github.com/lepockyio-ops/Pockydetrader
+基于 [freqtrade](https://www.freqtrade.io/) 2026.11 的永续合约自动交易框架，覆盖加密货币与交易所的美股永续。仓库地址：https://github.com/lepockyio-ops/Pockydetrader_V2
 
 **运行方式**：框架按五层运行（详见第 1 节）。
 
@@ -244,7 +244,7 @@ flowchart TB
 **密钥规则**：交易所 Key 只放在服务器上 root 0600 的 `/etc/s03/ft-trader.env`。不写进仓库，也不贴进任何聊天（包括发给 AI）。
 
 ```bash
-git clone https://github.com/lepockyio-ops/Pockydetrader.git && cd Pockydetrader
+git clone https://github.com/lepockyio-ops/Pockydetrader_V2.git Pockydetrader && cd Pockydetrader
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[trade,test]"                     # freqtrade 2026.11 与统一命令 s03ft
 pytest -q                                          # 约 630 个测试；没有本地行情数据时少数回测测试会跳过

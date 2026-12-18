@@ -30,7 +30,7 @@
 
 ```bash
 # 在服务器上（Ubuntu / Debian，已按官方方式装好 OpenClaw，用户名 openclaw）
-git clone https://github.com/lepockyio-ops/Pockydetrader.git Pockydetrader && cd Pockydetrader
+git clone https://github.com/lepockyio-ops/Pockydetrader_V2.git Pockydetrader && cd Pockydetrader
 sudo bash deploy/install.sh                     # 可重复运行；不会覆盖已有的密钥与配置；加 --with-news 启用新闻采集（可选）
 sudo nano /etc/s03/ft-trader.env                # 填交易所 API Key（默认配置是 Binance；不开提现、限制 IP）
 sudo nano /etc/s03/heartbeat.env                # 填另一台机器上的心跳地址
