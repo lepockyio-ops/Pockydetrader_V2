@@ -156,8 +156,8 @@ def plan_apply(cfg: dict, name: str, risk_scale: float, state: dict, cur_overlay
         nxt = last + _dt.timedelta(hours=lim["min_interval_h"])
         return False, f"距上次切换不到 {lim['min_interval_h']:g} 小时（最早 {nxt.isoformat(timespec='minutes')} 可再切换）", None
     current = cur_overlay.get("fw_agent", {}).get("risk_scale", 1.0)
-    if type(current) not in (int, float) or not 0 < current <= 1 or rs > current:
-        return False, "风险系数无效或高于当前值，恢复风险须人工决定", None
+    if type(current) not in (int, float) or not 0 < current <= 1:      # v2.56：系数可在 [下限, 1] 内回升（恢复 v2.53 规则）
+        return False, "当前叠加配置的风险系数无效，需人工核对", None
     if _changes_strategy(cur_overlay, pr["overlay"]) and n_open > 0:
         return False, f"这个方案会换策略，但还有 {n_open} 笔持仓或挂单：只能在空仓时换策略", None
     ov = json.loads(json.dumps(pr["overlay"]))
@@ -275,7 +275,9 @@ class PolicyService:
     def _killed(self) -> bool:
         try:
             obj = json.loads(Path(self.kill_path).read_text("utf-8"))
-            return not isinstance(obj, dict) or obj.get("killed") is not False
+            # v2.56：框架平时写的状态文件没有 killed 字段（只有日期、起始权益等），只有 killed 为真才算触发；
+            # 文件损坏或不是对象仍按已触发处理。
+            return not isinstance(obj, dict) or bool(obj.get("killed"))
         except FileNotFoundError:
             return False
         except (OSError, ValueError):
@@ -307,7 +309,7 @@ class PolicyService:
                        and (t_res is None or (_ts(aps[-1].get("ts")) or t_res) > t_res))
         return {"ok": True, "enabled": cfg["enabled"], "hold": self._hold(), "limits": cfg["limits"],
                 "ft_state": ft_state, "auto_pause_pending": pending, "agent_level": level,
-                "can_apply": bool(allowed and (ft_state == "paused" or cfg.get("allow_resume"))),
+                "can_apply": bool(allowed),
                 "allow_resume": bool(allowed and cfg.get("allow_resume")),
                 "last_auto_pause": {k: aps[-1].get(k) for k in ("ts", "rule", "coin")} if aps else None,
                 "presets": {k: {"verified": v["verified"], "note": v["note"], "keys": sorted(v["overlay"])}
@@ -383,8 +385,6 @@ class PolicyService:
             return {"ok": False, "error": issue or "当前状态不可切换"}
         views = trade_views(trades)
         n_open = len(views)
-        if prev_state == "running" and not cfg.get("allow_resume"):
-            return {"ok": False, "error": "运行中重载需要恢复授权，请人工暂停后再切换"}
         if prev_state == "running":
             issue = safety_issue(views, self.j.read(), now or _now(), cfg["limits"]["resume_clear_min"])
             if issue:
@@ -448,7 +448,8 @@ class PolicyService:
                              ("agent_preset", "gate_pause", "auto_pause", "auto_pause_error")), {})
                 if last.get("kind") != "agent_preset" or show.get("state") != state:
                     issue = "重载期间发生暂停或状态变化"
-                issue = self._guard(cfg, show, resume=state == "paused") or issue
+                # v2.56：切换后回到切换前的运行状态不算“恢复暂停”，不要求 allow_resume（恢复 v2.53 规则）；其余检查照旧。
+                issue = self._guard(cfg, show) or issue
                 if issue:
                     if state == "running":
                         self.ft.post("stopentry")

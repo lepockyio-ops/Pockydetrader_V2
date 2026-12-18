@@ -88,7 +88,7 @@ def test_string_false_cannot_enable(tmp_path, key):
         AP.load_presets(p)
 
 
-@pytest.mark.parametrize("fault", ["hold", "kill", "level", "alert", "partial", "permit"])
+@pytest.mark.parametrize("fault", ["hold", "kill", "level", "alert", "partial", "disable"])
 def test_reload_never_bypasses_new_blocker(tmp_path, fault):
     s = svc(tmp_path, FakeFt())
     def change(seconds):
@@ -100,8 +100,8 @@ def test_reload_never_bypasses_new_blocker(tmp_path, fault):
             Path(s.level_path).write_text("0", "utf-8")
         elif fault == "alert":
             s.j.write("gate_pause")
-        elif fault == "permit":
-            presets(tmp_path, enabled=True, allow_resume=False)
+        elif fault == "disable":
+            presets(tmp_path, enabled=False, allow_resume=True)
         else:
             s.ft.trades = [{"is_open": True, "amount": 0, "orders": [
                 {"ft_order_side": "buy", "filled": 1, "is_open": True}]}]
@@ -110,11 +110,13 @@ def test_reload_never_bypasses_new_blocker(tmp_path, fault):
     assert s.ft.calls == ["reload_config"] and s.ft.state == "paused"
 
 
-def test_risk_cannot_go_up_after_cooldown(tmp_path):
+def test_risk_can_go_back_up_within_range_after_cooldown(tmp_path):
+    """v2.56（用户决定 2026-12-18）：恢复 v2.53 规则，系数可在 [下限, 1] 内回升；间隔与上限照旧。"""
     s = service(tmp_path)
     assert s.decide("preset", REQUEST, NOW)["ok"]
-    assert not s.decide("preset", dict(REQUEST, risk_scale=1), NOW + dt.timedelta(days=2))["ok"]
-    assert s.ft.calls == ["reload_config"]
+    assert not s.decide("preset", dict(REQUEST, risk_scale=1), NOW + dt.timedelta(hours=1))["ok"]   # 间隔不到
+    assert s.decide("preset", dict(REQUEST, risk_scale=1), NOW + dt.timedelta(days=2))["ok"]
+    assert not s.decide("preset", dict(REQUEST, risk_scale=1.2), NOW + dt.timedelta(days=4))["ok"]  # 超过 1
 
 
 def test_concurrent_requests_consume_pause_once(tmp_path):
@@ -207,9 +209,38 @@ def test_decision_requires_trace(tmp_path, missing):
     assert not s.ft.calls
 
 
-def test_no_implicit_restart_without_permission(tmp_path):
+def test_switch_while_running_without_resume_permission(tmp_path):
+    """v2.56（用户决定 2026-12-18）：运行中切换方案不要求 allow_resume（恢复 v2.53 规则），重载后回到运行。"""
     s = svc(tmp_path, FakeFt("running"))
     presets(tmp_path, enabled=True, allow_resume=False)
-    assert not s.status()["can_apply"]
-    assert not s.decide("preset", REQUEST)["ok"]
-    assert not Path(s.overlay_path).exists() and not s.ft.calls
+    assert s.status()["can_apply"]
+    assert s.decide("preset", REQUEST)["ok"]
+    assert s.ft.calls == ["reload_config", "start"] and s.ft.state == "running"
+
+
+def test_switch_while_paused_never_starts_without_permission(tmp_path):
+    s = svc(tmp_path, FakeFt("paused"))
+    presets(tmp_path, enabled=True, allow_resume=False)
+    assert s.decide("preset", REQUEST)["ok"]
+    assert "start" not in s.ft.calls and s.ft.state == "paused"
+
+
+@pytest.mark.parametrize("content,killed", [
+    (None, False),                                                             # 文件不存在：总开关没开
+    ({"day": "2026-12-18", "start_equity": 1000.0, "last_equity": 990.0}, False),   # 框架平时写的格式，没有 killed 字段
+    ({"killed": False}, False),
+    ({"killed": True}, True),
+    ("[]", True),                                                              # 不是对象
+    ("{bad", True),                                                            # 损坏
+])
+def test_kill_file_without_killed_field_is_not_triggered(tmp_path, content, killed):
+    s = svc(tmp_path, FakeFt("paused"))
+    p = Path(s.kill_path)
+    if p.exists():
+        p.unlink()
+    if isinstance(content, dict):
+        AP.write_json(p, content)
+    elif content is not None:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, "utf-8")
+    assert s._killed() is killed
