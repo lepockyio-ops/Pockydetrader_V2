@@ -91,7 +91,7 @@ def test_plan_apply_rules(tmp_path):
 
 # ------------------------------------------------------------------ 恢复规则
 def _records(ap_min_ago=60, alert_min_ago=None, rule="stop_missing"):
-    r = [{"ts": iso(NOW - dt.timedelta(minutes=ap_min_ago)), "kind": "auto_pause", "rule": rule, "coin": "KORU"}]
+    r = [{"ts": iso(NOW - dt.timedelta(minutes=ap_min_ago)), "kind": "auto_pause", "was_running": True, "rule": rule, "coin": "KORU"}]
     if alert_min_ago is not None:
         r.append({"ts": iso(NOW - dt.timedelta(minutes=alert_min_ago)), "kind": "alert", "rule": rule, "coin": "KORU"})
     return r
@@ -132,7 +132,7 @@ class FakeFt:
         if path == "show_config":
             if self.state == "dead":
                 raise RuntimeError("down")
-            return {"state": self.state}
+            return {"state": self.state, "dry_run": True}
         if path == "status":
             return self.trades
         if path == "health":
@@ -156,6 +156,9 @@ class FakeJournal:
     def __init__(self, records=()):
         self.records = list(records)
 
+    def fresh(self, now):
+        return True
+
     def write(self, kind, **kw):
         self.records.append({"ts": iso(NOW), "kind": kind, **kw})
 
@@ -163,25 +166,29 @@ class FakeJournal:
         return list(self.records)
 
 
+META = {"wake_id": "test", "evidence": "模拟状态", "confidence": 0.5}
+
+
 def svc(tmp_path, ft, journal=None, enabled=True, hold=False):
-    p = presets(tmp_path, enabled=enabled)
+    p = presets(tmp_path, enabled=enabled, allow_resume=True)
+    (tmp_path / "level").write_text("1", "utf-8")
     if hold:
         (tmp_path / "hold").write_text("", "utf-8")
     return AP.PolicyService(ft, journal or FakeJournal(), presets_path=p, overlay_path=tmp_path / "overlay.json",
                             state_path=tmp_path / "state.json", hold_path=tmp_path / "hold", kill_path=tmp_path / "kill.json",
-                            wait_s=9, sleep=lambda s: None)
+                            wait_s=9, sleep=lambda s: None, level_path=tmp_path / "level")
 
 
 def test_apply_writes_overlay_and_restores_running(tmp_path):
     ft = FakeFt("running")
     s = svc(tmp_path, ft)
-    r = s.apply("short-only-downtrend", 0.5, "BTC 转为下跌", NOW)
+    r = s.decide("preset", {**META, "name": "short-only-downtrend", "risk_scale": 0.5, "reason": "BTC 转为下跌"}, NOW)
     assert r["ok"], r
     ov = json.loads((tmp_path / "overlay.json").read_text("utf-8"))
     assert ov["fw_agent"]["preset"] == "short-only-downtrend" and ov["fw_agent"]["risk_scale"] == 0.5
     assert ft.calls == ["reload_config", "start"] and ft.state == "running"      # 重载后按原状态继续运行
-    assert s.j.records[-1]["kind"] == "agent_preset" and s.j.records[-1]["reason"] == "BTC 转为下跌"
-    r2 = s.apply("base", 1.0, "再切一次", NOW + dt.timedelta(hours=1))
+    assert s.j.records[-2]["kind"] == "agent_preset" and s.j.records[-2]["reason"] == "BTC 转为下跌"
+    r2 = s.decide("preset", {**META, "name": "base", "risk_scale": 1.0, "reason": "再切一次"}, NOW + dt.timedelta(hours=1))
     assert not r2["ok"] and "24" in r2["error"]                                   # 间隔不够
 
 
@@ -189,13 +196,13 @@ def test_apply_keeps_pause_and_rolls_back_on_failure(tmp_path):
     ft = FakeFt("paused")
     ft.initial = "running"                                                       # 服务器 initial_state 是 running 时也不能借切换解除暂停
     s = svc(tmp_path, ft)
-    assert s.apply("flat-in-range", 1.0, "震荡", NOW)["ok"]
+    assert s.decide("preset", {**META, "name": "flat-in-range", "risk_scale": 1.0, "reason": "震荡"}, NOW)["ok"]
     assert ft.calls[-1] == "stopentry" and ft.state == "paused"
     ft2 = FakeFt("running", fail_after_reload=True)
     (tmp_path / "state.json").unlink()
     (tmp_path / "overlay.json").write_text(json.dumps({"fw_agent": {"preset": "base"}}), "utf-8")
     s2 = svc(tmp_path, ft2)
-    r = s2.apply("short-only-downtrend", 1.0, "试试", NOW)
+    r = s2.decide("preset", {**META, "name": "short-only-downtrend", "risk_scale": 1.0, "reason": "试试"}, NOW)
     assert not r["ok"] and "退回" in r["error"]
     assert json.loads((tmp_path / "overlay.json").read_text("utf-8")) == {"fw_agent": {"preset": "base"}}
     assert any(x["kind"] == "agent_preset_rollback" for x in s2.j.records)
@@ -209,13 +216,13 @@ def test_resume_service_and_status(tmp_path):
     s = svc(tmp_path, ft, j)
     st = s.status()
     assert st["ok"] and st["enabled"] and st["auto_pause_pending"] and st["last_auto_pause"]["rule"] == "stop_missing"
-    r = s.resume("止损单已补上", NOW)
+    r = s.decide("resume", {**META, "reason": "止损单已补上"}, NOW)
     assert r["ok"], r
     assert ft.calls == ["start"] and json.loads((tmp_path / "state.json").read_text("utf-8"))["last_resume_at"]
     ft.state = "paused"
-    assert not s.resume("再来", NOW)["ok"]                                      # 同一次自动暂停只能恢复一次
+    assert not s.decide("resume", {**META, "reason": "再来"}, NOW)["ok"]                                      # 同一次自动暂停只能恢复一次
     (tmp_path / "kill.json").write_text(json.dumps({"killed": True}), "utf-8")
-    assert "总开关" in svc(tmp_path, FakeFt("paused", trades), FakeJournal(_records(60, 45))).resume("x", NOW)["error"]
+    assert "总开关" in svc(tmp_path, FakeFt("paused", trades), FakeJournal(_records(60, 45))).decide("resume", {**META, "reason": "x"}, NOW)["error"]
 
 
 def test_trade_views():
@@ -238,11 +245,10 @@ def test_gate_routes(tmp_path):
         def status(self):
             return {"ok": True, "enabled": True}
 
-        def apply(self, name, rs, reason):
-            return {"ok": name == "base", "name": name, "rs": rs, "reason": reason}
-
-        def resume(self, reason):
-            return {"ok": False, "error": "不行"}
+        def decide(self, action, body):
+            if action == "resume":
+                return {"ok": False, "error": "不行"}
+            return {"ok": action == "maintain" or body.get("name") == "base"}
 
     H = make_handler(lambda: {"s": 1}, lambda r: None, "t" * 30, policy=P())
 
@@ -264,6 +270,8 @@ def test_gate_routes(tmp_path):
     assert call("POST", "/preset", {"name": "x", "reason": "r"})[0] == 409
     assert call("POST", "/preset", {"name": "base"})[0] == 400                     # 必须写理由
     assert call("POST", "/resume", {"reason": "r"}) == (409, {"ok": False, "error": "不行"})
+    assert call("POST", "/maintain", {"reason": "维持"})[0] == 200
+    assert call("POST", "/resume", {"reason": "x"}, token="invalid")[0] == 401
     assert call("GET", "/policy", token="x" * 30)[0] == 401
     H0 = make_handler(lambda: {}, lambda r: None, "t" * 30)                        # 没有 policy：接口不存在
     h = H0.__new__(H0)

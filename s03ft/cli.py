@@ -11,6 +11,7 @@
   s03ft lab factors|stats|matrix|idea [参数…]  研究前端：筛因子、统计检验、想法登记簿（docs/RESEARCH_LAB.md）
   s03ft lab news check|blocks|daily|backfill|replay …  新闻（Odaily，可加 EQN）：自检、当前守卫、每日汇总、历史回填、守卫回放
   s03ft metrics [--json]                      读取程序算好的复盘指标
+  s03ft market snapshot|observe|review        本地行情观察、模拟判断与核对
   s03ft test                                  运行测试
 
 没有恢复交易、强制开平仓、修改配置、切换 dry_run 的命令：这些只能由人操作。
@@ -86,7 +87,7 @@ def unit_state(unit: str) -> str:
 
 
 def gate_call(action: str, reason: str = "", body: dict | None = None) -> dict:
-    """白名单代理：status / policy（GET）；pause / preset / resume（POST，v2.53 起后两个用于 agent 代你交易·第一阶段）。"""
+    """白名单代理：status / policy（GET），pause / wake / maintain / preset / resume（POST）。"""
     if not GATE_URL.startswith(("http://127.0.0.1", "http://localhost")):
         return {"ok": False, "error": "只允许本机代理地址"}
     if dry():
@@ -104,7 +105,7 @@ def gate_call(action: str, reason: str = "", body: dict | None = None) -> dict:
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=210 if action == "preset" else 10) as r:
             return {"ok": True, **json.loads(r.read().decode() or "{}")}
     except urllib.error.HTTPError as e:
         try:                                                     # v2.53：拒绝切换 / 恢复时代理在正文里写了原因
@@ -378,14 +379,19 @@ def cmd_gate(a) -> int:
         if not reason:
             return emit({"ok": False, "error": "必须写明暂停原因"}, True)
         return emit(gate_call("pause", reason), True)
+    meta = {"wake_id": a.wake_id, "evidence": a.evidence, "confidence": a.confidence}
+    if a.action in ("wake", "maintain"):
+        if not reason.strip():
+            return emit({"ok": False, "error": "必须写明理由"}, True)
+        return emit(gate_call(a.action, reason, meta), True)
     if a.action == "preset":                                     # v2.53：切换到方案清单里的方案（第一个词是方案名）
         if not a.reason or len(a.reason) < 2:
             return emit({"ok": False, "error": "用法：s03ft gate preset <方案名> [--risk 0.25–1] <理由>"}, True)
-        return emit(gate_call("preset", " ".join(a.reason[1:]), {"name": a.reason[0], "risk_scale": a.risk}), True)
+        return emit(gate_call("preset", " ".join(a.reason[1:]), {**meta, "name": a.reason[0], "risk_scale": a.risk}), True)
     if a.action == "resume":                                     # v2.53：只恢复关键告警自动暂停
         if not reason:
             return emit({"ok": False, "error": "必须写明恢复理由"}, True)
-        return emit(gate_call("resume", reason), True)
+        return emit(gate_call("resume", reason, meta), True)
     return emit(gate_call(a.action), True)
 
 
@@ -519,8 +525,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", choices=sorted(UNITS))
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_logs)
-    p = sub.add_parser("gate", help="白名单代理：status / pause；v2.53 起 policy / preset / resume（agent 代你交易·第一阶段）")
-    p.add_argument("action", choices=["status", "pause", "policy", "preset", "resume"])
+    p = sub.add_parser("gate", help="白名单代理：status / pause / policy / wake / maintain / preset / resume")
+    p.add_argument("action", choices=["status", "pause", "policy", "preset", "resume", "maintain", "wake"])
+    p.add_argument("--wake-id", default="", help="交易员唤醒编号")
+    p.add_argument("--evidence", default="", help="决策所用数据（不要包含账号或密钥）")
+    p.add_argument("--confidence", type=float, help="自评置信度，0 到 1")
     p.add_argument("--risk", type=float, default=1.0, help="preset：风险系数（只能调低，默认 1）")
     p.add_argument("reason", nargs="*")
     p.set_defaults(fn=cmd_gate)
@@ -550,6 +559,9 @@ def build_parser() -> argparse.ArgumentParser:
     from s03ft import testnet
 
     testnet.add_parser(sub, cmd_testnet)
+    from s03ft import market
+
+    market.add_parser(sub, emit)
     p = sub.add_parser("pairs", help="固定交易对列表：动态列表（全市场 + 流动性过滤）配置用于回测、下载数据、研究")
     p.add_argument("sub", choices=["freeze", "show"])
     p.add_argument("--config-file", default=os.environ.get("S03_FT_CONFIG", "user_data/config.json"))

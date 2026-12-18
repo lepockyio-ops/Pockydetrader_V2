@@ -110,6 +110,20 @@ class Journal:
         with self.lock, self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
 
+    def update_health(self, now: float, updates: list, ft_ok: bool, limits: AlertConfig) -> None:
+        """只保存这一轮的最早数据到期时间，任何标的缺行情都不允许自动恢复。"""
+        from agent_policy import write_json
+        valid = ft_ok and updates and all(t is not None and t <= now for t in updates)
+        expires = min(now + limits.ft_status_stale_s, min(updates) + limits.feed_stale_s) if valid else now
+        write_json(self.path.with_suffix(".health.json"), {"checked": now, "expires": expires})
+
+    def fresh(self, now: float) -> bool:
+        try:
+            data = json.loads(self.path.with_suffix(".health.json").read_text("utf-8"))
+            return data["checked"] <= now < data["expires"]
+        except (OSError, KeyError, ValueError, TypeError):
+            return False
+
     def read(self) -> list[dict]:
         if not self.path.exists():
             return []
@@ -263,12 +277,15 @@ class BinanceMonitor:
         if a.ts - last.get(a.rule, -1e18) < ap.cooldown_s:
             return False
         last[a.rule] = a.ts
+        # 只使用本轮监控已有的状态，不为取证延迟保护性暂停。
+        was_running = getattr(self, "_observed_running", False)
+        self._observed_running = False
         try:
             self.ft.stopentry()
         except Exception as e:                                        # noqa: BLE001
             self.journal.write("auto_pause_error", rule=a.rule, coin=a.coin, error=type(e).__name__)
             return False
-        self.journal.write("auto_pause", rule=a.rule, coin=a.coin, detail=a.detail)
+        self.journal.write("auto_pause", rule=a.rule, coin=a.coin, detail=a.detail, was_running=was_running)
         return True
 
     def handle(self, alerts) -> None:
@@ -532,6 +549,7 @@ class BinanceMonitor:
                 if ft_ok:
                     self.sync_pairs(trades)                                  # v2.50：持仓的交易对自动加入监控
                 with self.lock:
+                    self._observed_running = state == "running"
                     self.handle(self.engine.check_ft_status(ft_ok, now))
                     if ft_ok:
                         self.handle(self.engine.check_positions(pos, now))
@@ -546,7 +564,14 @@ class BinanceMonitor:
                             if f:
                                 mt = os.path.getmtime(f) if os.path.exists(f) else None
                                 self.handle(self.engine.check_news_guard(f, mt, now, lim, lab))
+                    self._observed_running = False
                     self.handle(self.engine.check_feed(self.coins, now))
+                    updates = [self.engine.stats[c].last_update if c in self.engine.stats else None for c in self.coins]
+                try:
+                    self.journal.update_health(now, updates, ft_ok, self.engine.cfg)
+                except OSError:
+                    self.journal.write("error", where="monitor_health")
+                with self.lock:
                     if self.cfg.regime_events_file:
                         self.handle(self.read_regime_events())
                 if now - last_ref >= self.cfg.ref_every_s:

@@ -18,15 +18,17 @@
 - 角色：`s03-ops`（每日例行、服务故障）、`s03-analyst`（告警）、`s03-research`（研究，只由用户发起）、`s03-review`（每周复盘）。一个角色一个子 agent，不要一个 agent 包办所有工作。
 - 研究和复盘的角色子 agent 可以再派一层叶子子 agent（每格回测 / 每类日志一个，最多 4 个并行）；运维和告警不再派生。
 - 子 agent 失败就如实报告，不要自己接手执行命令。完整流程见 `deploy/hermes/AGENTS.md`。
-- **代你交易·第一阶段**（v2.53，用户决定 2026-12-18）：`s03-trader` 角色可以用 `s03ft gate preset` 在 Pocky 写好的方案清单（`/etc/s03/agent-presets.json`）之间切换、只调低风险，
-  用 `s03ft gate resume` 恢复监控的关键告警自动暂停。规则（间隔、空仓换策略、恢复条件）由白名单代理强制执行，见 `deploy/hermes/roles/s03-trader.md`。
+- **代你交易·第一阶段**（v2.54，限模拟盘，默认观察。每次决策须记录编号、理由、数据依据与置信度，维持用 `s03ft gate maintain`）：`s03-trader` 角色可以用 `s03ft gate preset` 在 Pocky 写好的方案清单（`/etc/s03/agent-presets.json`）之间切换、只调低风险，
+  仅在独立授权时用 `s03ft gate resume` 恢复监控的关键告警自动暂停。规则（间隔、空仓换策略、恢复条件）由白名单代理强制执行，见 `deploy/hermes/roles/s03-trader.md`。
   除此之外下面“绝对不做”的各条照旧；路线是 第一阶段（切换方案）→ 第二阶段（全权运营）→ 第三阶段（临场下单），每一阶段都由用户决定后再放开。
 
 ## 绝对不做
 
+v2.55 的 `s03-observer` 仅手动分析给定的本地市场快照，只返回 JSON。不得执行命令、访问交易接口、切换方案、恢复或下单。观察记录不可用于下单或替代策略审核。
+
 - **不索取、不输出、不写入任何密钥**：私钥、API 钱包、交易所 Key、token。需要时请用户自己写进服务器上的环境文件。
 - **不下真实订单，不签名，不广播交易**。不运行 `freqtrade trade`，也不直接调用 freqtrade REST API 的 forceenter / forceexit。
-- 不修改 `dry_run`、`pair_whitelist`、`pairlists`、`pair_blacklist`、`fw_trade_direction`、`fw_pair_directions`、`fw_asset_classes`（资产类别与美股永续交易对）、`fw_entry`（入场下单方式）、`fw_kill_switch`（总开关；不要删除或修改 `user_data/fw_kill.json`）、`fw_news`（尤其 `live_orders`：实盘新闻单只能由用户放开）、`fw_risk_scaling`（弹性风险，只能由用户修改）、`fw_regime`（行情状态：打开 `gate`、`slots`、`params` 或改阈值（含 `asset`）只能由用户决定；agent 只能在回测的叠加配置里用）、`fw_selection`（选股 / 选币：开关和阈值只能由用户决定；agent 只能在回测的叠加配置里用）、`fw_router`（策略路由挂哪些子策略只能由用户决定；agent 只能在回测的叠加配置里用）、`fw_limits`（风险限制：agent 可以用 `python -m fwresearch limits` 生成候选文件 `user_data/fw_limits.candidate.json`，但可接受最大回撤必须由用户给出，合并进配置由用户确认）、`initial_state`、`order_time_in_force`、`fw_sim_only`、`fw_testnet_only`、`max_open_trades`、`FW_DEFAULTS` 等交易配置；不恢复已暂停的交易（`s03-trader` 按角色规则恢复关键告警自动暂停除外，v2.53）；不批准 FreqAI 模型。
+- 不修改 `dry_run`、`pair_whitelist`、`pairlists`、`pair_blacklist`、`fw_trade_direction`、`fw_pair_directions`、`fw_asset_classes`（资产类别与美股永续交易对）、`fw_entry`（入场下单方式）、`fw_kill_switch`（总开关；不要删除或修改 `user_data/fw_kill.json`）、`fw_news`（尤其 `live_orders`：实盘新闻单只能由用户放开）、`fw_risk_scaling`（弹性风险，只能由用户修改）、`fw_regime`（行情状态：打开 `gate`、`slots`、`params` 或改阈值（含 `asset`）只能由用户决定；agent 只能在回测的叠加配置里用）、`fw_selection`（选股 / 选币：开关和阈值只能由用户决定；agent 只能在回测的叠加配置里用）、`fw_router`（策略路由挂哪些子策略只能由用户决定；agent 只能在回测的叠加配置里用）、`fw_limits`（风险限制：agent 可以用 `python -m fwresearch limits` 生成候选文件 `user_data/fw_limits.candidate.json`，但可接受最大回撤必须由用户给出，合并进配置由用户确认）、`initial_state`、`order_time_in_force`、`fw_sim_only`、`fw_testnet_only`、`max_open_trades`、`FW_DEFAULTS` 等交易配置；不恢复已暂停的交易（`s03-trader` 仅在模拟盘按角色规则恢复关键告警自动暂停除外，v2.54）；不批准 FreqAI 模型。
 - 不把想法改为 `approved`（`--by human` 只属于用户）。
 - 不为了让回测或检验“通过”而改阈值、删数据、挑区间、事后改样本外起点或删掉策略声明的压力方案；每换一次参数都是一次新的尝试，必须登记（`lab idea move --to backtesting`）。
 - 不给 OpenClaw 配置加 MCP 服务器或放宽 agent 的工具白名单（v2.41 起不接任何 MCP 服务器；要加由用户决定）。Hermes 版（`deploy/hermes/`）同样不加工具集、不删 `approvals.deny` 里的条目。
