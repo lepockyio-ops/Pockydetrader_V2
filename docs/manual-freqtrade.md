@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Fool（v2.53，已封存））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -154,7 +154,8 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.51 | 外部检查 7 项中先改 1、2、3、6、7（用户决定 2026-12-14）：① 幸存者偏差：`pairs freeze` 默认放宽成交额和上市天数（`--current` 保留旧行为），回测里选币排名和市场广度的成员池按当天的条件过滤，上线判定报告新增“研究提示”；② 美股永续同方向净敞口：类别 params 单独写 `max_net_exposure_r` 才生效，β 对 `class_reference`（QQQ），默认不变；③ 总开关每 15 秒检查一次、状态文件按需写（`check_interval_s` / `write_interval_s`，示例值）；⑥ MartinLukML05 的 +1R 跟踪门槛在回测里只用截至上一根 K 线的最优价（去掉一根 5 分钟 K 线的前视），实盘不变；⑦ 监控 WebSocket 换代与登记连接加锁，旧连接不漏关、旧消息丢弃。第 4、5 项（波动预热、QQQ 历史短）默认配置下无影响，暂不改 |
 | v2.52 | README 新增“先看：三类设置”（用户要求 2026-12-14）：固定不变的框架、你在允许范围内设定的风控（列出程序校验的范围）、你自己导入的选币与策略（不导入就用默认）。只改文档，交易行为不变 |
 | v2.53 | agent 代你交易·第一阶段（用户决定 2026-12-18，5 条规则按建议）：白名单代理新增 `/policy`、`/preset`、`/resume`（`s03ft gate policy|preset|resume`），agent 只能在 `/etc/s03/agent-presets.json` 的方案之间切换（叠加配置 `/var/lib/s03-ft/agent-overlay.json`），风险只能调低到 0.25–1 倍（`fw_agent.risk_scale`），两次切换至少隔 24 小时，空仓才能换策略，只恢复关键告警自动暂停（原因消失 ≥ 30 分钟）；`/etc/s03/agent-hold` 让 agent 别动。Hermes 新增 `s03-trader` 角色与两个唤醒定时器（只安装不启用）；模板去掉 deny 的 `*gate resume*`。默认不启用，交易行为不变 |
-| Fool | 封存（用户决定 2026-12-18）：v2.53 定为版本 Fool（标签 `fool`），本仓库只读；第二阶段以版本 Learner 在新仓库 `lepockyio-ops/Learner` 开发。只改文档 |
+| Fool | v2.53 定为版本 Fool（用户决定 2026-12-18），保留在旧仓库 `lepockyio-ops/Pockydetrader`（分支 `fool`）。只改文档 |
+| Learner | 第二阶段起点（用户决定 2026-12-18）：完整历史搬到新仓库 `lepockyio-ops/Pockydetrader_V2`，版本名 Learner，版本号接着 v2.x；README 与 OPENCLAW 的仓库地址改为新仓库（克隆目录名仍为 `Pockydetrader`，服务器路径不变）。只改文档，交易行为不变 |
 
 ## 来源
 
