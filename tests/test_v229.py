@@ -243,6 +243,19 @@ def test_frozen_list_carries_filters_and_research_records_bias(tmp_path, monkeyp
 
 
 # ------------------------------------------------------------------ 集中止损压力
+@pytest.mark.filterwarnings("error:Series.values returning an ndarray")
+def test_cluster_stop_utc_window_includes_exact_boundary():
+    from fwresearch.stats import cluster_stop_trades
+    t0 = pd.Timestamp("2026-10-01 08:30", tz="Asia/Tokyo")
+    end = t0 + pd.Timedelta(hours=1)
+    trades = pd.DataFrame({"time": [t0, end, end + pd.Timedelta(nanoseconds=1)],
+                           "exit_reason": ["stop_loss"] * 3, "R": [-1.0] * 3,
+                           "notional": [1000.0] * 3, "risk": [10.0] * 3})
+    out = cluster_stop_trades(trades, 0.002, window_min=60, min_cluster=3)
+    assert out["cluster_stop"].tolist() == [False, True, False]
+    assert out["R"].round(3).tolist() == [-1.2, -1.4, -1.2]
+
+
 def test_cluster_stop_doubles_slip_for_clustered_stops():
     from fwresearch.stats import cluster_stop_trades
     t0 = pd.Timestamp("2026-10-01", tz="UTC")

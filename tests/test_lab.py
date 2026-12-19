@@ -29,6 +29,20 @@ def test_trades_frame_schema():
     assert list(df.columns) == ["job", "coin", "year", "variant", "entry_time", "time", "R", "pnl", "risk", "risk_source", "is_short", "regime", "asset", "vol", "breadth"]
 
 
+@pytest.mark.filterwarnings("error:Series.values returning an ndarray")
+def test_trade_times_preserve_utc_and_row_order():
+    # 东京跨日，输入索引不连续。导出应保留 UTC 时刻和原始行顺序。
+    start = pd.Timestamp("2026-10-06 00:15:00.123456789", tz="Asia/Tokyo")
+    trades = pd.DataFrame({"open_date": [start, start - pd.Timedelta(hours=1)],
+                           "close_date": [start + pd.Timedelta(minutes=5), pd.NaT],
+                           "profit_abs": [1.0, -1.0]}, index=[9, 2])
+    frame = matrix.trades_frame("SOL-2026-base", trades, records={})
+    utc = pd.Timestamp("2026-10-05 15:15:00.123456789")
+    assert frame["entry_time"].tolist() == [utc, utc - pd.Timedelta(hours=1)]
+    assert frame["time"].iloc[0] == utc + pd.Timedelta(minutes=5)
+    assert pd.isna(frame["time"].iloc[1])
+
+
 def _s03ft(*args, env=None):
     return subprocess.run([sys.executable, "-m", "s03ft.cli", *args], cwd=ROOT, capture_output=True, text=True,
                           env={**os.environ, **(env or {})}, timeout=300)
