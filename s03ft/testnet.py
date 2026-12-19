@@ -96,7 +96,7 @@ def offline_api(ex: dict):
     return api
 
 
-def config_checks(add, cf: Path, home: Path) -> None:
+def config_checks(add, cf: Path, home: Path, extra=(), expected_exchange=None) -> None:
     """离线检查官方模拟盘配置：dry_run = false + fw_testnet_only、配置里没有任何凭据、WebSocket 关闭、
     按配置建出的 ccxt 对象只指向模拟盘（同一套 fw_venue 规则）。"""
     sys.path.insert(0, str(home / "user_data" / "strategies"))
@@ -104,29 +104,46 @@ def config_checks(add, cf: Path, home: Path) -> None:
 
     try:
         cfg = json.loads(cf.read_text("utf-8"))
-    except (OSError, ValueError) as e:
-        add(f"{cf.name} 可读", False, str(e))
+        if extra or "add_config_files" in cfg:
+            from freqtrade.configuration.load_config import load_from_files
+            if "-" in extra:
+                raise ValueError("不能重复核对标准输入")
+            cfg = load_from_files([str(cf), *extra])
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("exchange"), dict):
+            raise ValueError("配置缺少交易所")
+    except Exception as e:  # 配置解析异常可能带有敏感内容
+        add(f"{cf.name} 及附加配置可读", False, type(e).__name__)
         return
     ex = cfg.get("exchange") or {}
     name = ex.get("name")
-    add(f"{cf.name} 是官方模拟盘配置（fw_testnet_only = true）", cfg.get("fw_testnet_only") is True and name in EXCHANGES,
+    add(f"{cf.name} 是官方模拟盘配置（fw_testnet_only = true）",
+        cfg.get("fw_testnet_only") is True and cfg.get("dry_run") is False
+        and cfg.get("fw_sim_only", False) is False and name in EXCHANGES
+        and (expected_exchange is None or name == expected_exchange),
         f"交易所 {name}，dry_run = {cfg.get('dry_run')}")
     filled = [k for k in SECRET_FIELDS if ex.get(k)]
     add(f"{cf.name} 没有写入任何凭据（凭据只放 env 文件）", not filled, f"已填写：{filled}" if filled else "")
     add(f"{cf.name} 关闭了 WebSocket（enable_ws = false）", ex.get("enable_ws") is False, "")
     if name in EXCHANGES:
         try:
-            api = offline_api(ex)
-            probs = V.venue_problems(name, [api], False)
-            hosts = sorted(V.api_hosts(api.urls.get("api"), getattr(api, "hostname", None)))
-        except Exception as e:                      # noqa: BLE001
-            probs, hosts = [f"{type(e).__name__}: {e}"], []
+            from freqtrade.misc import deep_merge_dicts
+            apis = []
+            for key in ("ccxt_sync_config", "ccxt_async_config"):
+                base = json.loads(json.dumps(ex.get("ccxt_config") or {}))
+                merged = deep_merge_dicts(ex.get(key, {}), base)
+                if any(merged.get(field) for field in SECRET_FIELDS):
+                    raise ValueError("ccxt 配置不得带凭据")
+                apis.append(offline_api({**ex, "ccxt_config": merged}))
+            probs = V.venue_problems(name, apis, False)
+            hosts = sorted(set().union(*(V.api_hosts(a.urls.get("api"), a.hostname) for a in apis)))
+        except Exception as e:
+            probs, hosts = [type(e).__name__], []
         add(f"{cf.name} 按配置只连 {name} 的模拟盘", not probs, "；".join(probs) or f"接口主机 {hosts}")
     from s03ft.cli import entry_checks
 
     entry_checks(add, cf, cfg, home)
     db = str(cfg.get("db_url") or "")
-    add(f"{cf.name} 用单独的数据库", "testnet" in db, db)
+    add(f"{cf.name} 数据库名称含 testnet 标记", "testnet" in db, "")
 
 
 def online_check(add, cf: Path, extra: list[str]) -> None:
@@ -228,12 +245,14 @@ def cmd_testnet(a, home: Path, emit) -> int:
     def add(n, ok, d=""):
         checks.append({"check": n, "ok": bool(ok), "detail": d})
 
-    config_checks(add, cf, home)
+    # run 的子进程以 home 为工作目录。预检和实际启动必须读取相同的文件。
+    extra = [str(home / c) if c != "-" else c for c in _extra(a)]
+    config_checks(add, cf, home, extra, a.exchange)
     _, probs = read_env_file(envf, a.exchange)
     add(f"凭据文件可用（{envf}）", not probs, "；".join(probs) or "变量齐全（不显示值）")
-    if a.sub == "check" and a.online:
+    if a.sub == "check" and a.online and all(c["ok"] for c in checks):
         try:
-            online_check(add, cf, _extra(a))
+            online_check(add, cf, extra)
         except Exception as e:                      # noqa: BLE001
             add("在线核对", False, f"{type(e).__name__}: {str(e)[:200]}")
     ok = all(c["ok"] for c in checks)
@@ -251,7 +270,7 @@ def cmd_testnet(a, home: Path, emit) -> int:
     env = news_env(env)
     print(news_note(env), file=sys.stderr)
     cmd = ["freqtrade", "trade", "-c", str(cf)]
-    for c in _extra(a):
+    for c in extra:
         cmd += ["-c", c]
     from s03ft import testnet_ops as T
 

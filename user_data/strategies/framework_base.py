@@ -374,12 +374,36 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             return self.fw
         return A.merge_params(self.fw, self._classes()[0][name]["params"], name)
 
+    def version(self) -> str | None:
+        """Freqtrade 每次 show_config 都调用。仅在本次启动完成且实际接口通过校验时返回模拟盘标记。"""
+        cfg = getattr(self, "config", None) or {}
+        if not getattr(self, "_fw_started", False) or cfg.get("fw_testnet_only") is not True:
+            return None
+        ex = getattr(getattr(self, "dp", None), "_exchange", None)
+        if not V.agent_testnet_ok(cfg, self._runmode(), ex):
+            return None
+        target = {"exchange": cfg["exchange"]["name"], "bot_name": cfg["bot_name"]}
+        return V.testnet_version(target, cfg.get("fw_agent") or {}, cfg.get("initial_state") == "paused")
+
     def _testnet_problems(self) -> list[str]:
         """fw_testnet_only（v2.16）：核对 freqtrade 实际使用的 ccxt 对象只连官方测试环境。回测 / hyperopt 不下单，不检查。"""
         cfg = getattr(self, "config", None) or {}
+        ag = cfg.get("fw_agent") or {}
+        ex = getattr(getattr(self, "dp", None), "_exchange", None)
+        if ag and "testnet_target" not in ag and self._runmode() not in RESEARCH_RUNMODES:
+            if cfg.get("dry_run") is not True or self._runmode() != "dry_run":
+                return ["本地模拟盘 Agent 方案不能用于其他环境"]
+        if "testnet_target" in ag:
+            target = ag["testnet_target"]
+            if (not V.valid_target(target) or target["bot_name"] != cfg.get("bot_name")
+                    or target["exchange"] != (cfg.get("exchange") or {}).get("name")
+                    or cfg.get("initial_state") != "paused" or cfg.get("force_entry_enable", False) is not False
+                    or (cfg.get("order_types") or {}).get("stoploss_on_exchange") is not True
+                    or not V.agent_testnet_ok(cfg, self._runmode(), ex)):
+                return ["Agent 官方模拟盘授权与当前实例或保护设置不符"]
+            return []
         if not cfg.get("fw_testnet_only") or self._runmode() in RESEARCH_RUNMODES:
             return []
-        ex = getattr(getattr(self, "dp", None), "_exchange", None)
         apis = [a for a in (getattr(ex, "_api", None), getattr(ex, "_api_async", None)) if a is not None]
         return V.venue_problems((cfg.get("exchange") or {}).get("name"), apis, getattr(ex, "_exchange_ws", None) is not None)
 
@@ -543,6 +567,7 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
 
     def bot_start(self, **kwargs) -> None:
         """启动时校验方向设置：取值无效直接报错（不让机器人带着无效设置运行）。子类覆盖时调用 super().bot_start()。"""
+        self._fw_started = False
         cfg = getattr(self, "config", None) or {}
         if cfg.get("fw_sim_only") and (self._runmode() == "live" or cfg.get("dry_run") is False):
             raise ValueError("这个配置标了 fw_sim_only（只用于模拟盘与回测，v2.15）：不能用于实盘；实盘请用你自己审核过的配置")
@@ -590,7 +615,7 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
                         "真实下单" if ns["live_orders"] else "只写影子账本（fw_news.live_orders = false）")
         tp = self._testnet_problems()
         if tp:
-            raise ValueError("这个配置标了 fw_testnet_only（只能连接交易所官方模拟盘），但：" + "；".join(tp))
+            raise ValueError("模拟盘守卫检查失败（fw_testnet_only / fw_agent）：" + "；".join(tp))
         if cfg.get("fw_testnet_only") and self._runmode() not in RESEARCH_RUNMODES:
             logger.warning("官方模拟盘模式：订单发往 %s 的测试环境（虚拟资金）", (cfg.get("exchange") or {}).get("name"))
         self.trade_direction()
@@ -606,6 +631,7 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         undeclared = [p for p in wl if not self.asset_class(p) and A.is_tradfi_market(self._market(p), cfg.get("fw_tradfi_markers"))]
         if undeclared:
             logger.error("白名单里有交易所标为 TradFi 的合约，但没有声明资产类别（会一直拒绝入场）：%s", ",".join(undeclared))
+        self._fw_started = True
 
     @property
     def protections(self):
@@ -1345,8 +1371,8 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         """v2.53（agent 代你交易·第一阶段）：配置 fw_agent.risk_scale（由白名单代理按你的方案清单写进叠加配置），
         单笔与总在险风险都乘上它。只能在 (0, 1] 之间：agent 只能调低风险。没写 = 1。无效值报错（拒绝入场）。"""
         ag = (getattr(self, "config", None) or {}).get("fw_agent") or {}
-        if not isinstance(ag, dict) or set(ag) - {"preset", "risk_scale", "verified", "applied_at"}:
-            raise ValueError("fw_agent 只能含 preset / risk_scale / verified / applied_at（由白名单代理写入）")
+        if not isinstance(ag, dict) or set(ag) - {"preset", "risk_scale", "verified", "applied_at", "testnet_target"}:
+            raise ValueError("fw_agent 只能含 preset / risk_scale / verified / applied_at / testnet_target（由白名单代理写入）")
         v = ag.get("risk_scale", 1.0)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < float(v) <= 1:
             raise ValueError(f"fw_agent.risk_scale = {v!r} 无效：必须在 (0, 1] 之间（agent 只能调低风险）")

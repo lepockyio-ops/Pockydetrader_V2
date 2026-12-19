@@ -20,9 +20,13 @@ import datetime as _dt
 import json
 import os
 import math
+import sys
 import threading
 import uuid
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "user_data" / "strategies"))
+import fw_venue as V  # noqa: E402
 
 LEVEL_PATH = os.environ.get("S03_AGENT_LEVEL", "/etc/s03/agent-level")
 PRESETS_PATH = os.environ.get("S03_AGENT_PRESETS", "/etc/s03/agent-presets.json")
@@ -70,9 +74,12 @@ def load_presets(path: str | Path = PRESETS_PATH) -> dict:
     raw = json.loads(p.read_text("utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("方案清单必须是 JSON 对象")
-    unknown = set(raw) - {"enabled", "allow_resume", "limits", "presets", "_说明"}
+    unknown = set(raw) - {"enabled", "allow_resume", "testnet_target", "limits", "presets", "_说明"}
     if unknown:
         raise ValueError(f"方案清单含未知字段：{sorted(unknown)}")
+    target = raw.get("testnet_target")
+    if target is not None and not V.valid_target(target):
+        raise ValueError("testnet_target 必须为 null 或包含受支持的 exchange 和 bot_name")
     for key in ("enabled", "allow_resume"):
         if type(raw.get(key, False)) is not bool:
             raise ValueError(f"{key} 必须为布尔值")
@@ -105,7 +112,8 @@ def load_presets(path: str | Path = PRESETS_PATH) -> dict:
         if "strategy" in ov and not isinstance(ov["strategy"], str):
             raise ValueError(f"方案 {name}：strategy 必须是策略类名")
         presets[name] = {"overlay": ov, "verified": bool(pr.get("verified", False)), "note": str(pr.get("note", ""))[:300]}
-    return {"enabled": raw.get("enabled", False), "allow_resume": raw.get("allow_resume", False), "limits": lim, "presets": presets}
+    return {"enabled": raw.get("enabled", False), "allow_resume": raw.get("allow_resume", False),
+            "testnet_target": target, "limits": lim, "presets": presets}
 
 
 def load_state(path: str | Path = STATE_PATH) -> dict:
@@ -163,6 +171,8 @@ def plan_apply(cfg: dict, name: str, risk_scale: float, state: dict, cur_overlay
     ov = json.loads(json.dumps(pr["overlay"]))
     ov["fw_agent"] = {"preset": name, "risk_scale": rs, "verified": pr["verified"],
                       "applied_at": now.isoformat(timespec="seconds")}
+    if cfg.get("testnet_target"):
+        ov["fw_agent"]["testnet_target"] = cfg["testnet_target"]
     tag = "" if pr["verified"] else "（未经验证）"
     return True, f"可以切换到 {name}{tag}，风险 × {rs:g}", ov
 
@@ -303,12 +313,14 @@ class PolicyService:
             ft_state, show = None, {}
         aps = [r for r in self.j.read() if r.get("kind") in ("auto_pause", "gate_pause", "auto_pause_error", "agent_resume_intent")]
         t_res = _ts(st.get("last_resume_at"))
-        allowed = not self._guard(cfg, show) and ft_state in ("running", "paused")
+        issue = self._guard(cfg, show)
+        allowed = not issue and ft_state in ("running", "paused")
         pending = bool(allowed and cfg.get("allow_resume") and ft_state == "paused" and aps
                        and aps[-1].get("kind") == "auto_pause" and aps[-1].get("was_running") is True
                        and (t_res is None or (_ts(aps[-1].get("ts")) or t_res) > t_res))
         return {"ok": True, "enabled": cfg["enabled"], "hold": self._hold(), "limits": cfg["limits"],
                 "ft_state": ft_state, "auto_pause_pending": pending, "agent_level": level,
+                "environment": V.environment(show), "blocked_reason": issue or ("" if allowed else "运行状态不明"),
                 "can_apply": bool(allowed),
                 "allow_resume": bool(allowed and cfg.get("allow_resume")),
                 "last_auto_pause": {k: aps[-1].get(k) for k in ("ts", "rule", "coin")} if aps else None,
@@ -316,13 +328,33 @@ class PolicyService:
                             for k, v in cfg["presets"].items()},
                 "current": ov.get("fw_agent"), "last_apply_at": st.get("last_apply_at"), "last_resume_at": st.get("last_resume_at")}
 
+    def _environment_issue(self, cfg: dict, show: dict) -> str:
+        env, target = V.environment(show), cfg.get("testnet_target")
+        if target is None:
+            return "" if env == "DRY_RUN" else "未授权官方模拟盘，仅允许明确的本地模拟盘"
+        if env != "TESTNET" or any(show.get(k) != v for k, v in target.items()):
+            return "官方模拟盘环境、交易所或 bot 与授权不符"
+        if show.get("stoploss_on_exchange") is not True or show.get("force_entry_enable") is not False:
+            return "交易所止损或强制入场设置不合规"
+        try:
+            overlay = self._overlay()
+            agent = overlay.get("fw_agent", {})
+        except (ValueError, OSError):
+            return "无法核对官方模拟盘叠加配置"
+        if (not isinstance(agent, dict) or (overlay and agent.get("testnet_target") != target)
+                or ("strategy" in overlay and overlay["strategy"] != show.get("strategy"))
+                or show["strategy_version"] != V.testnet_version(target, agent, paused=True)):
+            return "官方模拟盘须以暂停状态启动，且已加载的方案须与本机一致"
+        return ""
+
     def _guard(self, cfg: dict, show: dict, resume: bool = False) -> str:
         if not cfg["enabled"] or read_level(self.level_path) != 1:
             return "当前只允许观察"
         if self._hold() or self._killed():
             return "别动标记或总开关阻止操作"
-        if show.get("dry_run") is not True or show.get("runmode") == "live":
-            return "v2.54 只允许模拟盘，运行模式不明也拒绝"
+        issue = self._environment_issue(cfg, show)
+        if issue:
+            return issue
         if not self.j.fresh(_now().timestamp()):
             return "监控或行情过期，需人工核对"
         if resume and not cfg.get("allow_resume"):
@@ -394,7 +426,9 @@ class PolicyService:
         if not ok:
             self.j.write("agent_preset_refused", preset=name, risk_scale=risk_scale, reason=reason, why=why)
             return {"ok": False, "error": why}
-        if load_presets(self.presets_path) != cfg or self._guard(cfg, show):
+        current = self.ft.get("show_config")
+        if (load_presets(self.presets_path) != cfg or current.get("state") != prev_state
+                or self._guard(cfg, current)):
             return {"ok": False, "error": "权限已变更"}
         write_json(self.overlay_path, ov)
         now = now or _now()
@@ -402,18 +436,20 @@ class PolicyService:
         write_json(self.state_path, st)
         self.j.write("agent_preset", preset=name, risk_scale=float(risk_scale), verified=ov["fw_agent"]["verified"],
                      reason=reason, previous=(cur.get("fw_agent") or {}).get("preset"), prev_state=prev_state)
-        back = self._reload(prev_state)
+        back = self._reload(prev_state, cfg, ov)
         if not back["ok"] and not back.get("paused"):  # 新配置没能起来：退回上一份叠加配置
             write_json(self.overlay_path, cur)
             self.j.write("agent_preset_rollback", preset=name, error=back["error"])
-            rollback = self._reload("paused")
+            if cfg.get("testnet_target"):
+                return {"ok": False, "error": f"已还原文件，官方模拟盘状态未知，不重复重载，请人工核对：{back['error']}"}
+            rollback = self._reload("paused", cfg, cur)
             msg = "已退回上一份方案并暂停" if rollback["ok"] else "已还原文件，运行状态未知，需人工核对"
             return {"ok": False, "error": f"{msg}：{back['error']}"}
         if not back["ok"]:
             return back
         return {"ok": True, "note": why, "state": back.get("state")}
 
-    def _reload(self, prev_state: str) -> dict:
+    def _reload(self, prev_state: str, original: dict, expected: dict) -> dict:
         """重新加载配置（freqtrade 重载后按 initial_state 起来），然后恢复成切换前的状态：
         原来在运行 → /start；原来暂停 → /stopentry（不能借切换方案解除暂停）。"""
         try:
@@ -425,7 +461,8 @@ class PolicyService:
             self.sleep(3)
             waited += 3
             try:
-                state = str(self.ft.get("show_config").get("state") or "").lower()
+                loaded = self.ft.get("show_config")
+                state = str(loaded.get("state") or "").lower()
             except Exception:                                        # noqa: BLE001
                 continue
             if state and state != "reload_config":
@@ -435,20 +472,35 @@ class PolicyService:
         try:
             if state not in ("running", "paused"):
                 return {"ok": False, "error": "重载状态未知"}
+            if original.get("testnet_target"):
+                if state == "running":
+                    self.ft.post("stopentry")
+                    return {"ok": False, "paused": True, "error": "官方模拟盘重载后意外运行，已请求暂停入场"}
+                issue = self._environment_issue(original, loaded)
+                if issue or self._overlay() != expected or load_presets(self.presets_path) != original:
+                    return {"ok": False, "paused": True, "error": issue or "重载期间授权变更，保持暂停"}
             if prev_state == "paused":
                 if state == "running":
                     self.ft.post("stopentry")
             else:
-                cfg = load_presets(self.presets_path)
-                show = self.ft.get("show_config")
                 views = trade_views(self.ft.get("status"))
                 records = self.j.read()
+                show = self.ft.get("show_config")
+                # 查询持仓时也可能发生状态变更或撤权，恢复前以最后一次读取为准。
+                if original.get("testnet_target") and show.get("state") != "paused":
+                    if show.get("state") == "running":
+                        self.ft.post("stopentry")
+                        return {"ok": False, "paused": True, "error": "复查时已运行，已请求暂停入场，请人工核对"}
+                    return {"ok": False, "error": "复查时官方模拟盘状态未知"}
+                cfg = load_presets(self.presets_path)
                 issue = safety_issue(views, records, _now(), cfg["limits"]["resume_clear_min"])
                 last = next((r for r in reversed(records) if r.get("kind") in
                              ("agent_preset", "gate_pause", "auto_pause", "auto_pause_error")), {})
                 if last.get("kind") != "agent_preset" or show.get("state") != state:
                     issue = "重载期间发生暂停或状态变化"
                 # v2.56：切换后回到切换前的运行状态不算“恢复暂停”，不要求 allow_resume（恢复 v2.53 规则）；其余检查照旧。
+                if cfg != original or (original.get("testnet_target") and self._overlay() != expected):
+                    issue = "重载期间授权变更"
                 issue = self._guard(cfg, show) or issue
                 if issue:
                     if state == "running":

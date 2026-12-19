@@ -132,7 +132,7 @@ class FakeFt:
         if path == "show_config":
             if self.state == "dead":
                 raise RuntimeError("down")
-            return {"state": self.state, "dry_run": True}
+            return {"state": self.state, "dry_run": True, "runmode": "dry_run"}
         if path == "status":
             return self.trades
         if path == "health":

@@ -54,11 +54,15 @@ def test_sim_dryrun_passes_news_paths(tmp_path, monkeypatch, capsys):
 
 def test_testnet_run_passes_news_paths(tmp_path, monkeypatch):
     d = fake_defaults(tmp_path, monkeypatch)
-    monkeypatch.setattr(testnet, "config_checks", lambda add, cf, home: None)   # 配置检查另有测试；这里只看传给 freqtrade 的环境
+    checked = []
+    def record_checks(add, cf, home, extra, expected_exchange):
+        checked.append((extra, expected_exchange))
+    monkeypatch.setattr(testnet, "config_checks", record_checks)
     f = env_file(tmp_path, f"FREQTRADE__EXCHANGE__WALLET_ADDRESS={ADDR}\nFREQTRADE__EXCHANGE__PRIVATE_KEY={PK}\n")
     calls = []
     monkeypatch.setattr(testnet.subprocess, "run", lambda cmd, cwd=None, env=None: calls.append((cmd, env)) or SimpleNamespace(returncode=0))
     assert cli.main(["testnet", "run", "--exchange", "hyperliquid", "--env-file", str(f), "--strategy", "X"]) == 0
+    assert checked == [([], "hyperliquid")]
     _, env = calls[0]
     assert all(env[k] == d[k] for k in KEYS)
     assert {k for k in env if k.startswith("FREQTRADE__")} == set(testnet.ENV_VARS["hyperliquid"])   # 凭据规则不变

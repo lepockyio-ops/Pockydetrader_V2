@@ -12,6 +12,9 @@ ccxt 对象（同步、异步）真的指向模拟环境。各交易所的切换
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from urllib.parse import urlparse
 
 # hosts：允许的接口主机；options / headers：ccxt 对象上必须有的取值（键不区分大小写的请求头）。
@@ -30,6 +33,54 @@ RULES = {
 }
 TESTNET_HOSTS = {k: v["hosts"] for k, v in RULES.items()}     # 兼容 v2.16
 SUPPORTED = tuple(RULES)
+_PREFIX = "s03-testnet-v1/"
+
+
+def valid_target(target) -> bool:
+    return (isinstance(target, dict) and set(target) == {"exchange", "bot_name"}
+            and target["exchange"] in SUPPORTED and isinstance(target["bot_name"], str)
+            and bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", target["bot_name"])))
+
+
+def testnet_version(target: dict, agent: dict, paused: bool) -> str:
+    """供受信任的 show_config 返回。摘要仅用于核对重载，不是签名。"""
+    digest = hashlib.sha256(json.dumps(agent, sort_keys=True).encode()).hexdigest()
+    return f"{_PREFIX}{target['exchange']}/{target['bot_name']}/{'paused' if paused else 'manual'}/{digest}"
+
+
+def environment(show: dict) -> str:
+    """只接受 Freqtrade 的 show_config。无框架标记的 live 路径一律按真钱处理。"""
+    mode, dry = show.get("runmode"), show.get("dry_run")
+    version = show.get("strategy_version")
+    marked = isinstance(version, str) and version.startswith(_PREFIX)
+    if mode in ("backtest", "hyperopt"):
+        return "BACKTEST"
+    if mode == "dry_run" and dry is True and not marked:
+        return "DRY_RUN"
+    if mode != "live" or dry is not False:
+        return "UNKNOWN"
+    if not marked:
+        return "LIVE"
+    target = {k: show.get(k) for k in ("exchange", "bot_name")}
+    if valid_target(target):
+        prefix = f"{_PREFIX}{target['exchange']}/{target['bot_name']}/"
+        if version.startswith(prefix) and re.fullmatch(r"(paused|manual)/[0-9a-f]{64}", version[len(prefix):]):
+            return "TESTNET"
+    return "UNKNOWN"
+
+
+def agent_testnet_ok(cfg: dict, mode: str, exchange) -> bool:
+    """官方模拟盘权限必须同时核对最终配置、同步与异步对象。缺一个也不能授权。"""
+    ex = cfg.get("exchange") or {}
+    name = ex.get("name")
+    apis = [getattr(exchange, attr, None) for attr in ("_api", "_api_async")]
+    if (mode != "live" or cfg.get("dry_run") is not False or cfg.get("fw_testnet_only") is not True
+            or cfg.get("fw_sim_only", False) is not False or ex.get("enable_ws") is not False
+            or not valid_target({"exchange": name, "bot_name": cfg.get("bot_name")})
+            or any(getattr(api, "id", None) != name for api in apis)
+            or apis[0] is apis[1] or getattr(exchange, "_exchange_ws", True) is not None):
+        return False
+    return not venue_problems(name, apis, False)
 
 
 def api_hosts(urls_api, hostname: str | None = None, include_ws: bool = False) -> set:
@@ -48,7 +99,13 @@ def api_hosts(urls_api, hostname: str | None = None, include_ws: bool = False) -
                 continue
             if hostname:
                 v = v.replace("{hostname}", hostname)
-            out.add((urlparse(v).hostname or "").lower())
+            parsed = urlparse(v)
+            if parsed.scheme not in (("https", "wss", "ws") if include_ws else ("https",)) or parsed.username is not None:
+                out.add("<无效接口>")
+            else:
+                out.add((parsed.hostname or "").lower())
+        else:
+            out.add("<无效接口>")
     return out
 
 
@@ -73,10 +130,10 @@ def venue_problems(exchange_name: str, apis: list, ws_enabled: bool) -> list[str
             probs.append("接口地址为空")
         opts = getattr(api, "options", None) or {}
         for k, v in (rule.get("options") or {}).items():
-            if opts.get(k) != v:
+            if opts.get(k) is not v:
                 probs.append(f"ccxt options.{k} 不是 {v}（{name} 靠它切到模拟盘）")
-        hdrs = {str(k).lower(): str(v) for k, v in (getattr(api, "headers", None) or {}).items()}
+        hdrs = getattr(api, "headers", None) or {}
         for k, v in (rule.get("headers") or {}).items():
-            if hdrs.get(k.lower()) != v:
+            if [val for key, val in hdrs.items() if str(key).lower() == k.lower()] != [v]:
                 probs.append(f"缺少请求头 {k}: {v}（{name} 靠它切到模拟盘）")
     return sorted(set(probs))
