@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.58 开发版
+# Pockydetrader_V2 · Learner v2.58.1 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -45,7 +45,7 @@ Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研�
 
 ## 3. 准备环境与本地试跑
 
-在仓库根目录使用 Python 3.12 及以上版本。[项目依赖](pyproject.toml)指定 Freqtrade 2026.11。以下两个示例使用合成行情和临时数据库，无需密钥或交易服务。
+在仓库根目录使用 Python 3.12 及以上版本。[项目依赖](pyproject.toml)指定 Freqtrade 2026.11。测试依赖包含校验 Hermes 和 OpenClaw 配置所需的 PyYAML 和 json5。以下两个示例使用合成行情和临时数据库，无需密钥或交易服务。
 
 ```bash
 python -m pip install -e ".[trade,test]"
@@ -134,6 +134,7 @@ python examples/plan_demo.py
 | 目的 | 命令 |
 |---|---|
 | 研究环境自检 | `s03ft doctor --research` |
+| 运行测试并列出跳过原因 | `python -m pytest -q -rs -p no:cacheprovider` |
 | 查看可用本地模拟配置 | `s03ft sim list` |
 | 查看官方模拟盘命令 | `s03ft testnet --help` |
 | 查看观察与计划管理命令 | `s03ft market --help`、`s03ft plan --help` |

@@ -522,7 +522,7 @@ def cluster_stop_trades(trades: pd.DataFrame, slip: float, window_min: float = 6
     out = trades.copy()
     stop = out["exit_reason"].map(is_stop_exit).astype(bool)
     t = pd.to_datetime(out["time"], utc=True)
-    st = np.sort(t[stop].values.astype("datetime64[ns]").astype("int64"))
+    st = np.sort(t[stop].dt.tz_convert(None).to_numpy(dtype="datetime64[ns]").astype("int64"))
     w = int(window_min * 60 * 1e9)
     mult = pd.Series(1.0, index=out.index)
     for i in out.index[stop]:

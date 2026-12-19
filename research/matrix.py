@@ -417,6 +417,13 @@ def trade_risk_of(t: dict, records: dict | None, risk_params: dict | None) -> tu
     return trade_risk.r_multiple(t, **kw)
 
 
+def _trade_times(series):
+    """沿用原导出格式：有时区的时间先换算为 UTC，再移除时区，按行位置写入。"""
+    if getattr(series.dtype, "tz", None) is not None:
+        series = series.dt.tz_convert(None)
+    return series.to_numpy()
+
+
 def trades_frame(jid: str, trades, records: dict | None = None, risk_params: dict | None = None) -> "pd.DataFrame":
     import pandas as pd
 
@@ -427,7 +434,7 @@ def trades_frame(jid: str, trades, records: dict | None = None, risk_params: dic
     rows = [_trade_dict(r) for _, r in trades.iterrows()]
     risk = [risk_of(r, records, risk_params) for r in rows]
     out = pd.DataFrame({"job": jid, "coin": base, "year": year, "variant": variant,
-                        "entry_time": trades["open_date"].values, "time": trades["close_date"].values,
+                        "entry_time": _trade_times(trades["open_date"]), "time": _trade_times(trades["close_date"]),
                         "R": [float(r["profit_abs"]) / rk if rk else None for r, (rk, _) in zip(rows, risk)],
                         "pnl": trades["profit_abs"].values, "risk": [rk for rk, _ in risk], "risk_source": [s_ for _, s_ in risk],
                         "is_short": [bool(r.get("is_short")) for r in rows],
@@ -670,7 +677,7 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
         records = trade_risk.load_records(info.get("risk_log"))      # v2.11：成交时记录的初始风险；缺记录 → 未知
         risk = [risk_of(r, records, req.get("risk_params")) for r in rows]
         tf = pd.DataFrame({"job": f"portfolio-{variant}", "coin": t["pair"].str.split("/").str[0].values, "year": 0,
-                           "variant": variant, "entry_time": t["open_date"].values, "time": t["close_date"].values,
+                           "variant": variant, "entry_time": _trade_times(t["open_date"]), "time": _trade_times(t["close_date"]),
                            "R": [float(r["profit_abs"]) / rk if rk else None for r, (rk, _) in zip(rows, risk)],
                            "pnl": t["profit_abs"].values, "exit_reason": t["exit_reason"].values,
                            "notional": [a * float(r["open_rate"]) for a, r in zip(ent_amt, rows)],
