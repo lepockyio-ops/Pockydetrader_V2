@@ -161,6 +161,8 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.55 | 只读本地市场快照、模拟判断和核对。新增手动 s03-observer，区分回放、前向观察、观望与缺报。无下单路径。见 docs/OBSERVATION.md |
 | v2.56 | 修正 v2.54 审查发现的问题（用户决定 2026-12-18）：总开关状态文件平时没有 `killed` 字段，v2.54 误判为已触发、开着总开关时 agent 一律被拒，改为只有 `killed` 为真（或文件损坏）才算触发；运行中切换方案不再要求 `allow_resume`，重载后回到切换前的状态（恢复 v2.53 规则，其余检查照旧）；风险系数可在 [下限, 1] 内回升（恢复 v2.53 规则）。README 末尾新增第 15 节路线图（agent 代你交易四步与版本计划，数值是建议值）。交易行为不变 |
 
+| 待定版（基于 v2.56） | 新增 s03ft plan 离线计划簿。手动导入前向观察，按计划预留实验额度，跟踪取消、部分成交、失效、到期和重启核对。仅本地记录，不生成订单，见 docs/PLAN_MANAGEMENT.md |
+
 ## 来源
 
 - freqtrade 2026.11 文档：[Strategy callbacks](https://www.freqtrade.io/en/stable/strategy-callbacks/)、[Backtesting](https://www.freqtrade.io/en/stable/backtesting/)、[Configuration](https://www.freqtrade.io/en/stable/configuration/)

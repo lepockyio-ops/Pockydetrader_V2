@@ -806,6 +806,10 @@ s03ft doctor
 
 观察记录与交易员方案切换日志分开，所有记录均为 `executable=false`。明确指定 `--as-of` 的快照只标为历史回放。观察代码不发送订单、不计算模拟收益、不连接账户。行情来源由使用者提供。详见 [观察流程与可运行示例](docs/OBSERVATION.md)。
 
+### 离线交易计划管理（v2.56 后的开发版）
+
+人工使用 `s03ft plan` 导入已核验的前向方向性判断，记录计划状态、实验额度与离线事件。回放、观望和缺报不能生成计划。到期或取消时，已挂单的计划须先核对成交再释放额度。执行 `python examples/plan_demo.py` 可在临时目录验证独立进程间的恢复流程。详见 [离线计划管理](docs/PLAN_MANAGEMENT.md)。本版不接交易服务，不新增 Agent 权限。
+
 ## 11. 研究流程：从想法到上线
 
 ```
@@ -891,6 +895,7 @@ Vibe-Trading 已在 v2.41 删除（用户决定 2026-12-11）：它的因子库�
 | [`docs/STRATEGY_TEMPLATE.md`](docs/STRATEGY_TEMPLATE.md) | 策略规格模板与验证门槛 G0–G9 |
 | [`docs/RESEARCH_LAB.md`](docs/RESEARCH_LAB.md) | 研究流程、统计检验、新闻来源实测 |
 | [`docs/OBSERVATION.md`](docs/OBSERVATION.md) | 市场快照、模拟判断、独立观察员和记录校验 |
+| [`docs/PLAN_MANAGEMENT.md`](docs/PLAN_MANAGEMENT.md) | 离线计划、额度预留、取消、到期和重启核对 |
 | [`docs/REFERENCE.md`](docs/REFERENCE.md) | 文件清单、已验证项、已知问题、MartinLukPullback 审查结论 |
 | [`docs/manual-freqtrade.md`](docs/manual-freqtrade.md) | 交易流程手册与版本记录 |
 | [`deploy/README.md`](deploy/README.md) | 部署细节与上线前演练 |
@@ -920,7 +925,7 @@ agent 的判断没法回测，只能靠向前的模拟记录评估。下文数�
 | v2.54 | 权限体系与安全补强 | 恢复保护、权限档位（`/etc/s03/agent-level`）、决策日志、降级测试通过 | 完成 |
 | v2.55 | agent 观察模式 | 能读取快照、生成结构化计划、记录判断，不产生订单 | 完成 |
 | v2.56 | 审查修正 | 总开关误判修正；运行中切换与风险回升恢复 v2.53 规则 | 完成 |
-| 下一版 | 交易计划管理 | 计划库（SQLite）、状态机（待触发 / 已挂单 / 已成交 / 作废 / 到期）、幂等、取消、过期、重启恢复通过 | 未开始 |
+| 下一版 | 交易计划管理 | 计划库（SQLite）、状态机（待触发 / 已挂单 / 已成交 / 作废 / 到期）、幂等、取消、过期、重启恢复通过 | 离线实现，待验收 |
 | 之后 | 独立模拟执行 | 新策略 `AgentPlan` 在独立模拟盘 bot `s03-freqtrade-agent` 上按计划挂限价单、定仓、止损、分批止盈，处理异常订单；配置为实盘时拒绝启动 | 未开始 |
 | 之后 | 评估体系 | 对照组（同期默认策略模拟盘）、交易归因、决策质量、费用统计、周报（`s03ft agent report`） | 未开始 |
 | 之后 | 前向验证 | 跑满门槛，形成第一轮完整评估和问题清单 | 未开始 |
