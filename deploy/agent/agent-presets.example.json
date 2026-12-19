@@ -1,6 +1,7 @@
 {
   "_说明": "agent 代你交易·第一阶段（v2.53，用户决定 2026-12-18）：agent 只能在这里列出的方案之间切换。部署后在 /etc/s03/agent-presets.json，只有你（root）能改。enabled 改为 true 才启用。每个方案的 overlay 只能写 strategy / fw_trade_direction / fw_regime / fw_router / fw_selection；风险上限、总开关、dry_run、交易对都不能写。verified 只在方案通过 research verdict 后由你改成 true。limits 是示例值（用户确认 2026-12-18）。下面的方案只是写法示例，不是建议。",
   "enabled": false,
+  "testnet_target": null,
   "allow_resume": false,
   "limits": {"min_interval_h": 24, "risk_scale_min": 0.25, "resume_clear_min": 30},
   "presets": {

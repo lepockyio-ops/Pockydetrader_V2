@@ -105,7 +105,7 @@ def static_overlay(home: Path, exchange: str, pairs: list[str]) -> Path:
 # ------------------------------------------------------------------ 对账（只读）
 def db_state(db_path: str | Path) -> dict:
     """freqtrade 数据库 → 未平交易与未完成订单（只读打开）。"""
-    uri = f"file:{Path(db_path)}?mode=ro"
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
     con = sqlite3.connect(uri, uri=True)
     con.row_factory = sqlite3.Row
     try:

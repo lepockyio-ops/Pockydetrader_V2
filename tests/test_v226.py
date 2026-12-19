@@ -84,7 +84,7 @@ def test_reconcile_finds_every_kind_of_mismatch(tmp_path):
 
 
 def test_reconcile_clean_and_read_only(tmp_path):
-    db = tmp_path / "t.sqlite"
+    db = tmp_path / "模拟 账户#1.sqlite"
     make_db(db, [(1, "BTC/USDC:USDC", 0, 0.01, 100.0)], [(1, "BTC/USDC:USDC", "s1", "stoploss", "market", "open", 0.01, 90.0)])
     before = db.read_bytes()
     r = T.reconcile(T.db_state(db), [{"symbol": "BTC/USDC:USDC", "contracts": 0.01}],
