@@ -1,0 +1,13 @@
+{
+  "enabled": false,
+  "exchange": null,
+  "pairs": [],
+  "allowed_sources": [],
+  "authorized_from": null,
+  "max_daily": null,
+  "max_active": null,
+  "max_valid_minutes": null,
+  "max_zone_pct": null,
+  "min_first_r": null,
+  "max_quote_age_s": null
+}

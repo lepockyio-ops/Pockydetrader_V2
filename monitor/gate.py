@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 GATE_TOKEN_ENV = "OPENCLAW_GATE_TOKEN"
 
 
-def make_handler(status_fn, pause_fn, token: str, log=print, policy=None):
+def make_handler(status_fn, pause_fn, token: str, log=print, policy=None, plan_service=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "s03-gate"
 
@@ -44,6 +44,9 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None):
         def do_GET(self):
             if not self._auth():
                 return
+            if plan_service is not None:
+                self._send(404, {"error": "not allowed"})
+                return
             if self.path == "/status":
                 self._send(200, status_fn())
             elif self.path == "/policy" and policy is not None:
@@ -63,6 +66,13 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None):
 
         def do_POST(self):
             if not self._auth():
+                return
+            if plan_service is not None:
+                if self.path != "/plan":
+                    self._send(404, {"error": "not allowed"})
+                    return
+                result = plan_service.handle(self._body())
+                self._send(200 if result.get("ok") else 409, result)
                 return
             if policy is not None and self.path in ("/preset", "/resume", "/maintain", "/wake"):
                 b = self._body()
@@ -91,9 +101,10 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None):
     return Handler
 
 
-def serve(status_fn, pause_fn, port: int = 8765, log=print, policy=None) -> None:
-    token = os.environ.get(GATE_TOKEN_ENV)
+def serve(status_fn, pause_fn, port: int = 8765, log=print, policy=None, plan_service=None) -> None:
+    name = "S03_PLAN_GATE_TOKEN" if plan_service is not None else GATE_TOKEN_ENV
+    token = os.environ.get(name)
     if not token or len(token) < 24:
-        raise RuntimeError(f"请设置足够长的环境变量 {GATE_TOKEN_ENV}（≥ 24 字符）")
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(status_fn, pause_fn, token, log, policy))
+        raise RuntimeError(f"请设置足够长的环境变量 {name}（≥ 24 字符）")
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(status_fn, pause_fn, token, log, policy, plan_service))
     httpd.serve_forever()

@@ -90,19 +90,21 @@ def unit_state(unit: str) -> str:
 
 def gate_call(action: str, reason: str = "", body: dict | None = None) -> dict:
     """白名单代理：status / policy（GET），pause / wake / maintain / preset / resume（POST）。"""
-    if not GATE_URL.startswith(("http://127.0.0.1", "http://localhost")):
+    url = "http://127.0.0.1:8775" if action == "plan" else GATE_URL
+    token_file = "/etc/s03/agent-plan/gate.token" if action == "plan" else GATE_TOKEN_FILE
+    if not url.startswith(("http://127.0.0.1", "http://localhost")):
         return {"ok": False, "error": "只允许本机代理地址"}
     if dry():
         return {"ok": True, "dry_run": True, "action": action, **(body or {})}
     try:
-        token = Path(GATE_TOKEN_FILE).read_text("utf-8").strip()
+        token = Path(token_file).read_text("utf-8").strip()
     except OSError as e:
         return {"ok": False, "error": f"读取代理 token 失败：{type(e).__name__}"}
     if action in ("status", "policy"):
-        req = urllib.request.Request(GATE_URL + "/" + action, method="GET")
+        req = urllib.request.Request(url + "/" + action, method="GET")
     else:
-        payload = {"reason": reason[:200] or "openclaw", **(body or {})}
-        req = urllib.request.Request(GATE_URL + "/" + action, method="POST",
+        payload = body if action == "plan" else {"reason": reason[:200] or "openclaw", **(body or {})}
+        req = urllib.request.Request(url + "/" + action, method="POST",
                                      data=json.dumps(payload, ensure_ascii=False).encode())
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
@@ -377,6 +379,17 @@ def cmd_logs(a) -> int:
 
 def cmd_gate(a) -> int:
     reason = " ".join(a.reason or [])
+    if a.action == "plan":
+        if a.wake_id or a.evidence or a.confidence is not None or a.risk != 1.0:
+            return emit({"ok": False, "error": "计划指令只接受操作和编号"}, True)
+        parts = a.reason or []
+        if len(parts) == 3 and parts[0] == "submit":
+            body = {"op": "submit", "wake_id": parts[1], "snapshot_id": parts[2]}
+        elif len(parts) == 2 and parts[0] in ("show", "cancel"):
+            body = {"op": parts[0], "plan_id": parts[1]}
+        else:
+            return emit({"ok": False, "error": "gate plan submit WAKE SNAPSHOT 或 gate plan show/cancel ID"}, True)
+        return emit(gate_call("plan", body=body), True)
     if a.action == "pause":
         if not reason:
             return emit({"ok": False, "error": "必须写明暂停原因"}, True)
@@ -527,8 +540,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", choices=sorted(UNITS))
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_logs)
-    p = sub.add_parser("gate", help="白名单代理：status / pause / policy / wake / maintain / preset / resume")
-    p.add_argument("action", choices=["status", "pause", "policy", "preset", "resume", "maintain", "wake"])
+    p = sub.add_parser("gate", help="白名单代理：status / pause / policy / wake / maintain / preset / resume / plan")
+    p.add_argument("action", choices=["status", "pause", "policy", "preset", "resume", "maintain", "wake", "plan"])
     p.add_argument("--wake-id", default="", help="交易员唤醒编号")
     p.add_argument("--evidence", default="", help="决策所用数据（不要包含账号或密钥）")
     p.add_argument("--confidence", type=float, help="自评置信度，0 到 1")
