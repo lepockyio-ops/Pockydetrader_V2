@@ -1,4 +1,7 @@
-"""v2.55 本地观察。只读行情，单独保留快照和模拟判断，不接交易引擎。"""
+"""v2.55 本地观察。只读行情，单独保留快照和模拟判断，不接交易引擎。
+
+v2.60：快照可选加入衍生品（资金费率、标记价）和机构周报观点（--sources），判断须逐条处理观点、
+分开写支持和反驳的数据、给出重新评估条件。不带 --sources 时仍按 v2.55 格式。"""
 from __future__ import annotations
 
 import hashlib
@@ -16,6 +19,15 @@ PERIODS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400
 COLS = ["open", "high", "low", "close", "volume"]
 CONTEXT = {"regime", "news_event_count", "open_positions", "open_risk_pct"}
 VERSION = "2.55"
+VERSION_SYNTH = "2.60"
+SOURCES = ("market", "derivs", "research")
+DERIV_PERIODS = {**PERIODS, "8h": 28800}
+FUNDING_N = 9          # 示例值：资金费率取最近 9 期
+FUNDING_LIMIT = 0.1    # 单期资金费率绝对值 ≥ 10% 视为数据异常（格式检查，不是交易阈值）
+REASSESS_MAX = 5       # 示例值：重新评估条件最多 5 条
+STANCES = ("adopted", "rejected", "noted")
+SCALAR_FIELDS = ("close", "volume", "change_pct", "sma20", "tr_mean14")
+DERIV_FIELDS = ("funding_last", "funding_mean", "funding_history", "mark_close", "basis_pct")
 
 
 def _json(obj):
@@ -106,6 +118,91 @@ def _context(path, venue, pair, as_of, interval):
     return obj
 
 
+def _tz_dates(df, what):
+    import pandas as pd
+
+    if "date" not in df.columns or not isinstance(df.date.dtype, pd.DatetimeTZDtype):
+        raise ValueError(f"{what}文件须有带时区的 date 列")
+    times = df.date.dt.tz_convert("UTC")
+    if times.isna().any() or not times.is_monotonic_increasing or times.duplicated().any():
+        raise ValueError(f"{what}数据乱序、重复或时间无效")
+    return times
+
+
+def _floats(values, what):
+    out = []
+    for v in values:
+        if "bool" in type(v).__name__ or not hasattr(v, "__float__") or isinstance(v, str):
+            raise ValueError(f"{what}数值无效")
+        f = float(v)
+        if not math.isfinite(f):
+            raise ValueError(f"{what}数值无效")
+        out.append(f)
+    return out
+
+
+def _derivs(a, stem, as_of, frames):
+    """资金费率按结算时间、标记价按已收盘 K 线截断到快照时刻。文件不存在或已过期记为缺失，不报错；数值异常则拒绝。"""
+    import pandas as pd
+
+    out, missing = {"funding_tf": a.funding_tf, "mark_tf": a.mark_tf}, []
+    path = a.data_dir / f"{stem}-{a.funding_tf}-funding_rate.feather"
+    if path.exists():
+        df = pd.read_feather(path)
+        col = "funding_rate" if "funding_rate" in df.columns else "open"
+        if col not in df.columns:
+            raise ValueError("资金费率文件缺少费率列")
+        times = _tz_dates(df, "资金费率")
+        keep = times <= as_of
+        times, rates = times[keep].tail(FUNDING_N), _floats(df.loc[keep, col].tail(FUNDING_N).tolist(), "资金费率")
+        if any(abs(r) >= FUNDING_LIMIT for r in rates):
+            raise ValueError("资金费率数值异常")
+        if rates and (as_of - times.iloc[-1]).total_seconds() <= 2 * DERIV_PERIODS[a.funding_tf]:
+            out.update(funding_history=[[t.isoformat(), r] for t, r in zip(times, rates)],
+                       funding_last=rates[-1], funding_mean=sum(rates) / len(rates),
+                       funding_at=times.iloc[-1].isoformat())
+        else:
+            missing.append("funding")
+    else:
+        missing.append("funding")
+    path = a.data_dir / f"{stem}-{a.mark_tf}-mark.feather"
+    if path.exists():
+        df = pd.read_feather(path)
+        if "close" not in df.columns:
+            raise ValueError("标记价文件缺少 close 列")
+        times = _tz_dates(df, "标记价")
+        step = pd.Timedelta(seconds=DERIV_PERIODS[a.mark_tf])
+        closed = times + step <= as_of
+        latest = pd.Timestamp(as_of).floor(step) - step
+        if closed.any() and times[closed].iloc[-1] == latest:
+            close, = _floats([df.loc[closed, "close"].iloc[-1]], "标记价")
+            if close <= 0:
+                raise ValueError("标记价数值异常")
+            out.update(mark_close=close, mark_closed_at=(latest + step).isoformat())
+            if a.mark_tf in frames:
+                out["basis_pct"] = (frames[a.mark_tf]["close"] / close - 1) * 100
+        else:
+            missing.append("mark")
+    else:
+        missing.append("mark")
+    out["missing"] = missing
+    return out
+
+
+def _research(pair, as_of):
+    from s03ft import reports
+
+    return reports.snapshot_views(as_of, pair.split("/")[0])
+
+
+def _fields(snap):
+    """快照里真实存在、判断可以引用的数据字段。"""
+    fields = {f"{tf}.{k}" for tf in snap["frames"] for k in (*SCALAR_FIELDS, "ohlcv")}
+    fields |= {"context." + k for k in CONTEXT & (snap["context"] or {}).keys()}
+    fields |= {"derivs." + k for k in DERIV_FIELDS if k in (snap.get("derivs") or {})}
+    return fields
+
+
 def snapshot(a, now):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", a.venue):
         raise ValueError("行情来源标识无效")
@@ -121,36 +218,37 @@ def snapshot(a, now):
         frames[tf] = _frame(path, tf, as_of)
     interval = min(PERIODS[k] for k in frames)
     context = _context(a.context, a.venue, a.pair, as_of, interval)
-    return {"version": VERSION, "wake_id": a.wake_id, "pair": a.pair, "venue": a.venue,
+    sources = getattr(a, "sources", None)
+    if sources is not None:
+        if "market" not in sources or len(set(sources)) != len(sources):
+            raise ValueError("--sources 须包含 market 且不重复")
+        snap = {"version": VERSION_SYNTH, "sources": [k for k in SOURCES if k in sources]}
+        if "derivs" in sources:
+            snap["derivs"] = _derivs(a, "_".join(m.groups()), as_of, frames)
+        if "research" in sources:
+            snap["research"] = _research(a.pair, as_of)
+    else:
+        snap = {"version": VERSION}
+    return {**snap, "wake_id": a.wake_id, "pair": a.pair, "venue": a.venue,
             "mode": "replay" if a.as_of is not None else "forward", "as_of": as_of.isoformat(),
             "captured_at": now.isoformat(), "format": a.format, "frames": frames,
             "context": context, "ohlcv_columns": COLS, "executable": False}
 
 
-def validate(d, snap, now):
-    """判断只能引用快照已有证据。方向性假设的价格只做结构检查。"""
-    required = {"snapshot_id", "view", "thesis", "evidence", "confidence", "model", "prompt_version"}
-    if d["view"] in ("long", "short"):
-        required |= {"entry_zone", "entry_price", "stop", "invalidate", "targets", "valid_until"}
-    elif d["view"] != "wait":
-        raise ValueError("view 只允许 wait / long / short")
-    if set(d) != required:
-        raise ValueError("缺少必填项或含未允许字段")
-    for key, limit in (("thesis", 1000), ("model", 100), ("prompt_version", 100)):
-        if not isinstance(d[key], str) or not d[key].strip() or len(d[key]) > limit:
-            raise ValueError(f"{key} 为空或过长")
-    if not 0 <= _number(d["confidence"]) <= 1:
-        raise ValueError("置信度应在 0 至 1 之间")
-    fields = {f"{tf}.{k}" for tf in snap["frames"] for k in ("close", "volume", "change_pct", "sma20", "tr_mean14", "ohlcv")}
-    fields |= {"context." + k for k in CONTEXT & (snap["context"] or {}).keys()}
-    if not isinstance(d["evidence"], list) or not d["evidence"] or not set(d["evidence"]) <= fields:
-        raise ValueError("依据须引用快照中存在的数据字段")
+def _text(d, key, limit):
+    if not isinstance(d[key], str) or not d[key].strip() or len(d[key]) > limit:
+        raise ValueError(f"{key} 为空或过长")
+
+
+def _fresh(snap, now):
     as_of = _utc(snap["as_of"])
     if snap["mode"] == "forward":
         if now < as_of or any(now.timestamp() // PERIODS[k] != as_of.timestamp() // PERIODS[k] for k in snap["frames"]):
             raise ValueError("快照已过期或时钟回退，需重新观察")
-    if d["view"] == "wait":
-        return
+    return as_of
+
+
+def _direction(d, snap, now, as_of):
     if _utc(d["valid_until"]) <= (now if snap["mode"] == "forward" else as_of):
         raise ValueError("假设已过期")
     if not isinstance(d["entry_zone"], list) or len(d["entry_zone"]) != 2:
@@ -173,6 +271,104 @@ def validate(d, snap, now):
         last, total = price, total + fraction
     if abs(total - 1) > 1e-9:
         raise ValueError("目标比例之和须为 1")
+
+
+DIRECTION = {"entry_zone", "entry_price", "stop", "invalidate", "targets", "valid_until"}
+
+
+def validate(d, snap, now):
+    """判断只能引用快照已有证据。方向性假设的价格只做结构检查。"""
+    if snap.get("version") == VERSION_SYNTH:
+        return _validate_synth(d, snap, now)
+    required = {"snapshot_id", "view", "thesis", "evidence", "confidence", "model", "prompt_version"}
+    if d["view"] in ("long", "short"):
+        required |= DIRECTION
+    elif d["view"] != "wait":
+        raise ValueError("view 只允许 wait / long / short")
+    if set(d) != required:
+        raise ValueError("缺少必填项或含未允许字段")
+    for key, limit in (("thesis", 1000), ("model", 100), ("prompt_version", 100)):
+        _text(d, key, limit)
+    if not 0 <= _number(d["confidence"]) <= 1:
+        raise ValueError("置信度应在 0 至 1 之间")
+    if not isinstance(d["evidence"], list) or not d["evidence"] or not set(d["evidence"]) <= _fields(snap):
+        raise ValueError("依据须引用快照中存在的数据字段")
+    as_of = _fresh(snap, now)
+    if d["view"] != "wait":
+        _direction(d, snap, now, as_of)
+
+
+def _validate_synth(d, snap, now):
+    """v2.60 综合判断：每条机构观点都要处理并写理由；支持与反驳分开；方向判断不能只靠周报。"""
+    required = {"snapshot_id", "view", "thesis", "confidence", "model", "prompt_version", "sources",
+                "report_views", "supporting", "contradicting", "reassess_if"}
+    if d["view"] in ("long", "short"):
+        required |= DIRECTION
+    elif d["view"] != "wait":
+        raise ValueError("view 只允许 wait / long / short")
+    if set(d) != required:
+        raise ValueError("缺少必填项或含未允许字段")
+    for key, limit in (("thesis", 1500), ("model", 100), ("prompt_version", 100)):
+        _text(d, key, limit)
+    if not 0 <= _number(d["confidence"]) <= 1:
+        raise ValueError("置信度应在 0 至 1 之间")
+    if d["sources"] != snap["sources"]:
+        raise ValueError("sources 须照抄快照的来源列表")
+    ids = [v["view_id"] for v in snap.get("research", [])]
+    rv = d["report_views"]
+    if not isinstance(rv, list) or any(not isinstance(x, dict) or set(x) != {"view_id", "stance", "reason"} for x in rv):
+        raise ValueError("report_views 每项须恰好包含 view_id / stance / reason")
+    got = [x["view_id"] for x in rv]
+    if len(set(got)) != len(got) or set(got) != set(ids):
+        raise ValueError("快照里的每条机构观点都要处理一次，不能多也不能少")
+    for x in rv:
+        if x["stance"] not in STANCES:
+            raise ValueError(f"stance 只允许 {STANCES}")
+        _text(x, "reason", 300)
+    fields = _fields(snap)
+    sup, con = d["supporting"], d["contradicting"]
+    if (not isinstance(sup, list) or not sup or not isinstance(con, list)
+            or any(not isinstance(k, str) for k in sup + con) or len(set(sup)) != len(sup) or len(set(con)) != len(con)):
+        raise ValueError("supporting 须为非空字段数组，contradicting 须为字段数组，均不重复")
+    if not set(sup) | set(con) <= fields:
+        raise ValueError("依据须引用快照中存在的数据字段")
+    if set(sup) & set(con):
+        raise ValueError("同一字段不能既支持又反驳")
+    if d["view"] != "wait" and not any(not k.startswith("context.") for k in sup):
+        raise ValueError("方向判断须至少有一个行情或衍生品字段支持，不能只靠机构观点")
+    as_of = _fresh(snap, now)
+    cond = d["reassess_if"]
+    if not isinstance(cond, list) or not 1 <= len(cond) <= REASSESS_MAX:
+        raise ValueError(f"reassess_if 须为 1 至 {REASSESS_MAX} 条")
+    numeric = {f for f in fields if not f.endswith((".ohlcv", ".funding_history"))}
+    for c in cond:
+        if isinstance(c, dict) and set(c) == {"at"}:
+            if _utc(c["at"]) <= as_of:
+                raise ValueError("重新评估时间须晚于快照时刻")
+        elif isinstance(c, dict) and set(c) == {"field", "op", "value"}:
+            if c["field"] not in numeric or c["op"] not in ("<", "<=", ">", ">="):
+                raise ValueError("重新评估条件须引用快照里的数值字段，比较符为 < <= > >=")
+            _number(c["value"])
+        else:
+            raise ValueError("重新评估条件须为 {field, op, value} 或 {at}")
+    if d["view"] != "wait":
+        _direction(d, snap, now, as_of)
+
+
+def usage(records):
+    """按机构观点统计采纳、否决、只记录的次数（v2.63 机构评分用）。"""
+    out = {}
+    for r in records:
+        snap, dec = r["snapshot"], r["decision"]
+        if snap.get("version") != VERSION_SYNTH or dec is None:
+            continue
+        meta = {v["view_id"]: v for v in snap.get("research", [])}
+        for x in dec["input"]["report_views"]:
+            v = meta[x["view_id"]]
+            e = out.setdefault(x["view_id"], {"source": v["source"], "doc_sha256": v["doc_sha256"],
+                                              "asset": v["asset"], **{k: 0 for k in STANCES}})
+            e[x["stance"]] += 1
+    return out
 
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS observations (
@@ -214,7 +410,8 @@ def run(a, now, stream):
                 raise ValueError("没有该唤醒的观察记录")
             if any(row["snapshot"]["wake_id"] != a.wake_id for row in rows):
                 raise ValueError("快照与唤醒编号不匹配")
-            return {"records": rows, "missing": sum(row["decision"] is None for row in rows)}
+            return {"records": rows, "missing": sum(row["decision"] is None for row in rows),
+                    "report_usage": usage(rows)}
         if a.action != "observe":
             raise ValueError("未知动作")
         raw = stream.read(16385)
@@ -263,3 +460,7 @@ def add_parser(sub, emit):
     cmd.add_argument("--data-dir", type=Path, required=True)
     cmd.add_argument("--as-of", help="回放时间，含时区。不填则按采集时间前向记录")
     cmd.add_argument("--context", type=Path, help="可选的脱敏 JSON 摘要")
+    cmd.add_argument("--sources", nargs="+", choices=SOURCES,
+                     help="v2.60 来源：market 必选，可加 derivs（资金费率、标记价）、research（机构周报观点）；不填为 v2.55 格式")
+    cmd.add_argument("--funding-tf", choices=["1h", "4h", "8h"], default="8h", help="资金费率文件周期，按交易所设置（默认 8h）")
+    cmd.add_argument("--mark-tf", choices=sorted(DERIV_PERIODS), default="8h", help="标记价文件周期，按交易所设置（默认 8h）")

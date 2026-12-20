@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.59 开发版
+# Pockydetrader_V2 · Learner v2.60 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -141,6 +141,7 @@ python examples/plan_demo.py
 |---|---|
 | [市场观察](docs/OBSERVATION.md) | 从本地已收盘数据生成快照，记录判断、依据和缺报，区分历史回放与前向观察 |
 | [离线计划](docs/PLAN_MANAGEMENT.md) | 手动导入前向判断，在 SQLite 中登记实验额度、取消、到期和重启核对。记录标记为 `executable=false`，不会发送订单 |
+| [多来源综合判断](docs/SYNTHESIS.md) | 行情快照可选加入资金费率、标记价和当前有效的机构周报观点（按快照时刻截断）；观察员必须逐条写明采纳、否决或只记录及理由，支持和反驳的数据分开写，并给出重新评估条件；只凭周报不能给出方向。只产生研究记录，不下单 |
 | [机构周报研究库](docs/REPORTS.md) | 每周只读扫描 Google Drive 指定文件夹，新报告转文字后由没有工具的研究 agent 整理成结构化记录；引文、页码、价位必须能在原文找到才入库；按收到时间做时点查询。没有交易权限，定时器默认不启用 |
 | 官方模拟盘对账 | 只读比较交易所持仓、挂单、止损与本地数据库，列出差异 |
 
@@ -160,6 +161,7 @@ python examples/plan_demo.py
 | 查看可用本地模拟配置 | `s03ft sim list` |
 | 查看官方模拟盘命令 | `s03ft testnet --help` |
 | 查看观察与计划管理命令 | `s03ft market --help`、`s03ft plan --help` |
+| 多来源快照（v2.60） | `s03ft market snapshot … --sources market derivs research`；`s03ft market review --wake-id <编号>` 含观点采纳统计 |
 | 机构周报研究库 | `s03ft reports list`、`s03ft reports asof --asset BTC`、`s03ft reports pending` |
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
@@ -178,7 +180,7 @@ python examples/plan_demo.py
 | 主题 | 文档 |
 |---|---|
 | 架构和接口 | [框架](docs/FRAMEWORK.md) · [策略模板](docs/STRATEGY_TEMPLATE.md) · [参考与限制](docs/REFERENCE.md) |
-| 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [统计工具来源](fwresearch/NOTICE.md) |
+| 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | Agent | [操作守则](AGENTS.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) |
 
@@ -241,8 +243,8 @@ flowchart TD
 | v2.57 | 离线计划簿：状态机、幂等、取消、到期、重启核对 | 完成 |
 | v2.58 | 官方模拟盘环境识别与授权 | 完成 |
 | v2.59 | 机构周报导入、解析与研究数据库 | 完成（每周扫描默认不启用，设置见 [docs/REPORTS.md](docs/REPORTS.md)） |
-| v2.60 | 多来源市场分析与 Agent 综合判断 | 下一步 |
-| v2.61 | AgentPlan 独立交易执行（官方模拟盘） | 未开始 |
+| v2.60 | 多来源市场分析与 Agent 综合判断 | 完成（见 [docs/SYNTHESIS.md](docs/SYNTHESIS.md)） |
+| v2.61 | AgentPlan 独立交易执行（官方模拟盘） | 下一步 |
 | v2.62 | 订单同步与异常恢复 | 未开始 |
 | v2.63 | 交易归因与机构观点评分 | 未开始 |
 | v2.64 | 多组前向模拟验证 | 未开始 |
@@ -274,7 +276,7 @@ flowchart TD
 
 ### v2.60–v2.64 要点
 
-- **综合判断（v2.60）**：每次判断记录参考了哪些报告、采纳和否决了哪些观点及原因、哪些实时数据支持或反驳、哪些条件出现后需要重新评估。
+- **综合判断（v2.60，已完成）**：快照可选加入资金费率、标记价和机构周报观点（`--sources`，为 v2.64 的 A/B/C 分组准备）；每次判断记录每条观点采纳、否决或只记录的理由，支持和反驳的数据字段，以及 1–5 条重新评估条件。链上、ETF 资金流、未平仓量和事件日历不在这一版（用户决定 2026-12-20）。
 - **交易执行（v2.61–v2.62）**：AgentPlan 读取计划库，在独立的官方模拟盘 bot 上挂限价单、定仓、止损、分批止盈；订单与计划库同步，异常订单按现有止损缺失、部分成交卡住机制处理。计划额度改为按账户和现有持仓合并计量。
 - **机构观点评分（v2.63）**：按来源统计 7 日、30 日方向准确率和宏观、拐点判断表现；考虑预测周期、市场基准、样本量、观点模糊程度和机构之间的信息重复。初期不给任何机构固定交易权重。
 - **多组前向验证（v2.64）**：同一交易范围、风险预算和执行规则下比较三组。A 组：行情、技术指标、市场状态；B 组：A + 新闻与宏观事件；C 组：B + 机构周报。看扣除手续费、资金费、滑点后的每笔 R、最大回撤、错误方向交易、错过的机会、极端行情表现、周报实际影响决策的频率、模型调用与订阅成本。初期先在同一份市场快照上并行生成三组决策记录，不必部署三个 bot。

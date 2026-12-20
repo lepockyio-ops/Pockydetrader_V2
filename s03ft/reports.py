@@ -472,12 +472,12 @@ def asof(when: datetime, asset: str | None = None) -> dict:
     rows.sort(key=lambda r: (r["received_at"], r["doc_sha256"]))
     latest, views = {}, []
     for r in rows:
-        for v in r["record"]["views"]:
+        for i, v in enumerate(r["record"]["views"]):
             if asset and v["asset"].upper() != asset.upper():
                 continue
             key = (r["record"]["source"], v["asset"].upper())
             entry = {"source": r["record"]["source"], "doc_sha256": r["doc_sha256"], "received_at": r["received_at"],
-                     "published_at": r["record"]["published_at"], **v}
+                     "published_at": r["record"]["published_at"], "view_index": i, **v}
             latest[key] = entry
             views.append(entry)
     current = {id(e) for e in latest.values()}
@@ -487,6 +487,22 @@ def asof(when: datetime, asset: str | None = None) -> dict:
         e["status"] = ("superseded" if id(e) not in current
                        else "expired" if days is not None and start + timedelta(days=days) < when else "current")
     return {"as_of": _stamp(when), "views": views, "executable": False}
+
+
+def snapshot_views(when: datetime, asset: str) -> list[dict]:
+    """v2.60 行情快照用：只取该标的当前有效的观点（每个来源最新一份），附上同一份报告里该标的
+    和宏观（asset 为空）的原文摘录。编号 = 报告哈希前 16 位 + 观点序号，判断只能用这个编号引用观点。"""
+    got = asof(when, asset)
+    records = {r["doc_sha256"]: r["record"] for r in _rows() if _utc(r["received_at"]) <= when}
+    out = []
+    for v in got["views"]:
+        if v["status"] != "current":
+            continue
+        items = [it for it in records[v["doc_sha256"]]["items"]
+                 if it["asset"] is None or it["asset"].upper() == asset.upper()]
+        view = {k: v[k] for k in v if k not in ("status", "view_index")}
+        out.append({"view_id": f"{v['doc_sha256'][:16]}-{v['view_index']}", **view, "items": items})
+    return sorted(out, key=lambda x: x["view_id"])
 
 
 # ------------------------------------------------------------------ 命令行

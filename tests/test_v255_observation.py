@@ -1,5 +1,6 @@
 """v2.55 合成行情和模拟判断，禁止联网或触达交易接口。"""
 import io
+from pathlib import Path
 import json
 import sqlite3
 import sys
@@ -228,7 +229,8 @@ def test_manual_observer_uses_only_local_record_and_one_analysis(env, reply):
     def fake(cmd, **kw):
         calls.append(cmd)
         if cmd[1] == "chat":
-            assert cmd[cmd.index("--toolsets") + 1] == "file,delegation"
+            assert cmd[cmd.index("--toolsets") + 1] == "delegation"
+            assert "【角色说明】\n# s03-observer" in kw["input"]
             assert sid in kw["input"] and kw["input"].startswith("任务类型：s03-observer")
             body = decision("wrong" if reply == "mismatch" else sid)
             if reply == "forbidden":
@@ -242,7 +244,8 @@ def test_manual_observer_uses_only_local_record_and_one_analysis(env, reply):
             return SimpleNamespace(returncode=1, stdout="{}")
         return SimpleNamespace(returncode=0, stdout=json.dumps(result))
 
-    settings = {"S03_HERMES_BIN": str(env / "mock"), "S03_HERMES_DELIVER": "not-used"}
+    settings = {"S03_HERMES_BIN": str(env / "mock"), "S03_HERMES_DELIVER": "not-used",
+                "S03_ROLES_DIR": str(Path(__file__).resolve().parents[1] / "deploy/hermes/roles")}
     assert wake.main(["s03-observer", "@ignored"], settings, fake) == 2 and not calls
     assert wake.main(["s03-observer", WAKE], settings, fake) == int(reply != "valid")
     assert run(args("review"))["missing"] == int(reply != "valid")
