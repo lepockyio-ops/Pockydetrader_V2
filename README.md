@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.58.2 开发版
+# Pockydetrader_V2 · Learner v2.59 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -69,7 +69,7 @@ Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研�
 在仓库根目录使用 Python 3.12 及以上版本。[项目依赖](pyproject.toml)指定 Freqtrade 2026.11。测试依赖包含校验 Hermes 和 OpenClaw 配置所需的 PyYAML 和 json5。以下两个示例使用合成行情和临时数据库，无需密钥或交易服务。
 
 ```bash
-python -m pip install -e ".[trade,test]"
+python -m pip install -e ".[trade,test,reports]"   # reports：v2.59 周报 PDF 转文字（pypdf）
 python examples/observation_demo.py
 python examples/plan_demo.py
 ```
@@ -141,6 +141,7 @@ python examples/plan_demo.py
 |---|---|
 | [市场观察](docs/OBSERVATION.md) | 从本地已收盘数据生成快照，记录判断、依据和缺报，区分历史回放与前向观察 |
 | [离线计划](docs/PLAN_MANAGEMENT.md) | 手动导入前向判断，在 SQLite 中登记实验额度、取消、到期和重启核对。记录标记为 `executable=false`，不会发送订单 |
+| [机构周报研究库](docs/REPORTS.md) | 每周只读扫描 Google Drive 指定文件夹，新报告转文字后由没有工具的研究 agent 整理成结构化记录；引文、页码、价位必须能在原文找到才入库；按收到时间做时点查询。没有交易权限，定时器默认不启用 |
 | 官方模拟盘对账 | 只读比较交易所持仓、挂单、止损与本地数据库，列出差异 |
 
 ## 11. 研究流程：从想法到上线
@@ -159,6 +160,7 @@ python examples/plan_demo.py
 | 查看可用本地模拟配置 | `s03ft sim list` |
 | 查看官方模拟盘命令 | `s03ft testnet --help` |
 | 查看观察与计划管理命令 | `s03ft market --help`、`s03ft plan --help` |
+| 机构周报研究库 | `s03ft reports list`、`s03ft reports asof --asset BTC`、`s03ft reports pending` |
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
 
@@ -176,7 +178,7 @@ python examples/plan_demo.py
 | 主题 | 文档 |
 |---|---|
 | 架构和接口 | [框架](docs/FRAMEWORK.md) · [策略模板](docs/STRATEGY_TEMPLATE.md) · [参考与限制](docs/REFERENCE.md) |
-| 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [统计工具来源](fwresearch/NOTICE.md) |
+| 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | Agent | [操作守则](AGENTS.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) |
 
@@ -238,8 +240,8 @@ flowchart TD
 | v2.55 | 只读市场观察：快照、结构化判断、缺报 | 完成 |
 | v2.57 | 离线计划簿：状态机、幂等、取消、到期、重启核对 | 完成 |
 | v2.58 | 官方模拟盘环境识别与授权 | 完成 |
-| v2.59 | 机构周报导入、解析与研究数据库 | 下一步 |
-| v2.60 | 多来源市场分析与 Agent 综合判断 | 未开始 |
+| v2.59 | 机构周报导入、解析与研究数据库 | 完成（每周扫描默认不启用，设置见 [docs/REPORTS.md](docs/REPORTS.md)） |
+| v2.60 | 多来源市场分析与 Agent 综合判断 | 下一步 |
 | v2.61 | AgentPlan 独立交易执行（官方模拟盘） | 未开始 |
 | v2.62 | 订单同步与异常恢复 | 未开始 |
 | v2.63 | 交易归因与机构观点评分 | 未开始 |
@@ -264,7 +266,7 @@ flowchart TD
 | 机构价格预测 | 作为独立研究假设 | 待验证 |
 | 具体买卖建议 | 用于对照研究 | 待验证 |
 
-**导入**：定期扫描 Google Drive 指定文件夹里新增的 PDF、Word（用户决定 2026-12-20）；本地文件夹、邮箱、付费网站接口和手动上传放在后面。付费报告能否自动处理、能否传给外部模型，由你核对订阅条款。原文、提取结果和数据库默认私有，不提交到仓库。
+**导入**：每周扫描一次 Google Drive 指定文件夹里新增的 PDF、Word、Google 文档，用你个人账号的只读 OAuth 令牌（用户决定 2026-12-20）；本地文件夹、邮箱、付费网站接口和手动上传放在后面。付费报告能否自动处理、能否传给外部模型，由你核对订阅条款。原文、提取结果和数据库默认私有，不提交到仓库。
 
 **结构化提取**：每份报告整理成标准记录，至少包括来源、发布时间、**系统实际收到的时间**、标的、观点周期、各维度倾向（市场、宏观、流动性、链上）、关键支撑和阻力、失效条件、主要风险、出处页码。四类信息严格分开：可核验数据、机构分析观点、机构预测、Agent 自己的推断。原文没有的信息留空，禁止补全。已过期或被新报告推翻的观点要标记。
 

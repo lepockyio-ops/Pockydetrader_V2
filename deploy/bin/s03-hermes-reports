@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""v2.59：把文件库里还没有结构化记录的机构周报逐份交给研究员（s03-reports）。安装到 /usr/local/lib/s03/s03-hermes-reports。
+
+  s03-hermes-reports        处理待处理报告，每次最多 S03_REPORTS_MAX 份（默认 10，示例值）
+
+由 s03-reports-extract.service 在每周扫描（s03-reports-fetch.service）成功后运行。某一份失败不影响其他，下次扫描后会重试。
+本程序只调用 s03ft reports pending 和 s03-hermes-wake s03-reports，不读令牌，不碰交易服务。
+"""
+import json
+import os
+import subprocess
+import sys
+
+WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
+S03FT = os.environ.get("S03FT_BIN", "/usr/local/bin/s03ft")
+
+
+def main(argv=None, run=subprocess.run, env=None) -> int:
+    env = dict(os.environ if env is None else env)
+    try:
+        limit = max(0, int(env.get("S03_REPORTS_MAX", "10")))
+    except ValueError:
+        limit = 10
+    try:
+        r = run([S03FT, "reports", "pending"], capture_output=True, text=True, timeout=60)
+        todo = json.loads(r.stdout or "{}").get("pending") or []
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        print(f"取不到待处理报告：{type(e).__name__}")
+        return 1
+    ok = failed = 0
+    for doc in todo[:limit]:
+        rc = getattr(run([WAKE, "s03-reports", doc]), "returncode", 1)
+        ok, failed = (ok + 1, failed) if rc == 0 else (ok, failed + 1)
+    print(f"待处理 {len(todo)} 份，本次处理 {min(len(todo), limit)} 份：成功 {ok}，失败 {failed}")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

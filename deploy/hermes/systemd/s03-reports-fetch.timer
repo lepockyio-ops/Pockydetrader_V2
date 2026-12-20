@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.59：每周扫描一次机构周报文件夹（用户决定每周一次；周六 01:00 UTC 是示例值。默认不启用：配好 /etc/s03/reports.env 和令牌后再 systemctl enable --now）
+
+[Timer]
+OnCalendar=Sat *-*-* 01:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

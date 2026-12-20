@@ -1,0 +1,17 @@
+[Unit]
+Description=v2.59：扫描 Google Drive 指定文件夹的机构周报（只读），保存新报告并转文字；成功后交给研究员
+OnSuccess=s03-reports-extract.service
+
+[Service]
+Type=oneshot
+User=s03reports
+Group=@AGENT_GROUP@
+UMask=0027
+EnvironmentFile=/etc/s03/reports.env
+ExecStart=/usr/local/bin/s03ft reports fetch
+TimeoutStartSec=1800
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/s03-reports
+PrivateTmp=yes
+NoNewPrivileges=yes

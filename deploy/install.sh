@@ -93,6 +93,8 @@ own() { fake || chown "$@"; }
 
 say "1/8 系统用户 s03trader"
 if ! fake; then id s03trader >/dev/null 2>&1 || useradd --system --home /var/lib/s03-ft --shell /usr/sbin/nologin s03trader; fi
+# v2.59：机构周报的下载账号。只有它能读 Google 令牌；agent 账号只能读它保存的报告文字
+if ! fake; then id s03reports >/dev/null 2>&1 || useradd --system --home /var/lib/s03-reports --shell /usr/sbin/nologin s03reports; fi
 
 say "2/8 代码与 Python 环境（/opt/s03）"
 install -d -m 0755 "$R/opt/s03"
@@ -111,7 +113,7 @@ if ! fake; then
   fi
   [[ -x /opt/s03/venv/bin/python ]] || "$PY" -m venv /opt/s03/venv
   /opt/s03/venv/bin/pip install -q --upgrade pip
-  /opt/s03/venv/bin/pip install -q -e "/opt/s03/ft-s03[trade]"
+  /opt/s03/venv/bin/pip install -q -e "/opt/s03/ft-s03[trade,reports]"
   ln -sf /opt/s03/venv/bin/s03ft /usr/local/bin/s03ft
   chown -R root:root /opt/s03 && chmod -R go-w /opt/s03
 fi
@@ -219,8 +221,9 @@ if [[ $AGENT == openclaw ]]; then
   # 从 Hermes 版切回：移除 Hermes 的 drop-in 与告警队列单元
   fake || systemctl disable --now s03-hermes-alerts.path 2>/dev/null || true
   rm -rf "$SD/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.service"
-  fake || systemctl disable --now s03-wake-trader.timer s03-trader-check.timer 2>/dev/null || true
+  fake || systemctl disable --now s03-wake-trader.timer s03-trader-check.timer s03-reports-fetch.timer 2>/dev/null || true
   rm -f "$SD/s03-wake-trader.service" "$SD/s03-wake-trader.timer" "$SD/s03-trader-check.service" "$SD/s03-trader-check.timer"
+  rm -f "$SD/s03-reports-fetch.service" "$SD/s03-reports-fetch.timer" "$SD/s03-reports-extract.service"
   for u in s03-wake-daily.service s03-wake-weekly.service s03-notify-ops@.service s03-ft-monitor.service; do rm -f "$SD/$u.d/hermes.conf"; done
 else
   say "6/8 Hermes：在你已经装好的 Hermes agent（账号 $OC_USER）上配置，主 agent 调度 + 角色子 agent（v2.44）"
@@ -245,7 +248,7 @@ else
     echo "      要用你现有的 agent，把这一行改成 S03_HERMES_PROFILE= （留空）。"
   fi
   chmod 0644 "$E/hermes.env"                          # 不含密钥；唤醒单元以 agent 用户读入
-  for b in s03-hermes-wake s03-hermes-alerts s03-hermes-check s03-hermes-trader; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
+  for b in s03-hermes-wake s03-hermes-alerts s03-hermes-check s03-hermes-trader s03-hermes-reports; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
   # 告警队列：监控（s03trader）写，agent 只读
   install -d -m 2750 "$R/var/lib/s03-agent-alerts"; own "s03trader:$OC_GROUP" "$R/var/lib/s03-agent-alerts"
   OC_HOME_REAL="${OC_HOME#"$R"}"
@@ -259,6 +262,12 @@ else
   sub "$H/systemd/s03-wake-trader.service" "$SD/s03-wake-trader.service"
   sub "$H/systemd/s03-trader-check.service" "$SD/s03-trader-check.service"
   install -m 0644 "$H/systemd/s03-wake-trader.timer" "$H/systemd/s03-trader-check.timer" "$SD/"
+  # v2.59：机构周报每周扫描。只安装不启用：填好 /etc/s03/reports.env、放好令牌后由你 systemctl enable --now s03-reports-fetch.timer
+  install -d -m 2750 "$R/var/lib/s03-reports"; own "s03reports:$OC_GROUP" "$R/var/lib/s03-reports"
+  if newfile "$E/reports.env"; then install -m 0640 "$SRC/deploy/reports.env.example" "$E/reports.env"; own "root:s03reports" "$E/reports.env"; fi
+  sub "$H/systemd/s03-reports-fetch.service" "$SD/s03-reports-fetch.service"
+  sub "$H/systemd/s03-reports-extract.service" "$SD/s03-reports-extract.service"
+  install -m 0644 "$H/systemd/s03-reports-fetch.timer" "$SD/"
   fake || systemctl daemon-reload
 fi
 
