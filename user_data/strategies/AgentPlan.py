@@ -8,10 +8,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
+from freqtrade.persistence import Trade
 
 import fw_venue as venue
 from framework_base import FrameworkStrategy, decode_plan, guarded_stop
-from s03ft import plan_execution as book
+from s03ft import market, plan_execution as book, plan_sync
 
 log = logging.getLogger(__name__)
 
@@ -128,6 +129,7 @@ class AgentPlan(FrameworkStrategy):
     def entry_quote(self, pair, entry_tag):
         pid = _pid(entry_tag)
         self._authorization(pair, _now())
+        self.wallets.update(require_update=True)
         ticker = self.dp.ticker(pair)
         now = _now()
         cfg = self._authorization(pair, now)
@@ -135,6 +137,34 @@ class AgentPlan(FrameworkStrategy):
         if not book.inspect_plan(pair, now, cfg, pid=pid, price=price):
             return None
         return ticker
+
+    def _account(self, pair, now, new_risk):
+        """实际仓位和本地交易按合约一一核对。已成交计划不重复计提风险。"""
+        positions = self.wallets.get_all_positions()
+        trades = Trade.get_trades_proxy(is_open=True)
+        if (pair in positions or len(positions) != len(trades)
+                or set(positions) != {t.pair for t in trades}):
+            raise ValueError("独立账户存在未匹配的持仓或挂单")
+        held = []
+        equity = market._number(self.wallets.get_total_stake_amount())
+        for t in trades:
+            pos = positions[t.pair]
+            pid = _pid(t.enter_tag)
+            if (pos.symbol != t.pair or pos.side != ("short" if t.is_short else "long")
+                    or not math.isclose(market._number(pos.position), market._number(t.amount), rel_tol=1e-9)
+                    or self._entry_in_flight(t) or t.has_open_orders or t.get_custom_data("fw_invalid")
+                    or t.exchange != self.config["exchange"]["name"]):
+                raise ValueError("仓位方向、数量或订单状态不一致")
+            _, phase = self._observe(t)
+            if phase not in ("protected", "reduced"):
+                raise ValueError("持仓缺少交易所止损")
+            held.append((pid, t.pair))
+            equity += min(0, market._number(pos.unrealized_pnl))
+        used = market._number(self._open_risk(trades))
+        limit = equity * self.fw["max_open_risk"] * self.risk_scale(now)[0]
+        if not (0 < new_risk and 0 <= used and used + new_risk <= market._number(limit)):
+            raise ValueError("计划与账户已有风险合计超限")
+        return held
 
     def reserve_entry(self, pair, order_type, amount, rate, entry_tag, side, current_time, quote):
         if not quote or order_type != "limit" or not all(math.isfinite(x) and x > 0 for x in (amount, rate)):
@@ -149,6 +179,7 @@ class AgentPlan(FrameworkStrategy):
         _, d, _, ts = match
         plan = decode_plan(entry_tag)
         short = side == "short"
+        requested_rate = rate
         rate = self._round_price(pair, rate)
         # 按一倍杠杆复算名义上限，避免最小下单量或取整抬高风险。
         equity = self.wallets.get_total_stake_amount()
@@ -161,11 +192,13 @@ class AgentPlan(FrameworkStrategy):
                 or (rate < d["entry_price"] if short else rate > d["entry_price"])
                 or guarded_stop(rate, d["stop"], self.fw_for(pair), short) != d["stop"]):
             return False
+        held = self._account(pair, now, amount * abs(rate - d["stop"]))
         now = _now()
         if int(now.timestamp()) // 900 != ts // 900 + 1:
             return False
         price = book.quote(quote, pair, now, cfg)
-        return book.inspect_plan(pair, now, cfg, pid=pid, price=price, claim=True) is not None
+        return book.inspect_plan(pair, now, cfg, pid=pid, price=price, claim=True, positions=held,
+                                 request=(entry_tag, amount, requested_rate)) is not None
 
     def cancel_pending_plan(self, pair, trade, current_time):
         pid = _pid(trade.enter_tag)
@@ -178,11 +211,50 @@ class AgentPlan(FrameworkStrategy):
         return (not book.inspect_plan(pair, now, cfg, pid=pid, price=price, pending=True)
                 or not self._confirmed(frame, pair, now, cfg, pid, pending=True))
 
+    def _observe(self, trade):
+        if trade.exchange != self.config["exchange"]["name"]:
+            raise ValueError("交易所与独立实例不匹配")
+        return plan_sync.observe(_pid(trade.enter_tag), decode_plan(trade.enter_tag), trade, _now())
+
     def record_plan_fill(self, pair, trade, order, current_time):
-        if not getattr(order, "safe_filled", 0) or (trade.is_open and order.ft_order_side != trade.entry_side):
+        if not getattr(order, "safe_filled", 0) or trade.pair != pair:
             return
-        targets = book.filled(_pid(trade.enter_tag), pair, _now(), closed=trade.is_open is False)
+        targets, _ = self._observe(trade)
         trade.set_custom_data("agent_targets", targets)
+
+    def sync_plan_orders(self):
+        # 不依赖新开仓授权，撤权后仍同步存量。先取证，再进执行库事务。
+        self.validate_settings()
+        active = plan_sync.active(_now())
+        if not active:
+            return
+        trades = list(Trade.get_trades_proxy(is_open=True))
+        seen = {_pid(t.enter_tag) for t in trades}
+        if active.keys() - seen:
+            since = min(market._utc(active[p][1]) for p in active.keys() - seen)
+            trades.extend(Trade.get_trades_proxy(is_open=False, close_date=since))
+        matches = {}
+        for t in trades:
+            pid = _pid(t.enter_tag)
+            if pid in active:
+                if pid in matches:
+                    raise ValueError("同一计划对应多笔交易")
+                matches[pid] = t
+        for pid, (pair, _, previous) in active.items():
+            try:
+                if pid in matches:
+                    self._observe(matches[pid])
+                elif (previous and previous["phase"] in ("pending", "verify_cancel")
+                      and previous["exchange"] == self.config["exchange"]["name"]):
+                    receipt = self.dp._exchange.fetch_order(previous["entry"], pair)
+                    self.wallets.update(require_update=True)
+                    if pair in self.wallets.get_all_positions():
+                        raise ValueError("仍有同合约仓位")
+                    plan_sync.confirm_empty(pid, previous, receipt, _now())
+                else:
+                    log.error("AgentPlan 缺少可核对的交易，保留占用：%s", pair)
+            except Exception as exc:
+                log.error("AgentPlan 对账未确认，保留占用：%s %s", pair, type(exc).__name__)
 
     def _targets(self, trade):
         return trade.get_custom_data("agent_targets") or book.targets(_pid(trade.enter_tag), trade.pair)

@@ -50,7 +50,7 @@ def bot(name, ticker, frame):
               _exchange=NS(_api=testnet.offline_api(ex), _api_async=testnet.offline_api(ex), _exchange_ws=None),
               ticker=lambda pair: ticker, get_analyzed_dataframe=lambda *a: (frame, None),
               get_pair_dataframe=lambda *a, **kw: pd.DataFrame())
-    s.wallets = NS(get_total_stake_amount=lambda: 10000)
+    s.wallets = NS(get_total_stake_amount=lambda: 10000, update=Mock(), get_all_positions=lambda: {})
     s.order_types = s.config["order_types"]
     s.bot_start()
     return s
@@ -129,11 +129,17 @@ def confirm(env, tag, side="long", rate=100, amount=1, kind="limit"):
     return env.s.confirm_trade_entry(PAIR, kind, amount, rate, "GTC", NOW, tag, side)
 
 
+def order(side, filled=1., status="closed", oid="entry", size=1.):
+    return NS(ft_order_side=side, safe_filled=filled, filled=filled, status=status, ft_is_open=status == "open",
+              order_id=oid, ft_pair=PAIR, ft_amount=size, ft_price=100., order_type="limit")
+
+
 def trade(tag, short=False):
     data = {}
-    return NS(enter_tag=tag, pair=PAIR, is_short=short, is_open=True, entry_side="sell" if short else "buy",
+    return NS(id=1, strategy="AgentPlan", exchange="okx", enter_tag=tag, pair=PAIR, is_short=short,
+              is_open=True, entry_side="sell" if short else "buy",
               exit_side="buy" if short else "sell", amount=1., open_rate=100., leverage=1.,
-              has_open_orders=False, stake_amount=100., orders=[], open_date_utc=NOW,
+              has_open_orders=False, stake_amount=100., orders=[order("sell" if short else "buy")], open_date_utc=NOW,
               get_custom_data=data.get, set_custom_data=data.__setitem__)
 
 
@@ -158,20 +164,21 @@ def test_targets_after_revoke_and_close(env, side):
     tag = signal(env)
     assert confirm(env, tag, side)
     t = trade(tag, side == "short")
-    order = NS(ft_order_side=t.entry_side, safe_filled=1)
-    env.s.record_plan_fill(PAIR, t, order, NOW)
+    env.s.record_plan_fill(PAIR, t, t.orders[0], NOW)
     assert book.manage(pid, False, NOW)["state"] == "filled"
     t.set_custom_data("stop_px", 102 if t.is_short else 98)
     book.HOLD.touch()
     assert env.s.take_profit_legs(t) == [(2., .4, "ap_tp_1")]
     assert env.s.strategy_exit(PAIR, t, NOW, 100, None) is None
     assert env.s.strategy_exit(PAIR, t, NOW, 94 if t.is_short else 106, None) == "ap_final"
-    order.ft_order_side = t.exit_side
-    env.s.record_plan_fill(PAIR, t, order, NOW)
+    t.orders.append(order(t.exit_side, .4, oid="tp1", size=.4))
+    t.amount = .6
+    env.s.record_plan_fill(PAIR, t, t.orders[-1], NOW)
     with pytest.raises(ValueError):
         book.manage(pid, True, NOW)
     t.is_open = False
-    env.s.record_plan_fill(PAIR, t, order, NOW)
+    t.orders.append(order(t.exit_side, .6, oid="tp2", size=.6))
+    env.s.record_plan_fill(PAIR, t, t.orders[-1], NOW)
     assert book.manage(pid, False, NOW)["state"] == "closed"
 
 
@@ -239,7 +246,8 @@ def test_signal_must_follow_closed_continuous_candles(env):
     env.frame.loc[1] = env.frame.iloc[0]
     env.frame.loc[1, "date"] = pd.Timestamp(NOW).floor("15min")
     assert signal(env) is None
-    env.frame.drop(index=1, inplace=True)
+    env.frame = env.frame.drop(index=1)
+    env.s.dp.get_analyzed_dataframe = lambda *a: (env.frame, None)
     assert signal(env)
     with patch.object(env.s, "plan_trigger", return_value=False):
         assert signal(env) is None
@@ -292,8 +300,9 @@ def test_final_quote_and_risk_before_claim(env):
 
 def test_restart_and_concurrency(env):
     pid = submit(env)
+    tag = signal(env)
     def claim(_):
-        return book.inspect_plan(PAIR, NOW, env.cfg, pid=pid, price=100, claim=True)
+        return book.inspect_plan(PAIR, NOW, env.cfg, pid=pid, price=100, claim=True, request=(tag, 1., 100.))
     with ThreadPoolExecutor(4) as pool:
         assert sum(bool(r) for r in pool.map(claim, range(8))) == 1
     env.s = bot("okx", env.ticker, env.frame)
@@ -343,7 +352,9 @@ def test_pending_cancel_racing_fill(env):
     env.clock.now.return_value = NOW
     assert env.service.handle(dict(op="cancel", plan_id=pid))["state"] == "cancelling"
     assert env.s.cancel_pending_plan(PAIR, t, NOW)
-    env.s.record_plan_fill(PAIR, t, NS(ft_order_side="buy", safe_filled=0.5), NOW)
+    t.amount = .5
+    t.orders = [order("buy", .5, "canceled")]
+    env.s.record_plan_fill(PAIR, t, t.orders[0], NOW)
     assert book.manage(pid, False, NOW)["state"] == "filled"
 
 
