@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.58.1 开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.58.2 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -163,6 +163,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.57 开发版 | 新增 s03ft plan 离线计划簿。手动导入前向观察，按计划预留实验额度，跟踪取消、部分成交、失效、到期和重启核对。仅本地记录，不生成订单，见 docs/PLAN_MANAGEMENT.md |
 | v2.58 开发版 | 代理区分本地和官方模拟盘。testnet_target 默认 null，官方模拟盘须单独绑定交易所与 bot，核对实际接口、启动时暂停、交易所止损和重载结果。修正 Windows 对账数据库路径，保留只读模式。未接入计划执行。详见 README 第 10 节 |
 | v2.58.1 开发版 | CI 更新 checkout 和 setup-python 至 v7，补全配置测试依赖并列出跳过原因。研究矩阵、组合导出和集中止损压力测试显式按 UTC 转换时间，保留原有时间与滑点计算口径。 |
+| v2.58.2 开发版 | 只改文档（用户决定 2026-12-20）：README 末尾新增第 16 节路线图（机构周报研究库提前到 v2.59、多来源综合判断 v2.60，周报来源为 Google Drive 指定文件夹；之后是 AgentPlan 执行、订单同步、归因与机构评分、多组前向验证）；补回 v2.58 精简时删掉的第二类允许范围表和第一步启用步骤（第 15 节）。交易行为不变 |
 
 ## 来源
 
