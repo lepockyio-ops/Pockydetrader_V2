@@ -1,0 +1,14 @@
+[Unit]
+Description=v2.65：交易计划每日分析（下载公开行情 → 快照 → 观察员 → 交易员 → 计划代理；限独立官方模拟盘）
+
+[Service]
+Type=oneshot
+User=@AGENT_USER@
+Group=@AGENT_GROUP@
+EnvironmentFile=-/etc/s03/hermes.env
+EnvironmentFile=-/etc/s03/plan.env
+ExecStart=/usr/local/lib/s03/s03-hermes-plan analyze
+TimeoutStartSec=3600
+ProtectSystem=full
+ReadWritePaths=@AGENT_HOME@
+PrivateTmp=yes

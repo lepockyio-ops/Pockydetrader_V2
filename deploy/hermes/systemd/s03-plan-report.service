@@ -1,0 +1,14 @@
+[Unit]
+Description=v2.65：交易计划周报（s03ft agent report，只读；有 S03_HERMES_DELIVER 时发出摘要）
+
+[Service]
+Type=oneshot
+User=@AGENT_USER@
+Group=@AGENT_GROUP@
+EnvironmentFile=-/etc/s03/hermes.env
+EnvironmentFile=-/etc/s03/plan.env
+ExecStart=/usr/local/lib/s03/s03-hermes-plan report
+TimeoutStartSec=900
+ProtectSystem=full
+ReadWritePaths=@AGENT_HOME@
+PrivateTmp=yes

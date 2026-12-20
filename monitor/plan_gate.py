@@ -8,6 +8,16 @@ import fw_venue as venue  # noqa: E402
 from s03ft import plan_execution as book  # noqa: E402
 
 
+FIELDS = {
+    "submit": {"op", "wake_id", "snapshot_id"},
+    "show": {"op", "plan_id"},
+    "cancel": {"op", "plan_id"},
+    "list": {"op"},
+    "tighten": {"op", "plan_id", "wake_id", "stop"},
+    "exit": {"op", "plan_id", "wake_id"},
+}
+
+
 class PlanGate:
     def __init__(self, ft, journal):
         self.ft, self.journal = ft, journal
@@ -15,15 +25,23 @@ class PlanGate:
     def handle(self, body):
         try:
             op = body.get("op")
-            fields = {"op", "wake_id", "snapshot_id"} if op == "submit" else {"op", "plan_id"}
-            if op not in ("submit", "cancel", "show") or set(body) != fields:
+            fields = FIELDS.get(op)
+            if fields is None or set(body) != fields:
                 raise ValueError("不允许的计划请求")
             now = datetime.now(timezone.utc)
             if op == "show":
                 return {"ok": True, **book.manage(body["plan_id"], False, now)}
+            if op == "list":
+                return {"ok": True, "plans": book.list_plans(now)}
             cfg = book.policy(now)
             if op == "cancel":
                 result = book.manage(body["plan_id"], True, now)
+            elif op in book.MANAGE_KINDS:
+                # v2.65：收紧止损、请求平仓。只记录请求，由 AgentPlan 在自己的循环里核对并执行。
+                got = book.request_manage(body["plan_id"], op, body["wake_id"], body.get("stop"), now)
+                self.journal.write("agent_plan_" + op, plan_id=got["id"], seq=got.get("seq"),
+                                   duplicate=got["duplicate"])
+                return {"ok": True, "state": "filled", **got}
             else:
                 show = self.ft.get("show_config")
                 target = {"exchange": cfg["exchange"], "bot_name": book.BOT}

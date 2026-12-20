@@ -147,7 +147,13 @@ def _write(now):
             db.execute("CREATE TABLE entry_request(id TEXT PRIMARY KEY, tag TEXT, amount REAL, rate REAL)")
             db.execute("INSERT INTO entry_request(id) SELECT id FROM audit WHERE state='claimed'")
             db.execute("PRAGMA user_version=1")
-        elif version != 1:
+            version = 1
+        if version == 1:
+            # v2.65：成交后管理请求（收紧止损、请求平仓）与策略的执行结果，只追加。
+            for sql in MANAGE_SCHEMA:
+                db.execute(sql)
+            db.execute("PRAGMA user_version=2")
+        elif version != 2:
             raise ValueError("未知执行库版本")
         at = plans._stamp(now)
         last = db.execute("""SELECT max(at) FROM (
@@ -163,6 +169,21 @@ def _write(now):
         for row in db.execute("SELECT id FROM execution WHERE state='waiting' AND expires<=?", (at,)).fetchall():
             _move(db, row["id"], "expired", at)
         yield db, at
+
+
+MANAGE_KINDS = ("tighten", "exit")
+MANAGE_SCHEMA = (
+    """CREATE TABLE manage_request(
+        seq INTEGER PRIMARY KEY, id TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('tighten','exit')),
+        wake_id TEXT NOT NULL, stop REAL, UNIQUE(id, kind, wake_id))""",
+    "CREATE UNIQUE INDEX one_exit ON manage_request(id) WHERE kind='exit'",
+    """CREATE TABLE manage_outcome(
+        seq INTEGER PRIMARY KEY REFERENCES manage_request(seq), at TEXT NOT NULL, outcome TEXT NOT NULL)""",
+    "CREATE TRIGGER manage_request_fixed BEFORE UPDATE ON manage_request BEGIN SELECT RAISE(ABORT, '请求只能追加'); END",
+    "CREATE TRIGGER manage_request_kept BEFORE DELETE ON manage_request BEGIN SELECT RAISE(ABORT, '请求只能追加'); END",
+    "CREATE TRIGGER manage_outcome_fixed BEFORE UPDATE ON manage_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END",
+    "CREATE TRIGGER manage_outcome_kept BEFORE DELETE ON manage_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END",
+)
 
 
 def _move(db, pid, state, at):
@@ -226,7 +247,92 @@ def manage(pid, cancel, now):
             result.update(last_order_phase=event["phase"], last_order_change=event["at"])
         elif state in ("claimed", "cancelling", "filled"):
             result["last_order_phase"] = "unverified"
+        result["requests"] = _requests(db, pid)
         return result
+
+
+def _requests(db, pid):
+    return [dict(r) for r in db.execute(
+        """SELECT r.seq,r.at,r.kind,r.wake_id,r.stop,o.outcome,o.at AS outcome_at FROM manage_request r
+           LEFT JOIN manage_outcome o ON o.seq=r.seq WHERE r.id=? ORDER BY r.seq""", (pid,))]
+
+
+def _current_stop(d, requests):
+    applied = [r["stop"] for r in requests if r["kind"] == "tighten" and r["outcome"] == "applied"]
+    return applied[-1] if applied else d["stop"]
+
+
+def list_plans(now):
+    """v2.65：活动计划及其最近订单阶段和管理请求，供定时检查使用。只读语义，不改变计划状态。"""
+    with _write(now) as (db, _):
+        out = []
+        for row in db.execute("""SELECT * FROM execution WHERE state IN ('waiting','claimed','cancelling','filled')
+                                 ORDER BY submitted"""):
+            d = _read(row)
+            event = db.execute("SELECT phase,at FROM order_history WHERE id=? ORDER BY seq DESC LIMIT 1",
+                               (row["id"],)).fetchone()
+            reqs = _requests(db, row["id"])
+            out.append({"id": row["id"], "pair": row["pair"], "state": row["state"], "view": d["view"],
+                        "entry_price": d["entry_price"], "plan_stop": d["stop"], "current_stop": _current_stop(d, reqs),
+                        "targets": d["targets"], "valid_until": d["valid_until"], "submitted": row["submitted"],
+                        "last_order_phase": event["phase"] if event else None, "requests": reqs})
+        return out
+
+
+def request_manage(pid, kind, wake, stop, now):
+    """v2.65：成交后只允许收紧止损或请求平掉这份计划自己开的仓。由 AgentPlan 在自己的循环里执行。"""
+    if kind not in MANAGE_KINDS:
+        raise ValueError("未知管理请求")
+    wake = plans._identifier(wake)
+    with _write(now) as (db, at):
+        row = db.execute("SELECT * FROM execution WHERE id=?", (plans._identifier(pid),)).fetchone()
+        if not row:
+            raise ValueError("未知计划")
+        d = _read(row)
+        event = db.execute("SELECT phase FROM order_history WHERE id=? ORDER BY seq DESC LIMIT 1", (pid,)).fetchone()
+        if row["state"] != "filled" or not event or event["phase"] not in ("protected", "reduced"):
+            raise ValueError("只有已成交且有交易所止损的计划可以管理")
+        reqs = _requests(db, pid)
+        if any(r["kind"] == "exit" for r in reqs):
+            if kind == "exit":
+                return {"id": pid, "kind": "exit", "duplicate": True}
+            raise ValueError("已请求平仓，不再接受其他管理请求")
+        if any(r["kind"] == kind and r["wake_id"] == wake for r in reqs):
+            raise ValueError("同一次唤醒每份计划每类请求只能一次")
+        if kind == "tighten":
+            stop = market._number(stop)
+            ref = _current_stop(d, reqs)
+            if any(r["kind"] == "tighten" and r["outcome"] is None for r in reqs):
+                raise ValueError("上一次收紧止损尚未执行")
+            if stop <= 0 or (stop <= ref if d["view"] == "long" else stop >= ref):
+                raise ValueError("止损只能收紧，不能放宽或不变")
+        elif stop is not None:
+            raise ValueError("平仓请求不接受价格")
+        cur = db.execute("INSERT INTO manage_request(id,at,kind,wake_id,stop) VALUES(?,?,?,?,?)",
+                         (pid, at, kind, wake, stop))
+        return {"id": pid, "kind": kind, "seq": cur.lastrowid, "stop": stop, "duplicate": False}
+
+
+def pending_manage(pid):
+    """策略读取尚未执行的管理请求。只读连接，不占写锁。"""
+    path = ROOT / "execution.sqlite"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+            return []
+        return [r for r in _requests(db, pid) if r["outcome"] is None]
+
+
+def record_outcome(seq, outcome, now):
+    if not isinstance(outcome, str) or not outcome or len(outcome) > 80:
+        raise ValueError("结果说明无效")
+    with _write(now) as (db, at):
+        if not db.execute("SELECT 1 FROM manage_request WHERE seq=?", (seq,)).fetchone():
+            raise ValueError("未知管理请求")
+        if db.execute("SELECT 1 FROM manage_outcome WHERE seq=?", (seq,)).fetchone():
+            return False
+        db.execute("INSERT INTO manage_outcome VALUES(?,?,?)", (seq, at, outcome))
+        return True
 
 
 def inspect_plan(pair, now, cfg, *, pid=None, price=None, claim=False, pending=False, positions=(), request=None):

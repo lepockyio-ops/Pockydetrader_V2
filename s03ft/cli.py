@@ -15,6 +15,7 @@
   s03ft plan init|submit|cancel|price|simulate|list|show|recover  离线计划管理，无交易接口
   s03ft reports auth|fetch|pending|input|record|list|show|asof|score  机构周报研究库与离线评分
   s03ft attribution                           只读核对独立模拟盘交易归因
+  s03ft agent report --since D --until D      v2.65 交易计划周报（只读：执行库、两个交易库、决策记录）
   s03ft forward register|status|snapshot|record|settle|open-holdout|report|replay|verify  v2.64 多组前向验证（离线，无交易接口）
   s03ft test                                  运行测试
 
@@ -389,8 +390,19 @@ def cmd_gate(a) -> int:
             body = {"op": "submit", "wake_id": parts[1], "snapshot_id": parts[2]}
         elif len(parts) == 2 and parts[0] in ("show", "cancel"):
             body = {"op": parts[0], "plan_id": parts[1]}
+        elif parts == ["list"]:
+            body = {"op": "list"}
+        elif len(parts) == 4 and parts[0] == "tighten":
+            try:
+                stop = float(parts[2])
+            except ValueError:
+                return emit({"ok": False, "error": "止损价须为数字"}, True)
+            body = {"op": "tighten", "plan_id": parts[1], "stop": stop, "wake_id": parts[3]}
+        elif len(parts) == 3 and parts[0] == "exit":
+            body = {"op": "exit", "plan_id": parts[1], "wake_id": parts[2]}
         else:
-            return emit({"ok": False, "error": "gate plan submit WAKE SNAPSHOT 或 gate plan show/cancel ID"}, True)
+            return emit({"ok": False, "error": "gate plan submit WAKE SNAPSHOT / show|cancel ID / list / "
+                                               "tighten ID STOP WAKE / exit ID WAKE"}, True)
         return emit(gate_call("plan", body=body), True)
     if a.action == "pause":
         if not reason:
@@ -576,13 +588,14 @@ def build_parser() -> argparse.ArgumentParser:
     from s03ft import testnet
 
     testnet.add_parser(sub, cmd_testnet)
-    from s03ft import attribution, forward, market, plans, reports
+    from s03ft import agent_report, attribution, forward, market, plans, reports
 
     market.add_parser(sub, emit)
     plans.add_parser(sub, emit)
     reports.add_parser(sub, emit)
     attribution.add_parser(sub, emit)
     forward.add_parser(sub, emit)
+    agent_report.add_parser(sub, emit)
     p = sub.add_parser("pairs", help="固定交易对列表：动态列表（全市场 + 流动性过滤）配置用于回测、下载数据、研究")
     p.add_argument("sub", choices=["freeze", "show"])
     p.add_argument("--config-file", default=os.environ.get("S03_FT_CONFIG", "user_data/config.json"))

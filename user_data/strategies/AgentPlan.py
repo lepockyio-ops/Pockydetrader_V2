@@ -259,8 +259,32 @@ class AgentPlan(FrameworkStrategy):
     def _targets(self, trade):
         return trade.get_custom_data("agent_targets") or book.targets(_pid(trade.enter_tag), trade.pair)
 
+    def manage_plan_stop(self, trade, current_rate, current_time):
+        """v2.65：执行交易员经计划代理提交的收紧止损请求。撤权后不再执行新请求，已生效的止损保留。"""
+        pid = _pid(trade.enter_tag)
+        pending = [r for r in book.pending_manage(pid) if r["kind"] == "tighten"]
+        if not pending:
+            return
+        req = pending[-1]
+        try:
+            self._authorization(trade.pair, _now())
+            reason = self.tighten_stop(trade, req["stop"], current_rate)
+        except ValueError:
+            reason = "not_authorized"
+        book.record_outcome(req["seq"], reason or "applied", _now())
+
+    def _agent_exit(self, trade):
+        pid = _pid(trade.enter_tag)
+        req = next((r for r in book.pending_manage(pid) if r["kind"] == "exit"), None)
+        if req is None:
+            return trade.get_custom_data("ap_agent_exit") is not None
+        trade.set_custom_data("ap_agent_exit", req["seq"])
+        book.record_outcome(req["seq"], "exit_signalled", _now())
+        return True
+
     def take_profit_legs(self, trade):
-        stop = trade.get_custom_data("stop_px")
+        # 目标按计划里的绝对价格换算，以入场时的止损为 1R；收紧止损后目标不变（v2.65）。
+        stop = trade.get_custom_data("order_stop") or trade.get_custom_data("stop_px")
         if stop is None or stop == trade.open_rate:
             return []
         try:
@@ -272,6 +296,11 @@ class AgentPlan(FrameworkStrategy):
             return []
 
     def strategy_exit(self, pair, trade, current_time, current_rate, last_row):
+        try:
+            if self._agent_exit(trade):
+                return "ap_agent_exit"
+        except Exception:
+            log.exception("AgentPlan 平仓请求核对失败，按原计划管理")
         try:
             target = self._targets(trade)[-1]["price"]
         except Exception:
