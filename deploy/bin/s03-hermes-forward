@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""v2.64：多组前向验证的一次唤醒。安装到 /usr/local/lib/s03/s03-hermes-forward。
+
+  s03-hermes-forward <实验名>
+
+对本期登记的每个交易对：先用 s03ft forward snapshot 从一份行情读数派生 A、B、C 三份快照，
+再按随机顺序依次用 s03-hermes-wake s03-observer 叫醒观察员（只开 delegation，角色说明由 s03-hermes-wake 内联），
+每组调用结束后用 s03ft forward record 记下顺序、耗时和退出码。某一组失败不影响其他组，这次唤醒记为不完整。
+本程序不读令牌，不调用 gate，不碰交易服务。由 s03-wake-forward.timer 触发（只安装不启用）。
+"""
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
+S03FT = os.environ.get("S03FT_BIN", "/usr/local/bin/s03ft")
+GROUPS = ("A", "B", "C")
+
+
+def _json(run, args, timeout=120):
+    r = run([S03FT, "forward", *args], capture_output=True, text=True, timeout=timeout)
+    body = json.loads(r.stdout or "{}")
+    if r.returncode or not body.get("ok"):
+        raise ValueError(body.get("error") or f"s03ft forward {args[0]} 失败")
+    return body
+
+
+def main(argv=None, run=subprocess.run, env=None, rng=random.SystemRandom(), clock=time.monotonic, now=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    env = dict(os.environ if env is None else env)
+    if len(argv) != 1:
+        print(__doc__)
+        return 2
+    exp = argv[0]
+    data_dir = env.get("S03_FORWARD_DATA_DIR", "").strip()
+    if not data_dir:
+        print("缺少 S03_FORWARD_DATA_DIR（行情数据目录）")
+        return 2
+    try:
+        st = _json(run, ["status", "--experiment", exp])
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        print(f"读不到实验状态：{e}")
+        return 1
+    if not st.get("period") or not st.get("on_schedule"):
+        print("不在登记的期间或唤醒时间内，本次不唤醒")
+        return 0
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d%H%M")
+    failed = 0
+    for i, pair in enumerate(st["pairs"]):
+        wake = f"fw{stamp}p{i:02d}"
+        try:
+            _json(run, ["snapshot", "--experiment", exp, "--wake-id", wake, "--pair", pair, "--data-dir", data_dir])
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            print(f"{pair} 快照失败：{e}")
+            failed += 1
+            continue
+        order = list(GROUPS)
+        rng.shuffle(order)
+        for k, g in enumerate(order):
+            t0 = clock()
+            try:
+                rc = getattr(run([WAKE, "s03-observer", f"{wake}-{g}"], timeout=2400), "returncode", 1)
+            except (OSError, subprocess.TimeoutExpired):
+                rc = 124
+            elapsed = max(0.0, clock() - t0)
+            try:
+                got = _json(run, ["record", "--experiment", exp, "--wake-id", wake, "--group", g, "--order", str(k),
+                                  "--elapsed-s", f"{elapsed:.3f}", "--exit-code", str(rc)])
+                failed += got.get("status") != "ok"
+            except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+                print(f"{wake}-{g} 记录失败：{e}")
+                failed += 1
+    print(f"实验 {exp}：{len(st['pairs'])} 个交易对，失败或不完整 {failed} 项")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

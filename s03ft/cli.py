@@ -15,6 +15,7 @@
   s03ft plan init|submit|cancel|price|simulate|list|show|recover  离线计划管理，无交易接口
   s03ft reports auth|fetch|pending|input|record|list|show|asof|score  机构周报研究库与离线评分
   s03ft attribution                           只读核对独立模拟盘交易归因
+  s03ft forward register|status|snapshot|record|settle|open-holdout|report|replay|verify  v2.64 多组前向验证（离线，无交易接口）
   s03ft test                                  运行测试
 
 没有恢复交易、强制开平仓、修改配置、切换 dry_run 的命令：这些只能由人操作。
@@ -575,12 +576,13 @@ def build_parser() -> argparse.ArgumentParser:
     from s03ft import testnet
 
     testnet.add_parser(sub, cmd_testnet)
-    from s03ft import attribution, market, plans, reports
+    from s03ft import attribution, forward, market, plans, reports
 
     market.add_parser(sub, emit)
     plans.add_parser(sub, emit)
     reports.add_parser(sub, emit)
     attribution.add_parser(sub, emit)
+    forward.add_parser(sub, emit)
     p = sub.add_parser("pairs", help="固定交易对列表：动态列表（全市场 + 流动性过滤）配置用于回测、下载数据、研究")
     p.add_argument("sub", choices=["freeze", "show"])
     p.add_argument("--config-file", default=os.environ.get("S03_FT_CONFIG", "user_data/config.json"))
