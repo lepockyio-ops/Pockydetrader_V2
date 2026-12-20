@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.64：多组前向验证唤醒（00:01 和 12:01 UTC 是示例值（紧跟 15m K 线收盘，观察员要在同一根 15m 内写完判断），须与登记配置的 wake_times_utc 一致。默认不启用：登记实验、填好 /etc/s03/forward.env 后再 systemctl enable --now）
+
+[Timer]
+OnCalendar=*-*-* 00,12:01:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target
