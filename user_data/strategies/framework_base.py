@@ -682,6 +682,31 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         except (TypeError, OSError):
             return []
 
+    def manage_plan_stop(self, trade: Trade, current_rate: float, current_time: datetime) -> None:
+        """成交后收紧止损的请求入口（v2.65，独立计划策略用），其他策略无操作。只能通过 tighten_stop 改止损。"""
+        return None
+
+    def tighten_stop(self, trade: Trade, new_stop: float, current_rate: float) -> str | None:
+        """把止损收紧到 new_stop。返回 None 表示已生效，否则返回拒绝原因。只能收紧，不能放宽；
+        新止损必须在当前价的保护侧，且离当前价至少 stop_min_pct，避免一挂上就触发。分批目标不随之改变。"""
+        sp = self._bind_stop(trade)
+        short = bool(getattr(trade, "is_short", False))
+        try:
+            new, rate = float(new_stop), float(current_rate)
+        except (TypeError, ValueError):
+            return "invalid_price"
+        if sp is None or not (new == new and rate == rate) or new <= 0 or rate <= 0:
+            return "invalid_price"
+        if (new <= sp) if not short else (new >= sp):
+            return "not_tighter"
+        if stop_distance(rate, new, short) * 100 < self.fw_for(trade.pair)["stop_min_pct"] - 1e-9:
+            return "too_close_to_price"
+        history = list(trade.get_custom_data("stop_history") or [])
+        trade.set_custom_data("stop_history", history + [[float(sp), new]])
+        trade.set_custom_data("stop_px", new)
+        logger.info("%s 止损收紧：%s → %s", trade.pair, sp, new)
+        return None
+
     def take_profit_legs(self, trade: Trade) -> list[tuple[float, float, str]]:
         """分批止盈：[(R 倍数, 占初始仓位比例, 标签)]，例如 [(2.0, 0.5, "tp_2R")]。默认不分批。"""
         return []
@@ -2036,6 +2061,11 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         sp = self._bind_stop(trade)
         if sp is None:
             return None                                   # 无效仓位由 custom_exit 立即离场
+        try:
+            self.manage_plan_stop(trade, current_rate, current_time)
+        except Exception:                                 # noqa: BLE001  请求处理出错：保持原止损
+            logger.exception("收紧止损请求处理出错，保持原止损：%s", pair)
+        sp = self._bind_stop(trade)
         short = bool(getattr(trade, "is_short", False))
         if (current_rate >= sp) if short else (current_rate <= sp):
             # 价格已经穿过止损：stoploss_from_absolute 会返回 0，freqtrade 把 0 当成无效值丢掉，引擎止损停在兜底价

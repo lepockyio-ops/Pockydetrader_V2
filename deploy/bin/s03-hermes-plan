@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""v2.65：独立官方模拟盘的交易计划唤醒。安装到 /usr/local/lib/s03/s03-hermes-plan。
+
+  s03-hermes-plan analyze   每日分析：下载公开行情 → 快照 → 观察员 → 交易员 → 计划代理 submit
+  s03-hermes-plan check     定时检查：对每份活动计划取新快照 → 交易员 → hold / cancel / tighten / exit
+  s03-hermes-plan report    周报：s03ft agent report 统计上一周，写到 S03_PLAN_REPORT_DIR，有 S03_HERMES_DELIVER 时发出
+
+模型（观察员、交易员）都经 s03-hermes-wake 调用，只开 delegation，没有命令工具。真正调用计划代理的是本程序，
+且只用 s03ft gate plan（独立代理 127.0.0.1:8775），不调用默认代理，不调用 freqtrade 的 forceenter / forceexit。
+代理拒绝时照实记录，不换方式重试。每一步追加到 S03_PLAN_DECISIONS（jsonl）。某个交易对失败不影响其他交易对。
+本程序不读令牌（令牌由 s03ft 读取），不改任何配置。由 s03-wake-plan.timer、s03-plan-check.timer、
+s03-plan-report.timer 触发（都只安装不启用）。
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
+S03FT = os.environ.get("S03FT_BIN", "/usr/local/bin/s03ft")
+BUCKET = 900                       # v2.60：判断和提交都要落在快照所在的同一根 15m K 线内
+MAX_REASON = 300
+MAX_SEND = 3500
+ANALYZE_KEYS = {"wake_id", "snapshot_id", "action", "reason", "confidence"}
+CHECK_KEYS = {"wake_id", "plan_id", "action", "reason", "confidence"}
+CHECK_ACTIONS = {"waiting": {"hold", "cancel"}, "filled": {"hold", "tighten", "exit"}}
+
+
+class Log:
+    """只追加的决策记录。写失败不影响唤醒，但会打印出来。"""
+
+    def __init__(self, path, mode, now):
+        self.path, self.mode, self.now = Path(path), mode, now
+
+    def __call__(self, event, **kw):
+        row = {"at": self.now().isoformat(), "mode": self.mode, "event": event, **kw}
+        print(json.dumps(row, ensure_ascii=False))
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+        except (OSError, ValueError) as e:
+            print(f"决策记录写入失败：{type(e).__name__}")
+
+
+def _cli(run, args, timeout=120):
+    r = run([S03FT, *args], capture_output=True, text=True, timeout=timeout)
+    body = json.loads(r.stdout or "{}")
+    if r.returncode or not isinstance(body, dict) or not body.get("ok"):
+        raise ValueError((body.get("error") if isinstance(body, dict) else None) or f"s03ft {' '.join(args[:3])} 失败")
+    return body
+
+
+def _bucket(t):
+    return int(t.timestamp() // BUCKET)
+
+
+def _utc(text):
+    t = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError("时间缺少时区")
+    return t.astimezone(timezone.utc)
+
+
+def _number(x, lo=None, hi=None):
+    if type(x) not in (int, float) or x != x or x in (float("inf"), float("-inf")):
+        raise ValueError("不是有限数字")
+    if (lo is not None and x < lo) or (hi is not None and x > hi):
+        raise ValueError("超出范围")
+    return float(x)
+
+
+def _settings(env):
+    s = {
+        "exchange": env.get("S03_PLAN_EXCHANGE", "").strip(),
+        "pairs": env.get("S03_PLAN_PAIRS", "").split(),
+        "sources": env.get("S03_PLAN_SOURCES", "market").split(),
+        "data_dir": env.get("S03_PLAN_DATA_DIR", "").strip(),
+        "format": env.get("S03_PLAN_FORMAT", "feather").strip(),
+        "tf": env.get("S03_PLAN_TF", "15m 1h 4h 1d").split(),
+        "funding_tf": env.get("S03_PLAN_FUNDING_TF", "8h").strip(),
+        "mark_tf": env.get("S03_PLAN_MARK_TF", "8h").strip(),
+    }
+    if not s["exchange"] or not s["pairs"] or not s["data_dir"]:
+        raise ValueError("缺少 S03_PLAN_EXCHANGE、S03_PLAN_PAIRS 或 S03_PLAN_DATA_DIR")
+    if "15m" not in s["tf"]:
+        raise ValueError("S03_PLAN_TF 必须包含 15m")
+    return s
+
+
+def _download(run, env, s, log):
+    """公开行情（K 线、资金费率、标记价）。不需要密钥；失败时仍用目录里已有数据，快照会按自己的规则拒绝过旧数据。"""
+    if env.get("S03_PLAN_DOWNLOAD", "1").strip() == "0":
+        return
+    data = Path(s["data_dir"])
+    datadir = env.get("S03_PLAN_DL_DATADIR", "").strip() or str(data.parent if data.name == "futures" else data)
+    cmd = [env.get("S03_FREQTRADE_BIN", "/opt/s03/venv/bin/freqtrade"), "download-data"]
+    if env.get("S03_PLAN_FT_CONFIG", "").strip():
+        cmd += ["-c", env["S03_PLAN_FT_CONFIG"].strip()]
+    cmd += ["--exchange", s["exchange"], "--trading-mode", "futures", "--pairs", *s["pairs"],
+            "--timeframes", *s["tf"], "--candle-types", "futures", "funding_rate", "mark",
+            "--days", env.get("S03_PLAN_DOWNLOAD_DAYS", "30").strip(), "--datadir", datadir,
+            "--data-format-ohlcv", s["format"]]
+    try:
+        rc = getattr(run(cmd, capture_output=True, text=True, timeout=600), "returncode", 1)
+    except (OSError, subprocess.TimeoutExpired):
+        rc = 124
+    log("download", exit_code=rc)
+
+
+def _snapshot(run, s, wake, pair):
+    return _cli(run, ["market", "snapshot", "--wake-id", wake, "--venue", s["exchange"], "--pair", pair,
+                      "--tf", *s["tf"], "--format", s["format"], "--data-dir", s["data_dir"],
+                      "--sources", *s["sources"], "--funding-tf", s["funding_tf"], "--mark-tf", s["mark_tf"]])
+
+
+def _trader(run, mode, body, clock):
+    """交易员经 s03-hermes-wake 调用（无工具）。返回 (决定或 None, 退出码, 耗时)。"""
+    t0 = clock()
+    try:
+        r = run([WAKE, "s03-plan-trader", mode], input=json.dumps(body, ensure_ascii=False, allow_nan=False),
+                capture_output=True, text=True, timeout=900)
+        rc = r.returncode
+        lines = (r.stdout or "").strip().splitlines()
+        got = json.loads(lines[-1]) if rc == 0 and lines else None
+    except (OSError, subprocess.TimeoutExpired):
+        rc, got = 124, None
+    except ValueError:
+        got = None
+    return got, rc, round(max(0.0, clock() - t0), 3)
+
+
+def _valid_analyze(got, wake, sid):
+    try:
+        if not isinstance(got, dict) or set(got) != ANALYZE_KEYS:
+            raise ValueError
+        if got["wake_id"] != wake or got["snapshot_id"] != sid or got["action"] not in ("submit", "skip"):
+            raise ValueError
+        if not isinstance(got["reason"], str) or not got["reason"].strip() or len(got["reason"]) > MAX_REASON:
+            raise ValueError
+        _number(got["confidence"], 0, 1)
+    except (ValueError, KeyError, TypeError):
+        return False
+    return True
+
+
+def _valid_check(got, wake, plan):
+    try:
+        if not isinstance(got, dict) or got.get("wake_id") != wake or got.get("plan_id") != plan["id"]:
+            raise ValueError
+        action = got.get("action")
+        if action not in CHECK_ACTIONS.get(plan["state"], ()):
+            raise ValueError
+        if set(got) != (CHECK_KEYS | {"stop"} if action == "tighten" else CHECK_KEYS):
+            raise ValueError
+        if action == "tighten":
+            _number(got["stop"], 0)
+            if got["stop"] <= 0:
+                raise ValueError
+        if not isinstance(got["reason"], str) or not got["reason"].strip() or len(got["reason"]) > MAX_REASON:
+            raise ValueError
+        _number(got["confidence"], 0, 1)
+    except (ValueError, KeyError, TypeError):
+        return False
+    return True
+
+
+def _limits(env):
+    """授权上限只作为交易员的参考，读不到也不影响（代理自己再按 policy 核对）。"""
+    try:
+        cfg = json.loads(Path(env.get("S03_PLAN_POLICY", "/etc/s03/agent-plan/policy.json")).read_text("utf-8"))
+        return {k: cfg[k] for k in ("max_daily", "max_active", "max_valid_minutes", "max_zone_pct", "min_first_r") if k in cfg}
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def analyze(run, env, s, log, now, clock):
+    _download(run, env, s, log)
+    stamp = now().strftime("%Y%m%d%H%M")
+    failed = 0
+    for i, pair in enumerate(s["pairs"]):
+        wake = f"ap{stamp}p{i:02d}"
+        try:
+            snap = _snapshot(run, s, wake, pair)
+            sid = snap["snapshot_id"]
+            as_of = _utc(snap["snapshot"]["as_of"])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+            log("snapshot_failed", wake_id=wake, pair=pair, error=str(e)[:200])
+            failed += 1
+            continue
+        t0 = clock()
+        try:
+            rc = getattr(run([WAKE, "s03-observer", wake], capture_output=True, text=True, timeout=900), "returncode", 1)
+        except (OSError, subprocess.TimeoutExpired):
+            rc = 124
+        log("observer", wake_id=wake, pair=pair, snapshot_id=sid, exit_code=rc, elapsed_s=round(max(0.0, clock() - t0), 3))
+        try:
+            rec, = _cli(run, ["market", "review", "--wake-id", wake], timeout=30)["records"]
+            decision = rec["decision"]["input"] if rec["decision"] else None
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            decision = None
+        if decision is None:
+            log("missing_decision", wake_id=wake, pair=pair, snapshot_id=sid)
+            failed += 1
+            continue
+        if decision.get("view") not in ("long", "short"):
+            log("wait", wake_id=wake, pair=pair, snapshot_id=sid)
+            continue
+        if _bucket(now()) != _bucket(as_of):
+            log("timeout", wake_id=wake, pair=pair, snapshot_id=sid, stage="before_trader")
+            continue
+        try:
+            plans = _cli(run, ["gate", "plan", "list"], timeout=30)["plans"]
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+            log("plan_list_failed", wake_id=wake, pair=pair, error=str(e)[:200])
+            failed += 1
+            continue
+        body = {"mode": "analyze", "wake_id": wake, "pair": pair, "snapshot_id": sid, "decision": decision,
+                "snapshot": snap["snapshot"], "plans": plans, "limits": _limits(env)}
+        got, rc, elapsed = _trader(run, "analyze", body, clock)
+        if not _valid_analyze(got, wake, sid):
+            log("trader_invalid", wake_id=wake, pair=pair, snapshot_id=sid, exit_code=rc, elapsed_s=elapsed)
+            failed += 1
+            continue
+        log("trader", wake_id=wake, pair=pair, snapshot_id=sid, view=decision["view"], action=got["action"],
+            reason=got["reason"], confidence=got["confidence"], exit_code=rc, elapsed_s=elapsed)
+        if got["action"] != "submit":
+            continue
+        if _bucket(now()) != _bucket(as_of):
+            log("timeout", wake_id=wake, pair=pair, snapshot_id=sid, stage="before_submit")
+            continue
+        _act(run, log, wake, pair, ["submit", wake, sid], snapshot_id=sid)
+    return failed
+
+
+def _act(run, log, wake, pair, args, **kw):
+    """调用计划代理一次。拒绝照实记录，不重试，不改用其他通道。"""
+    try:
+        r = run([S03FT, "gate", "plan", *args], capture_output=True, text=True, timeout=60)
+        body = json.loads(r.stdout or "{}")
+        ok = bool(r.returncode == 0 and isinstance(body, dict) and body.get("ok"))
+        error = None if ok else (body.get("error") if isinstance(body, dict) else None) or "代理未确认"
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        body, ok, error = {}, False, f"状态未知：{type(e).__name__}"
+    body = body if isinstance(body, dict) else {}
+    log("gate_" + args[0], wake_id=wake, pair=pair, ok=ok, error=error, kind=body.get("kind"),
+        plan_id=body.get("id"), duplicate=body.get("duplicate"), **kw)
+    return ok
+
+
+def check(run, env, s, log, now, clock):
+    try:
+        plans = _cli(run, ["gate", "plan", "list"], timeout=30)["plans"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+        log("plan_list_failed", error=str(e)[:200])
+        return 1
+    stamp = now().strftime("%Y%m%d%H%M")
+    failed = 0
+    for i, plan in enumerate(plans):
+        wake = f"ac{stamp}p{i:02d}"
+        if plan.get("state") not in CHECK_ACTIONS:
+            log("check_skipped", wake_id=wake, plan_id=plan.get("id"), state=plan.get("state"))
+            continue
+        if plan.get("pair") not in s["pairs"]:
+            log("check_skipped", wake_id=wake, plan_id=plan.get("id"), state=plan.get("state"), why="pair_not_configured")
+            continue
+        try:
+            snap = _snapshot(run, s, wake, plan["pair"])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+            log("snapshot_failed", wake_id=wake, pair=plan["pair"], plan_id=plan["id"], error=str(e)[:200])
+            failed += 1
+            continue
+        body = {"mode": "check", "wake_id": wake, "plan": plan, "snapshot": snap["snapshot"]}
+        got, rc, elapsed = _trader(run, "check", body, clock)
+        if not _valid_check(got, wake, plan):
+            log("trader_invalid", wake_id=wake, pair=plan["pair"], plan_id=plan["id"], exit_code=rc, elapsed_s=elapsed)
+            failed += 1
+            continue
+        log("trader", wake_id=wake, pair=plan["pair"], plan_id=plan["id"], state=plan["state"], action=got["action"],
+            stop=got.get("stop"), reason=got["reason"], confidence=got["confidence"], exit_code=rc, elapsed_s=elapsed)
+        if got["action"] == "cancel":
+            _act(run, log, wake, plan["pair"], ["cancel", plan["id"]])
+        elif got["action"] == "tighten":
+            _act(run, log, wake, plan["pair"], ["tighten", plan["id"], repr(float(got["stop"])), wake], stop=got["stop"])
+        elif got["action"] == "exit":
+            _act(run, log, wake, plan["pair"], ["exit", plan["id"], wake])
+    return failed
+
+
+def report(run, env, log, now):
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=7)
+    out_dir = env.get("S03_PLAN_REPORT_DIR", "/srv/s03-review/agent-plan").strip()
+    args = ["agent", "report", "--since", since.date().isoformat(), "--until", until.date().isoformat(),
+            "--out-dir", out_dir]
+    for key, flag in (("S03_PLAN_EXECUTION_DB", "--execution-db"), ("S03_PLAN_TRADES_DB", "--trades-db"),
+                      ("S03_PLAN_CONTROL_DB", "--control-db"), ("S03_PLAN_DECISIONS", "--decisions")):
+        if env.get(key, "").strip():
+            args += [flag, env[key].strip()]
+    try:
+        body = _cli(run, args, timeout=300)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        log("report_failed", error=str(e)[:200])
+        return 1
+    log("report", since=since.date().isoformat(), until=until.date().isoformat(), markdown=body.get("markdown_path"))
+    target = env.get("S03_HERMES_DELIVER", "").strip()
+    if target and body.get("summary"):
+        bin_ = env.get("S03_HERMES_BIN", "").strip() or "hermes"
+        profile = env.get("S03_HERMES_PROFILE", "").strip()
+        try:
+            run([bin_, *(("-p", profile) if profile else ()), "send", "--to", target,
+                 f"[S03 · 计划周报]\n{body['summary'][:MAX_SEND]}"], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"hermes send 失败：{type(e).__name__}")
+    return 0
+
+
+def main(argv=None, run=subprocess.run, env=None, now=None, clock=time.monotonic) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    env = dict(os.environ if env is None else env)
+    now = now or (lambda: datetime.now(timezone.utc))
+    if len(argv) != 1 or argv[0] not in ("analyze", "check", "report"):
+        print(__doc__)
+        return 2
+    mode = argv[0]
+    default_log = Path(env.get("HOME", "/tmp")) / ".local/state/s03/plan-decisions.jsonl"
+    log = Log(env.get("S03_PLAN_DECISIONS", "").strip() or default_log, mode, now)
+    if mode == "report":
+        return report(run, env, log, now)
+    try:
+        s = _settings(env)
+    except ValueError as e:
+        print(e)
+        return 2
+    failed = (analyze if mode == "analyze" else check)(run, env, s, log, now, clock)
+    log("done", failed=failed)
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

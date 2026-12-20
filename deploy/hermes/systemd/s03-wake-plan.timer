@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.65：交易计划每日分析（00:16 UTC 是示例值：紧跟 00:15 的 15m K 线收盘，观察员和交易员要在同一根 15m 内完成。默认不启用：独立模拟盘授权、填好 /etc/s03/plan.env 后再 systemctl enable --now）
+
+[Timer]
+OnCalendar=*-*-* 00:16:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

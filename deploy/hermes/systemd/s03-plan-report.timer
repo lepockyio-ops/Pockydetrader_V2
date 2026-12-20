@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.65：交易计划周报（每周一 01:00 UTC，示例值。默认不启用）
+
+[Timer]
+OnCalendar=Mon *-*-* 01:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

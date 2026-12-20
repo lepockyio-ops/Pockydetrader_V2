@@ -170,6 +170,8 @@ def test_legacy_book_recovery_and_existing_watchers(env):
     with closing(sqlite3.connect(book.ROOT / "execution.sqlite")) as db, db:
         db.execute("DROP TABLE order_history")
         db.execute("DROP TABLE entry_request")
+        db.execute("DROP TABLE manage_outcome")          # v2.65 的表：模拟 v2.61 旧库
+        db.execute("DROP TABLE manage_request")
         db.execute("PRAGMA user_version=0")
     with patch.object(env.s, "_watch_partial_entries") as watch, patch.object(env.s, "_update_kill_switch"), \
             patch.object(env.s, "_news_trigger"):

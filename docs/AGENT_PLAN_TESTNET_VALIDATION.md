@@ -1,8 +1,8 @@
-# AgentPlan 官方模拟盘验证手册（v2.61 / v2.62）
+# AgentPlan 官方模拟盘验证手册（v2.61 / v2.62 / v2.65）
 
 本手册交给执行验证的 agent 使用。目标是在官方模拟盘（Binance Demo、OKX Demo 或 Hyperliquid testnet）上，逐项确认 v2.61 的计划执行和 v2.62 的订单同步与恢复按 [AgentPlan 执行规范](AGENT_PLAN.md) 工作，并留下可复核的证据。验证结论用于决定 README 路线图中 v2.61、v2.62 能否从“已合并，默认关闭，待模拟盘验证”改为“完成”，这一改动由用户决定。
 
-- 适用版本：Learner v2.63 及以后的 main（含 v2.61、v2.62）。
+- 适用版本：Learner v2.63 及以后的 main（含 v2.61、v2.62）。G 组用例需要 v2.65 及以后。
 - 只用官方模拟盘和无真实资金权限的测试账户。任何一步发现可能连到真实账户，立即停止并报告。
 - 文中所有数值（风险额度、计划上限、价格偏移）都写成 `<用户设定>`。执行 agent 不得自行编造或替用户选择这些值。
 
@@ -182,6 +182,24 @@ tail -n 50 /var/lib/s03-ft-agent/alerts.jsonl
 | F2 | 行情年龄超过 `max_quote_age_s` | 拒绝入场 |
 | F3 | Hyperliquid：监控回退到 Binance 行情 | 记录这一点；心跳正常不能当作 Hyperliquid 行情有效的证据，以策略自身的最新价检查为准 |
 
+### G. 成交后管理与定时唤醒（v2.65）
+
+前提：B3 之后有一份 `filled`、阶段为 `protected` 的计划。`tighten` 和 `exit` 的唤醒编号每次用新的。定时器在本组验证期间不启用，`s03-hermes-plan` 由 [用户] 手动运行一次。
+
+| 编号 | 操作 | 预期 |
+|---|---|---|
+| G1 | `s03ft gate plan list` | 列出活动计划及 `current_stop`、`last_order_phase`、`requests`；执行库无新增 |
+| G2 | 对 `waiting` 计划执行 `tighten` | 拒绝，`manage_request` 无新增 |
+| G3 | 对 `filled` 计划提交比当前止损更宽的止损（多头更低 / 空头更高） | 拒绝 |
+| G4 | 提交更紧、离现价足够远的止损 `<用户设定>` | 代理返回 `seq`；下一轮循环 `manage_outcome` 记 `applied`，交易的 `stop_history` 追加一条，模拟盘止损单被替换为新价；替换期间若出现 `stop_missing` 按 D2 处理并记录；目标价不变 |
+| G5 | 用同一唤醒编号再收紧一次 | 拒绝 |
+| G6 | 提交离现价比 `stop_min_pct` 更近的止损 | 代理接受请求，策略记 `too_close_to_price`，止损不变 |
+| G7 | 对 `filled` 计划执行 `exit` | 下一轮离场原因为 `ap_agent_exit`，按配置的离场单类型平掉剩余仓位，状态推进到 `closed`；默认 bot 和其他计划的仓位不受影响 |
+| G8 | 再次 `exit` 同一计划，或在 `exit` 后 `tighten` | 前者返回 `duplicate: true`，不新增；后者拒绝 |
+| G9 | [用户] 手动运行 `s03-hermes-plan analyze` | `plan-decisions.jsonl` 依次有 download、observer、trader（或 wait / timeout）；交易员选 submit 时只出现一次 `gate_submit`；超过 15m 的记 `timeout`，不提交 |
+| G10 | [用户] 手动运行 `s03-hermes-plan check` | 每份 `waiting` / `filled` 计划各一次交易员决定；动作与状态不符时记 `trader_invalid`，不调用代理 |
+| G11 | `s03ft agent report --since <开始> --until <结束>` | 只读；计划交易、对照组（默认 bot 无交易时写“无数据”）、费用分项和决策统计与执行库、交易库、决策记录一致 |
+
 ## 3. 结束与复原 [用户]
 
 1. 撤销授权：`policy.json` 的 `enabled` 改回 `false`，或改档位。
@@ -218,6 +236,6 @@ tail -n 50 /var/lib/s03-ft-agent/alerts.jsonl
 
 ## 5. 通过标准（建议，最终由用户决定）
 
-- A、B、C、E 组全部通过，D 组和 F 组除确实无法在模拟盘制造的情形外全部通过，且未覆盖项写明原因。
+- A、B、C、E 组全部通过，D 组和 F 组除确实无法在模拟盘制造的情形外全部通过，且未覆盖项写明原因。验证 v2.65 时 G 组也须全部通过。
 - 全程没有重复下单、没有未知持仓被当作计划持仓、没有在未核实时释放占用。
 - 需要上线到多家交易所时，每家都完成一轮。
