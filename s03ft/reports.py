@@ -10,7 +10,7 @@
     校验要求：每条信息带原文引文且能在原文里找到，页码在范围内，支撑 / 阻力价位在原文出现，原文没有的留空。
 
 周报没有任何交易权限：本模块不连交易引擎、代理或交易所，所有输出标 executable=false。
-时点查询（asof）只用“收到时间”不晚于查询时间的报告，同一来源同一标的只取最新一份，其余标为被取代。
+时点查询（asof）只用当时已发布、收到并入库的报告，同一来源同一标的只取最新一份，其余标为被取代。
 """
 from __future__ import annotations
 
@@ -440,7 +440,10 @@ def _rows():
     for sha, body, digest, received, recorded in rows:
         if _sha(body.encode()) != digest:
             raise ValueError(f"记录 {sha[:12]} 校验失败")
-        out.append({"doc_sha256": sha, "record": json.loads(body), "received_at": received, "recorded_at": recorded})
+        rec = json.loads(body, object_pairs_hook=_unique)
+        if rec["doc_sha256"] != _sha_arg(sha):
+            raise ValueError("报告与研究记录不匹配")
+        out.append({"doc_sha256": sha, "record": rec, "received_at": received, "recorded_at": recorded})
     return out
 
 
@@ -465,10 +468,15 @@ def horizon_days(h: str | None) -> float | None:
     return n * (1 if unit in ("day", "days", "d", "天") else 7 if unit in ("week", "weeks", "w", "周") else 30)
 
 
+def available_at(row):
+    return max(_utc(row["received_at"]), _utc(row["recorded_at"]),
+               _utc(row["record"]["published_at"] or row["received_at"]))
+
+
 def asof(when: datetime, asset: str | None = None) -> dict:
-    """时点查询：只看收到时间 ≤ when 的报告；同一来源同一标的最新一份为当前观点，较早的标为被取代；
+    """时点查询：只看当时已可用的报告；同一来源同一标的最新一份为当前观点，较早的标为被取代；
     按观点周期上限推算已过期的标为过期（周期看不懂的不标）。"""
-    rows = [r for r in _rows() if _utc(r["received_at"]) <= when]
+    rows = [r for r in _rows() if available_at(r) <= when]
     rows.sort(key=lambda r: (r["received_at"], r["doc_sha256"]))
     latest, views = {}, []
     for r in rows:
@@ -493,7 +501,7 @@ def snapshot_views(when: datetime, asset: str) -> list[dict]:
     """v2.60 行情快照用：只取该标的当前有效的观点（每个来源最新一份），附上同一份报告里该标的
     和宏观（asset 为空）的原文摘录。编号 = 报告哈希前 16 位 + 观点序号，判断只能用这个编号引用观点。"""
     got = asof(when, asset)
-    records = {r["doc_sha256"]: r["record"] for r in _rows() if _utc(r["received_at"]) <= when}
+    records = {r["doc_sha256"]: r["record"] for r in _rows() if available_at(r) <= when}
     out = []
     for v in got["views"]:
         if v["status"] != "current":
@@ -507,6 +515,10 @@ def snapshot_views(when: datetime, asset: str) -> list[dict]:
 
 # ------------------------------------------------------------------ 命令行
 def run(a, stdin=None) -> dict:
+    if a.action == "score":
+        from s03ft.report_score import score
+
+        return score(a, _now())
     if a.action == "fetch":
         import requests
 
@@ -543,7 +555,7 @@ def add_parser(sub, emit):
     def command(a):
         try:
             return emit({"ok": True, "executable": False, **run(a)}, True)
-        except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, ImportError, zipfile.BadZipFile) as exc:
+        except (ValueError, TypeError, KeyError, OverflowError, OSError, sqlite3.Error, ImportError, zipfile.BadZipFile) as exc:
             msg = str(exc) if type(exc) is ValueError else type(exc).__name__
             return emit({"ok": False, "executable": False, "error": msg}, True)
 
@@ -563,3 +575,10 @@ def add_parser(sub, emit):
     q.add_argument("--time", help="含时区的 ISO 时间；不填 = 现在")
     q.add_argument("--asset")
     act.add_parser("list")
+    score = act.add_parser("score", help="用本地已收盘日线复核机构观点，输出逐条依据和去重汇总")
+    score.add_argument("--pair", required=True)
+    score.add_argument("--benchmark-pair", help="可选，同计价和结算币种的市场基准")
+    score.add_argument("--venue", required=True, help="本地行情来源，须由使用者确认")
+    score.add_argument("--data-dir", type=Path, required=True)
+    score.add_argument("--format", choices=("feather", "csv"), default="feather")
+    score.add_argument("--time", required=True, help="评估截止时间，须带时区")
