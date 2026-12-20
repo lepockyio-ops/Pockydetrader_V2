@@ -30,6 +30,7 @@
 | `deploy/hermes/systemd/*.service.d/hermes.conf` | systemd drop-in | 每日、每周、服务故障的唤醒改为以 agent 用户运行 `s03-hermes-wake` |
 
 | `deploy/bin/s03-hermes-trader` + `s03-wake-trader.timer` / `s03-trader-check.timer` | `/usr/local/lib/s03/`、systemd（只安装不启用） | v2.53：每日 00:20 UTC 唤醒 s03-trader 判断是否切换方案；每小时只在有待恢复的自动暂停时唤醒。方案清单没启用时都不唤醒。行情状态切换提醒也交给 s03-trader（`s03-hermes-alerts`） |
+| `deploy/bin/s03-hermes-forward` + `s03-wake-forward.timer` | `/usr/local/lib/s03/`、systemd（只安装不启用） | v2.64：多组前向验证。按登记的唤醒时刻派生 A/B/C 三份快照，按随机顺序叫醒 s03-observer，记录耗时和失败。实验名和行情目录在 `/etc/s03/forward.env`。见 [docs/FORWARD.md](../../docs/FORWARD.md) |
 
 规则、角色模板和技能都由 root 拥有，agent 只读，改不了自己的规则。
 代你交易·第一阶段（v2.53）的用法和规则见 README 第 10 节“agent 代你交易”。

@@ -1,0 +1,14 @@
+[Unit]
+Description=v2.64：多组前向验证的一次唤醒（A/B/C 三组快照 + 观察员；只做研究记录，不下单）
+
+[Service]
+Type=oneshot
+User=@AGENT_USER@
+Group=@AGENT_GROUP@
+EnvironmentFile=-/etc/s03/hermes.env
+EnvironmentFile=-/etc/s03/forward.env
+ExecStart=/usr/local/lib/s03/s03-hermes-forward ${S03_FORWARD_EXPERIMENT}
+TimeoutStartSec=14400
+ProtectSystem=full
+ReadWritePaths=@AGENT_HOME@
+PrivateTmp=yes
