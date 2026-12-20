@@ -12,6 +12,7 @@ dependencies = ["requests>=2.31", "websocket-client>=1.7", "numpy>=1.26", "panda
 [project.optional-dependencies]
 trade = ["freqtrade==2026.11"]
 test = ["pytest>=8", "hypothesis>=6.100", "PyYAML>=6", "json5>=0.9"]
+reports = ["pypdf>=5"]                      # v2.59：机构周报 PDF 转文字
 
 [project.scripts]
 s03ft = "s03ft.cli:main"

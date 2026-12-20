@@ -1,0 +1,14 @@
+[Unit]
+Description=v2.59：把还没有结构化记录的机构周报逐份交给研究员 s03-reports（由 s03-reports-fetch 成功后触发）
+
+[Service]
+Type=oneshot
+User=@AGENT_USER@
+Group=@AGENT_GROUP@
+EnvironmentFile=-/etc/s03/hermes.env
+Environment=S03_REPORTS_DOCS_DB=/var/lib/s03-reports/documents.sqlite
+ExecStart=/usr/local/lib/s03/s03-hermes-reports
+TimeoutStartSec=21600
+ProtectSystem=full
+ReadWritePaths=@AGENT_HOME@
+PrivateTmp=yes
