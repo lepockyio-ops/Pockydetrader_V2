@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.63 开发版
+# Pockydetrader_V2 · Learner v2.63.1 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -187,7 +187,7 @@ python examples/plan_demo.py
 | 架构和接口 | [框架](docs/FRAMEWORK.md) · [策略模板](docs/STRATEGY_TEMPLATE.md) · [参考与限制](docs/REFERENCE.md) |
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
-| 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
+| 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [模拟盘验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
 | Agent | [操作守则](AGENTS.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) |
 
 ## 15. Agent 权限
@@ -251,8 +251,8 @@ flowchart TD
 | v2.58 | 官方模拟盘环境识别与授权 | 完成 |
 | v2.59 | 机构周报导入、解析与研究数据库 | 完成（每周扫描默认不启用，设置见 [docs/REPORTS.md](docs/REPORTS.md)） |
 | v2.60 | 多来源市场分析与 Agent 综合判断 | 完成（见 [docs/SYNTHESIS.md](docs/SYNTHESIS.md)） |
-| v2.61 | AgentPlan 独立交易执行（官方模拟盘） | 已合并，默认关闭，待模拟盘验证 |
-| v2.62 | 订单同步、异常恢复、账户持仓与风险核对 | 已合并，默认关闭，待模拟盘验证 |
+| v2.61 | AgentPlan 独立交易执行（官方模拟盘） | 已合并，默认关闭，待模拟盘验证（见[验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md)） |
+| v2.62 | 订单同步、异常恢复、账户持仓与风险核对 | 已合并，默认关闭，待模拟盘验证（见[验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md)） |
 | v2.63 | 交易归因与机构观点评分 | [离线开发版](docs/ATTRIBUTION.md)，未用实际周报和模拟成交验证 |
 | v2.64 | 多组前向模拟验证 | 未开始 |
 | 之后 | 第二步全权运营、第三步临场下单 | 根据证据由你决定 |

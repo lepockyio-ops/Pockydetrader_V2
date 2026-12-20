@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.63 开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.63.1 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -170,6 +170,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.61 开发版 | AgentPlan 独立官方模拟盘和专用代理，默认关闭。单独授权后可自动提交，15 分钟收盘和最新价格双重确认，未知订单保留占用。见 [执行规范](AGENT_PLAN.md) |
 | v2.62 开发版 | 独立模拟盘每轮同步订单，恢复缺失的成交和平仓回报，核对零成交撤单。新开仓前核对账户、存量止损与风险总额。旧执行库首次写入时升级，升级前备份。见 [订单同步与恢复](AGENT_PLAN.md#订单同步与恢复) |
 | v2.63 开发版 | 新增 `reports score` 与 `attribution`。按观点可用时刻复核 7 日、30 日表现并去重，按前向判断与成交记录归因。只读，不给机构分配权重。见 [评估与归因](ATTRIBUTION.md) |
+| v2.63.1 开发版 | 只改文档（用户要求 2026-12-20）：新增 [AgentPlan 官方模拟盘验证手册](AGENT_PLAN_TESTNET_VALIDATION.md)，供执行验证的 agent 使用。写明 agent 与用户各自的步骤、准备与离线检查、拒绝路径、正常生命周期、作废 / 到期 / 取消、部分成交与止损缺失、重启断线恢复、行情字段六组用例，以及报告模板和建议通过标准；所有额度与上限为用户设定。交易行为不变 |
 
 ## 来源
 
