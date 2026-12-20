@@ -329,6 +329,8 @@ class PolicyService:
                 "current": ov.get("fw_agent"), "last_apply_at": st.get("last_apply_at"), "last_resume_at": st.get("last_resume_at")}
 
     def _environment_issue(self, cfg: dict, show: dict) -> str:
+        if show.get("strategy") == "AgentPlan" or show.get("bot_name") == "s03-freqtrade-agent":
+            return "独立计划实例不能使用方案切换或自动恢复"
         env, target = V.environment(show), cfg.get("testnet_target")
         if target is None:
             return "" if env == "DRY_RUN" else "未授权官方模拟盘，仅允许明确的本地模拟盘"

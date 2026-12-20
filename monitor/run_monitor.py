@@ -3,6 +3,8 @@
   python monitor/run_monitor.py alerts [-c monitor/monitor.toml]   # 行情监控与告警（不需要交易所密钥）
   python monitor/run_monitor.py gate   [-c monitor/monitor.toml]   # 白名单代理：GET /status、POST /pause；v2.53 起 /policy、/preset、/resume
 
+  python monitor/run_monitor.py plan-gate -c /etc/s03/agent-plan/monitor.toml  # 独立授权，仅 POST /plan
+
 环境变量：
   FT_API_USER / FT_API_PASS      freqtrade api_server 的账号（只给本监控进程，绝不给 OpenClaw）
   OPENCLAW_HOOKS_TOKEN           OpenClaw hooks 专用 token（告警发送用）
@@ -38,12 +40,20 @@ def gate_status(ft: FtClient, journal: Journal) -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) < 2 or sys.argv[1] not in ("alerts", "gate"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("alerts", "gate", "plan-gate"):
         sys.exit(__doc__)
     path = sys.argv[sys.argv.index("-c") + 1] if "-c" in sys.argv else "monitor/monitor.toml"
     cfg = load_config(path)
     if sys.argv[1] == "alerts":
         BinanceMonitor(cfg).run_forever()
+    elif sys.argv[1] == "plan-gate":
+        from gate import serve
+        from plan_gate import PlanGate
+        from s03ft.plan_execution import ROOT
+
+        if cfg.ft_api_url != "http://127.0.0.1:8081" or cfg.journal_path != str(ROOT / "alerts.jsonl"):
+            raise ValueError("计划代理必须连接独立的本地 bot 和监控日志")
+        serve(None, None, port=8775, plan_service=PlanGate(FtClient(cfg.ft_api_url), Journal(cfg.journal_path)))
     else:
         from gate import serve
 

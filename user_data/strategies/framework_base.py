@@ -651,6 +651,20 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         """策略自己的配置校验（v2.36，可选覆盖）：bot_start 时调用，取值无效时抛 ValueError。策略不要覆盖 bot_start。"""
         return None
 
+    def entry_quote(self, pair, entry_tag):
+        """需要实时复查的策略可以在风控拒单前记录失效。"""
+        return None
+
+    def reserve_entry(self, pair, order_type, amount, rate, entry_tag, side, current_time, quote) -> bool:
+        """所有框架检查通过后的额外否决点。只有独立计划策略需要占用记录。"""
+        return True
+
+    def cancel_pending_plan(self, pair, trade, current_time) -> bool:
+        return False
+
+    def record_plan_fill(self, pair, trade, order, current_time) -> None:
+        pass
+
     def regime_slots(self) -> set:
         """这个策略占用的槽位（v2.40）：普通策略 = {regime_slot}；策略路由 = 挂了子策略的全部槽位。"""
         return {self.regime_slot} - {None}
@@ -1535,7 +1549,9 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
                             **kwargs) -> bool:
         """下单前最后一道检查。任何异常都按“拒绝入场”处理：freqtrade 对这个回调出错时的默认返回值是 True（放行）。"""
         try:
-            return self._confirm_entry(pair, amount, rate, current_time, entry_tag, side)
+            quote = self.entry_quote(pair, entry_tag)
+            return (self._confirm_entry(pair, amount, rate, current_time, entry_tag, side)
+                    and self.reserve_entry(pair, order_type, amount, rate, entry_tag, side, current_time, quote) is True)
         except Exception:
             logger.exception("入场检查出错，按拒绝处理：%s", pair)
             return False
@@ -1721,7 +1737,8 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         except Exception:
             logger.exception("检查入场单状态出错：%s", pair)
         try:
-            return self._pending_entry_cancel(pair, trade, order, current_time)
+            return (self.cancel_pending_plan(pair, trade, current_time)
+                    or self._pending_entry_cancel(pair, trade, order, current_time))
         except Exception:                                  # noqa: BLE001  挂单检查出错：撤单（不让不受控的挂单留着）
             logger.exception("挂单检查出错，撤单：%s", pair)
             return True
@@ -1888,7 +1905,7 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
                     else:
                         stop = fill * (1 + sgn * (fw["stop_min_pct"] + 0.02) / 100)   # 多留 0.02 个百分点：按价格最小变动单位取整后仍不低于下限
                         trade.set_custom_data("stop_widened", True)
-                elif dist < fw["stop_min_pct"] + 0.02:        # 正好在下限附近（例如 floor 模式）：只为取整留余量，与成交价策略无关
+                elif dist < fw["stop_min_pct"] + 0.02 and not getattr(self, "strict_plan_stop", False):
                     stop = fill * (1 + sgn * (fw["stop_min_pct"] + 0.02) / 100)
                 equity = self.wallets.get_total_stake_amount() if getattr(self, "wallets", None) else None
                 if not reason and equity and fw.get("risk_per_trade") and trade.amount * abs(fill - stop) > equity * fw["risk_per_trade"] * 1.05:
@@ -1962,6 +1979,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
     def order_filled(self, pair, trade, order, current_time, **kwargs) -> None:
         if order.ft_order_side == trade.entry_side:
             self._bind_stop(trade)
+        try:
+            self.record_plan_fill(pair, trade, order, current_time)
+        except Exception:
+            logger.exception("记录计划成交失败，保留占用并人工核对：%s", pair)
         try:
             self._record_execution(trade, order)
         except Exception:                                   # noqa: BLE001  记录失败不影响交易

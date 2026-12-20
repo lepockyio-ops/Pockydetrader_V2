@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.60.1 开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.61 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -167,6 +167,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.59 开发版 | 机构周报研究库（用户决定 2026-12-20）：`s03ft reports`。专用系统用户 `s03reports` 用你个人账号的只读 OAuth 令牌（`drive.readonly`，由你本人 `reports auth` 生成）每周扫描一次 Google Drive 指定文件夹（`s03-reports-fetch.timer`，周六 01:00 UTC 是示例值，只安装不启用），新版本按 SHA-256 保存原件、PDF / Word 转文字、记收到时间；成功后 `s03-hermes-reports` 把每份报告交给没有任何工具的研究 agent `s03-reports`，输出经 `reports record` 校验（引文与页码、支撑阻力价位必须在原文出现，四类信息分开，原文没有的留空，不覆盖）后写进研究库；`reports asof` 按收到时间做时点查询并标记被取代 / 过期观点。新增可选依赖 `[reports]`（pypdf）。没有交易权限，交易行为不变。见 docs/REPORTS.md |
 | v2.60 开发版 | 多来源综合判断（用户决定 2026-12-20）：`s03ft market snapshot --sources market [derivs] [research]` 生成 2.60 格式快照，可加入 freqtrade 下载的资金费率（最近 9 期，示例值）与标记价、以及按快照时刻截断的当前机构周报观点（每个来源每个标的最新一条，附原文摘录，编号绑定报告哈希）；`s03-observer` 升级到 v2.60，判断须逐条处理观点（采纳 / 否决 / 只记录 + 理由）、分开写支持与反驳字段、给出 1–5 条重新评估条件（示例值），方向判断至少要有一个行情或衍生品字段支持；`market review` 增加观点采纳统计；计划簿兼容两种格式。不带 `--sources` 仍为 2.55 格式。修正 v2.59：研究员唤醒只开 delegation 却要调度者读角色文件，现在由唤醒脚本把角色说明放进消息，观察员也改为只开 delegation。交易行为不变 |
 | v2.60.1 开发版 | 只改文档（用户决定 2026-12-20）：README 第 16 节路线图按 8 篇论文的核对结果补充：v2.63 机构观点去重；v2.64 评估协议（冻结条件、留出期只开一次、未参与研究的币确认、重放复现）、同时满足才通过、重复方案拒绝、哈希链记录；新增参考论文表。交易行为不变 |
+| v2.61 开发版 | AgentPlan 独立官方模拟盘和专用代理，默认关闭。单独授权后可自动提交，15 分钟收盘和最新价格双重确认，未知订单保留占用。见 [执行规范](AGENT_PLAN.md) |
 
 ## 来源
 

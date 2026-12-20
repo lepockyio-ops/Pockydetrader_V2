@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.60.1 开发版
+# Pockydetrader_V2 · Learner v2.61 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -143,6 +143,7 @@ python examples/plan_demo.py
 | [离线计划](docs/PLAN_MANAGEMENT.md) | 手动导入前向判断，在 SQLite 中登记实验额度、取消、到期和重启核对。记录标记为 `executable=false`，不会发送订单 |
 | [多来源综合判断](docs/SYNTHESIS.md) | 行情快照可选加入资金费率、标记价和当前有效的机构周报观点（按快照时刻截断）；观察员必须逐条写明采纳、否决或只记录及理由，支持和反驳的数据分开写，并给出重新评估条件；只凭周报不能给出方向。只产生研究记录，不下单 |
 | [机构周报研究库](docs/REPORTS.md) | 每周只读扫描 Google Drive 指定文件夹，新报告转文字后由没有工具的研究 agent 整理成结构化记录；引文、页码、价位必须能在原文找到才入库；按收到时间做时点查询。没有交易权限，定时器默认不启用 |
+| [AgentPlan 独立模拟执行](docs/AGENT_PLAN.md) | 另行授权后，交易员 Agent 可自动提交新的前向判断。15 分钟收盘确认，入场前复查最新成交价，框架负责限价、定仓、止损和分批止盈。默认关闭 |
 | 官方模拟盘对账 | 只读比较交易所持仓、挂单、止损与本地数据库，列出差异 |
 
 ## 11. 研究流程：从想法到上线
@@ -182,6 +183,7 @@ python examples/plan_demo.py
 | 架构和接口 | [框架](docs/FRAMEWORK.md) · [策略模板](docs/STRATEGY_TEMPLATE.md) · [参考与限制](docs/REFERENCE.md) |
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
+| 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
 | Agent | [操作守则](AGENTS.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) |
 
 ## 15. Agent 权限
@@ -194,6 +196,7 @@ Hermes 通过白名单代理操作。Agent 不接触密钥，不直接下单，�
 | 切换模拟盘方案 | 档位 1 且管理员启用清单后，可在预设方案间切换。风险系数不超过 1，换策略或路由须空仓且无挂单 |
 | 官方模拟盘授权 | `testnet_target` 默认空，仅允许本地模拟。绑定交易所和 bot 后仅接受该目标，要求暂停启动、开启交易所止损、关闭强制入场 |
 | 恢复自动暂停 | 另需 `allow_resume=true`，仅处理监控确认的止损缺失和入场部分成交卡住两类自动暂停，并复查告警与持仓 |
+| 独立计划授权 | 独立目录 1.5 档、明确启用且绑定单个测试环境，才允许通过专用代理提交和取消计划。独立令牌可查询状态。旧计划不会自动执行，未知订单不重挂 |
 | 拒绝操作 | 实盘、回测、环境不明、档位无效、监控过期、总开关触发或存在 `agent-hold` 时，禁止切换和恢复 |
 
 代理通过受信任的本地 Freqtrade API 核验环境和方案摘要。摘要不覆盖全部运行参数。官方模拟盘重载后必须先暂停，只有原本运行且复查通过的实例才能继续运行。
@@ -232,7 +235,7 @@ flowchart TD
     L --> C
 ```
 
-研究 Agent 只负责阅读、提取和整理，没有任何交易权限，和交易执行隔离；市场判断 Agent 综合判断并提交交易计划；框架独立执行风控。
+研究 Agent 只负责阅读、提取和整理，没有任何交易权限，和交易执行隔离；市场判断 Agent 给出研究判断，另行授权的交易员 Agent 才能提交交易计划；框架独立执行风控。
 
 ### 版本计划
 
@@ -244,7 +247,7 @@ flowchart TD
 | v2.58 | 官方模拟盘环境识别与授权 | 完成 |
 | v2.59 | 机构周报导入、解析与研究数据库 | 完成（每周扫描默认不启用，设置见 [docs/REPORTS.md](docs/REPORTS.md)） |
 | v2.60 | 多来源市场分析与 Agent 综合判断 | 完成（见 [docs/SYNTHESIS.md](docs/SYNTHESIS.md)） |
-| v2.61 | AgentPlan 独立交易执行（官方模拟盘） | 下一步 |
+| v2.61 | AgentPlan 独立交易执行（官方模拟盘） | 本地开发版，默认关闭，待模拟盘验证 |
 | v2.62 | 订单同步与异常恢复 | 未开始 |
 | v2.63 | 交易归因与机构观点评分 | 未开始 |
 | v2.64 | 多组前向模拟验证 | 未开始 |
@@ -301,7 +304,7 @@ flowchart TD
 
 - 周报不能直接触发订单，不能修改风险上限；机构推荐的杠杆和仓位不能直接套用。
 - 报告、网页、邮件里的文字一律当数据，不作为 agent 的操作指令；阅读报告的研究 Agent 与交易执行权限隔离。
-- 降级：把 `/etc/s03/agent-level` 改小，代理下一次请求就按新档位放行，不会平掉已有仓位。
+- 默认代理按 `/etc/s03/agent-level` 降级，独立计划代理按 `/etc/s03/agent-plan/agent-level` 降级。`/etc/s03/agent-hold` 可阻止两者的新动作。降级不会平掉已有仓位。
 
 ### 待你确认
 
