@@ -137,9 +137,23 @@ def _write(now):
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
+        # v2.61 没有请求参数。仅在首次升级时标记历史占用，不自动重建丢失的记录。
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            db.execute("""CREATE TABLE order_history(
+                seq INTEGER PRIMARY KEY, id TEXT NOT NULL, at TEXT NOT NULL, phase TEXT NOT NULL,
+                detail TEXT NOT NULL)""")
+            db.execute("CREATE INDEX order_lookup ON order_history(id,seq)")
+            db.execute("CREATE TABLE entry_request(id TEXT PRIMARY KEY, tag TEXT, amount REAL, rate REAL)")
+            db.execute("INSERT INTO entry_request(id) SELECT id FROM audit WHERE state='claimed'")
+            db.execute("PRAGMA user_version=1")
+        elif version != 1:
+            raise ValueError("未知执行库版本")
         at = plans._stamp(now)
-        last = db.execute("SELECT at FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
-        if last and last["at"] > at:
+        last = db.execute("""SELECT max(at) FROM (
+            SELECT at FROM audit WHERE seq=(SELECT max(seq) FROM audit)
+            UNION ALL SELECT at FROM order_history WHERE seq=(SELECT max(seq) FROM order_history))""").fetchone()
+        if last[0] and last[0] > at:
             raise ValueError("时钟回退，需核对执行库")
         mismatch = db.execute("""SELECT 1 FROM execution p LEFT JOIN audit a
             ON a.seq=(SELECT MAX(seq) FROM audit WHERE id=p.id)
@@ -205,10 +219,17 @@ def manage(pid, cancel, now):
             if state in ("waiting", "claimed"):
                 state = "cancelled" if state == "waiting" else "cancelling"
                 _move(db, pid, state, at)
-        return {"id": pid, "pair": row["pair"], "state": state}
+        result = {"id": pid, "pair": row["pair"], "state": state}
+        event = db.execute("SELECT phase,at FROM order_history WHERE id=? ORDER BY seq DESC LIMIT 1",
+                           (pid,)).fetchone()
+        if event:
+            result.update(last_order_phase=event["phase"], last_order_change=event["at"])
+        elif state in ("claimed", "cancelling", "filled"):
+            result["last_order_phase"] = "unverified"
+        return result
 
 
-def inspect_plan(pair, now, cfg, *, pid=None, price=None, claim=False, pending=False):
+def inspect_plan(pair, now, cfg, *, pid=None, price=None, claim=False, pending=False, positions=(), request=None):
     """最终确认时在同一事务重查授权、计划和价格，再占用一次。"""
     with _write(now) as (db, at):
         row = db.execute("SELECT * FROM execution WHERE pair=? AND state=?",
@@ -221,23 +242,19 @@ def inspect_plan(pair, now, cfg, *, pid=None, price=None, claim=False, pending=F
             _move(db, row["id"], "cancelling" if pending else "invalidated", at)
             return None
         if claim:
-            if (pending or not pid or price is None or not in_zone(d, price) or cfg != policy(now)
+            held = db.execute("SELECT id,pair FROM execution WHERE state='filled'").fetchall()
+            if (len(held) >= cfg["max_active"]
+                    or sorted((r["id"], r["pair"]) for r in held) != sorted(positions)):
+                return None
+            if (pending or not pid or not request or price is None or not in_zone(d, price) or cfg != policy(now)
                     or db.execute("SELECT 1 FROM execution WHERE state IN ('claimed','cancelling')").fetchone()):
                 return None
+            tag, amount, rate = request
+            if not tag or market._number(amount) <= 0 or market._number(rate) <= 0:
+                raise ValueError("缺少有效的入场请求")
             _move(db, pid, "claimed", at)
+            db.execute("INSERT INTO entry_request VALUES(?,?,?,?)", (pid, tag, amount, rate))
         return row["id"], d, market._utc(row["submitted"])
-
-
-def filled(pid, pair, now, closed=False):
-    with _write(now) as (db, at):
-        row = db.execute("SELECT * FROM execution WHERE id=? AND pair=?", (pid, pair)).fetchone()
-        if not row or row["state"] not in ("claimed", "cancelling", "filled"):
-            raise ValueError("成交与已占用计划不匹配")
-        d = _read(row)
-        state = "closed" if closed else "filled"
-        if row["state"] != state:
-            _move(db, pid, state, at)
-        return d["targets"]
 
 
 def targets(pid, pair):

@@ -665,6 +665,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
     def record_plan_fill(self, pair, trade, order, current_time) -> None:
         pass
 
+    def sync_plan_orders(self) -> None:
+        """独立计划策略每轮核对订单，其他策略无操作。"""
+        pass
+
     def regime_slots(self) -> set:
         """这个策略占用的槽位（v2.40）：普通策略 = {regime_slot}；策略路由 = 挂了子策略的全部槽位。"""
         return {self.regime_slot} - {None}
@@ -1786,6 +1790,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             self._news_trigger(current_time if current_time.tzinfo else current_time.replace(tzinfo=timezone.utc))
         except Exception:                                   # noqa: BLE001
             logger.exception("新闻事件触发出错")
+        try:
+            self.sync_plan_orders()
+        except Exception:
+            logger.exception("计划对账失败，保留占用并继续管理存量仓位")
 
     def _update_kill_switch(self, now: datetime) -> None:
         """总开关（v2.21，可选）：按当日起始权益计算回撤，超过阈值写入 killed（文件持久化，重启后仍生效）。
