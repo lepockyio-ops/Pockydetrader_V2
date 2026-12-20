@@ -16,7 +16,7 @@ s03ft market snapshot --wake-id <编号> --venue <来源> --pair BTC/USDT:USDT \
 |---|---|---|---|
 | `market`（必选） | 各周期最近 20 根已收盘 K 线与指标（同 v2.55） | K 线收盘 ≤ 快照时刻 | A、B、C |
 | `derivs` | 最近 9 期资金费率（示例值）、最新已收盘标记价，以及标记价周期在 `--tf` 里时的价差 `basis_pct` | 结算时间 ≤ 快照时刻；过期超过 2 期或文件不存在记入 `missing` | A、B、C |
-| `research` | 该标的每个来源最新一条有效周报观点，附同一份报告里该标的和宏观的原文摘录 | 收到时间 ≤ 快照时刻；被取代或按周期过期的不进入 | C |
+| `research` | 该标的每个来源最新一条有效周报观点，附同一份报告里该标的和宏观的原文摘录 | v2.63 起须已发布（若有时间）、收到并提取入库。被取代或按周期过期的不进入 | C |
 
 - 资金费率与标记价读 freqtrade 下载的 `<交易对>-<周期>-funding_rate.feather` 和 `<交易对>-<周期>-mark.feather`（`freqtrade download-data --trading-mode futures` 会一起下载）。周期按交易所设置填写。
 - 观点编号 = 报告 SHA-256 前 16 位 + 观点序号。研究库记录被改动时快照直接拒绝。
@@ -38,7 +38,7 @@ s03ft market snapshot --wake-id <编号> --venue <来源> --pair BTC/USDT:USDT \
 
 ## 复盘
 
-`s03ft market review --wake-id <编号>` 多了 `report_usage`：每条观点被采纳、否决、只记录的次数。v2.63 的机构评分会用到这份统计。
+`s03ft market review --wake-id <编号>` 的 `report_usage` 记录每条观点被采纳、否决、只记录的次数。v2.63 的 [交易归因](ATTRIBUTION.md) 汇总前向使用情况，机构预测能力按日线独立评估。
 
 ## 唤醒
 
