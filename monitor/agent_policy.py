@@ -278,7 +278,9 @@ class PolicyService:
         self.kill_path = kill_path or os.environ.get("S03_KILL_FILE", "/var/lib/s03-ft/user_data/fw_kill.json")
         self.wait_s, self.sleep = wait_s, sleep or _time.sleep
         self.bounds_path = bounds_path or AB.BOUNDS_PATH                   # v2.66：第二步边界文件
-        self.bounds_state_path = bounds_state_path or AB.BOUNDS_STATE_PATH
+        # 第二步状态默认放在第一步状态文件旁边（生产环境同为 /var/lib/s03-ft）
+        self.bounds_state_path = bounds_state_path or (Path(state_path).parent / "agent-bounds-state.json"
+                                                       if state_path else AB.BOUNDS_STATE_PATH)
         self.bounds_owner_uid, self.strategies_dir = bounds_owner_uid, strategies_dir or AB.STRATEGIES_DIR
         self.allocation_path, self.lock_path = allocation_path or AB.ALLOCATION_PATH, lock_path or AB.LOCK_PATH
         self.baseline_path, self.plan_kill_path = baseline_path or AB.BASELINE_PATH, plan_kill_path or AB.PLAN_KILL_PATH
@@ -291,7 +293,10 @@ class PolicyService:
         except (OSError, ValueError):
             st = {}
         st["overlay_sha"] = AB.sha(ov)
-        write_json(self.bounds_state_path, st)
+        try:
+            write_json(self.bounds_state_path, st)
+        except OSError:                                              # 只影响第二步的哈希核对：核对不上时回退检查会锁定第二步
+            pass
 
     def _hold(self) -> bool:
         try:
