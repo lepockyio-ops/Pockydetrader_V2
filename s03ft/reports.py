@@ -38,7 +38,7 @@ API = "https://www.googleapis.com/drive/v3"
 MIME = {
     "application/pdf": ("pdf", None),
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ("docx", None),
-    "application/vnd.google-apps.document": ("pdf", "application/pdf"),        # Google 文档导出成 PDF
+    "application/vnd.google-apps.document": ("txt", "text/plain"),             # v2.72：Google 文档直接导出文字，不转 PDF
 }
 MAX_BYTES = 50 * 1024 * 1024
 MAX_TEXT = 400_000
@@ -153,8 +153,14 @@ def docx_text(data: bytes) -> tuple[str, None]:
     return "\n".join(x for x in paras if x).replace(PAGE, " "), None
 
 
+def plain_text(data: bytes) -> tuple[str, None]:
+    """v2.72：Google 文档导出的纯文字（UTF-8）。没有固定页码，pages 为空；表格单元格按 Google 的导出顺序排成文字。"""
+    text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    return text.replace(PAGE, " "), None
+
+
 def to_text(kind: str, data: bytes) -> tuple[str, int | None]:
-    text, pages = pdf_text(data) if kind == "pdf" else docx_text(data)
+    text, pages = {"pdf": pdf_text, "docx": docx_text, "txt": plain_text}[kind](data)
     if not text.strip():
         raise ValueError("没有可提取的文字（可能是扫描件）")
     if len(text) > MAX_TEXT:
@@ -380,7 +386,7 @@ def validate(rec: dict, doc: dict) -> None:
             raise ValueError(f"{f}.pages 须为整数数组")
         if pages is None:
             if it["pages"]:
-                raise ValueError(f"{f}：Word 文件没有固定页码，pages 须为空数组")
+                raise ValueError(f"{f}：Word 文件和 Google 文档没有固定页码，pages 须为空数组")
         else:
             if not it["pages"] or any(not 1 <= p <= len(pages) for p in it["pages"]):
                 raise ValueError(f"{f}.pages 须在 1–{len(pages)} 之间")
