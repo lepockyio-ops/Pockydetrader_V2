@@ -555,6 +555,31 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             raise ValueError(f"S03_RESEARCH_OVERRIDES 含不允许的参数：{sorted(unknown)}")
         return ov
 
+    def _apply_strategy_params(self) -> dict:
+        """v2.75 预验证（参数平原）：研究脚本经环境变量 S03_STRATEGY_PARAMS（JSON）临时改策略参数，只在回测 / hyperopt 里生效。
+        只能改策略 regime_params 里声明过的数值参数，类型和范围按声明核对；改的是这个实例，不改类本身。"""
+        raw = os.environ.get("S03_STRATEGY_PARAMS", "")
+        if not raw or self._runmode() not in RESEARCH_RUNMODES:
+            return {}
+        ov = json.loads(raw)
+        if not isinstance(ov, dict):
+            raise ValueError("S03_STRATEGY_PARAMS 必须是 JSON 对象")
+        spec = {k: dict(v) for k, v in (self.regime_params or {}).items()}
+        for k, v in ov.items():
+            d = spec.get(k)
+            if d is None or "choices" in d:
+                raise ValueError(f"S03_STRATEGY_PARAMS.{k}：只能改策略 regime_params 里声明过的数值参数")
+            t = d.get("type", float)
+            ok = (isinstance(v, int) and not isinstance(v, bool)) if t is int else \
+                (isinstance(v, (int, float)) and not isinstance(v, bool))
+            if not ok or not d.get("min", -math.inf) <= v <= d.get("max", math.inf):
+                raise ValueError(f"S03_STRATEGY_PARAMS.{k} 必须是 {t.__name__}，在 {d.get('min')}–{d.get('max')} 之间")
+            d["base"] = v
+            setattr(self, k, v)
+        self.regime_params = spec
+        logger.warning("研究运行：策略参数临时改为 %s（只在回测里生效）", ov)
+        return ov
+
     def trade_direction(self, pair: str | None = None) -> str:
         """这个交易对允许的方向（v2.13）：配置 fw_pair_directions[pair] 优先，否则 fw_trade_direction，默认 both。
         在配置文件里设置（用户设定），不写在策略里：同一个策略可以按账户只做多、只做空或多空都做。"""
@@ -571,6 +596,7 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         """启动时校验方向设置：取值无效直接报错（不让机器人带着无效设置运行）。子类覆盖时调用 super().bot_start()。"""
         self._fw_started = False
         cfg = getattr(self, "config", None) or {}
+        self._apply_strategy_params()                      # v2.75：参数平原的临时参数（只在回测里生效）
         if cfg.get("fw_sim_only") and (self._runmode() == "live" or cfg.get("dry_run") is False):
             raise ValueError("这个配置标了 fw_sim_only（只用于模拟盘与回测，v2.15）：不能用于实盘；实盘请用你自己审核过的配置")
         lp = limits_problems(self.fw)                      # v2.23：单笔风险、总在险风险必须设定（配置 fw_limits 或策略）

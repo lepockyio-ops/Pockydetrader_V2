@@ -51,15 +51,68 @@ def ts_rank(df, n):
     return _f(df).rolling(n, min_periods=n).rank(pct=True)
 
 
+def _win(df, n):
+    """(T, N) → (T, N, n) 的滑动窗口视图，前 n-1 行补 NaN。"""
+    a = _f(df).to_numpy(float)
+    out = np.full(a.shape + (n,), np.nan)
+    if len(a) >= n:
+        out[n - 1:] = np.lib.stride_tricks.sliding_window_view(a, n, axis=0)
+    return out
+
+
+def _apply_win(df, n, fn):
+    """对每个窗口算 fn（沿最后一维），窗口内有 NaN 时结果为 NaN。"""
+    d = _f(df)
+    w = _win(d, n)
+    bad = ~np.isfinite(w).all(axis=-1)
+    with np.errstate(all="ignore"):
+        v = fn(np.where(np.isfinite(w), w, 0.0))
+    v = np.where(bad, np.nan, v)
+    return pd.DataFrame(v, index=d.index, columns=d.columns)
+
+
 def ts_argmax(df, n):
     """窗口内最大值的位置（1 = 最早，n = 当前），与 Qlib IdxMax 一致。"""
-    return _f(df).rolling(n, min_periods=n).apply(lambda a: float(np.argmax(a) + 1) if np.isfinite(a).all() else np.nan,
-                                                  raw=True)
+    return _apply_win(df, n, lambda w: np.argmax(w, axis=-1) + 1.0)
 
 
 def ts_argmin(df, n):
-    return _f(df).rolling(n, min_periods=n).apply(lambda a: float(np.argmin(a) + 1) if np.isfinite(a).all() else np.nan,
-                                                  raw=True)
+    return _apply_win(df, n, lambda w: np.argmin(w, axis=-1) + 1.0)
+
+
+def ts_prod(df, n):
+    return _apply_win(df, n, lambda w: np.prod(w, axis=-1))
+
+
+def ts_quantile(df, n, q):
+    return _f(df).rolling(n, min_periods=n).quantile(q)
+
+
+def ts_skew(df, n):
+    return _f(df).rolling(n, min_periods=n).skew()
+
+
+def ts_kurt(df, n):
+    return _f(df).rolling(n, min_periods=n).kurt()
+
+
+def ts_rsquare(df, n):
+    """对时间做线性回归的 R²（Qlib Rsquare）。"""
+    return ts_corr(df, _time_like(df), n) ** 2
+
+
+def ts_resi(df, n):
+    """对时间做线性回归后，当前这一根的残差（Qlib Resi）。"""
+    d = _f(df)
+    t = _time_like(d)
+    b = ts_slope(d, n)
+    a = ts_mean(d, n) - b * ts_mean(t, n)
+    return d - (a + b * t)
+
+
+def _time_like(d):
+    t = np.arange(len(d), dtype=float)
+    return pd.DataFrame(np.repeat(t[:, None], d.shape[1], axis=1), index=d.index, columns=d.columns)
 
 
 def ts_corr(x, y, n):
@@ -99,7 +152,7 @@ def ref(df, d: int):
 def decay_linear(df, n):
     w = np.arange(1, n + 1, dtype=float)
     w /= w.sum()
-    return _f(df).rolling(n, min_periods=n).apply(lambda a: float(np.dot(a, w)), raw=True)
+    return _apply_win(df, n, lambda a: a @ w)
 
 
 def signed_power(df, p):

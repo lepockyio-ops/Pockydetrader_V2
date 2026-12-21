@@ -628,7 +628,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--days", type=int, default=0, help="向后抓多少天（默认 21）")
     p.set_defaults(fn=cmd_equity_events)
     p = sub.add_parser("research")
-    p.add_argument("sub", choices=["plan", "run", "verify", "aggregate", "portfolio", "portfolio-verify", "verdict", "fingerprint", "g0"])
+    p.add_argument("sub", choices=["plan", "run", "verify", "aggregate", "portfolio", "portfolio-verify", "verdict", "fingerprint", "g0",
+                                          "prevalidate"])
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_research)
     p = sub.add_parser("lab")

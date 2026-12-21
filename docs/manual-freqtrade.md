@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.73 开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.75 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -181,6 +181,8 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.71 开发版 | 第二步评估与验收（用户决定 2026-12-21，3 项均按建议）：`s03ft agent operator-report --since --until --min-trades N`（N 没有默认值，由你给出）只读监控日志和交易库，每次生效的运营变更前后各取同样长的时间（不越过相邻变更、回退和报告区间）比较已平仓交易的每笔 R、胜率、最大回撤，任一边少于 N 笔写“样本不足”；allocate 另看交易计划账户。列出唤醒编号、理由、依据、置信度、变更内容、生效配置哈希（代理的 `agent_operate_applied` 现在记录生效配置和哈希），统计代理拒绝和自动回退的原因。不自动回测：每次变更给出用基准配置回测变更后时段的命令，由验收 agent 运行对照。新增 [第二步验收手册](AGENT_OPERATOR_VALIDATION.md) |
 | v2.72 开发版 | 机构周报导入（用户决定 2026-12-21）：Google 文档改为用 Drive 导出纯文字（`text/plain`，UTF-8），不再转 PDF，避免表格和排版造成的文字错位。文字版没有页码，研究员的 `pages` 填空数组，引文和价位仍须在原文里逐字找到；原件存为 `<SHA-256>.txt`。已入库的旧 PDF 版本不变，文档下次修改后按新版本以文字导入。PDF、Word 不变 |
 | v2.73 开发版 | 因子研究范围（用户决定 2026-12-21，按推荐）：`lab factors` 默认不再固定 5 个币，改为加密池 `crypto-top`：数据目录里的 USDT 永续，排除稳定币和配置里的美股永续，每月初按此前 30 天成交额取前 30 个（只用当时已有的数据），上市满 90 天才进池；截面每天的标的数可以不同，少于 10 个的日期跳过。美股另用 `--universe ndx100`（纳斯达克 100 正股，`--source csv`），成分股按日期存快照（`lab universe fetch|import|show`），早于第一份快照的日期有幸存者偏差并写进报告，截面至少 50 只。两者分开出报告。`--coins` 仍可指定标的。数值都是示例值。新增 `fwresearch/universe.py`。用户决定 Learner 不使用 hyper-trader，`fwresearch/` 暂不同步 |
+| v2.74 开发版 | 因子真值表（用户决定 2026-12-21，按推荐）：新增已知因子库 `fwresearch/factors/known.py`，按原公式重写 Qlib Alpha158 全部 158 个、Alpha101 中不需要行业 / 市值的 82 个、Hyper-Alpha-Arena 86 个中只用 OHLCV（和资金费率）的 82 个；技术指标 `fwresearch/factors/ta.py` 与 pandas_ta 对照测试。`lab factors` 默认做换皮检测：每个候选与已知因子的最大相关（`dup_of` / `dup_corr` / `dup_flag`，|相关| ≥ 0.7 为示例值，只作提示），`--library` 可把已知因子加入候选，`--no-dup-check` 关闭。只复用公式，来源见 `fwresearch/NOTICE.md` |
+| v2.75 开发版 | 预验证关卡（用户决定 2026-12-21，3 项均按推荐）：新命令 `s03ft research prevalidate --idea <id>`，只用开发段（必须先登记样本外起点），跑 MCPT（Masters 的 K 线打乱，重跑组合回测，默认 100 次，可中断续跑）、参数平原（`regime_params` 数值参数上下各 ±20%，经新的环境变量 `S03_STRATEGY_PARAMS` 只在回测里生效，每组参数记入想法登记簿）和滚动前推（每段用此前累计最好的参数）。阈值文件 `user_data/fw_prevalidate.json` 由用户设定（样例 `fw_prevalidate.example.json`，全为示例值）；没有文件时只出报告不拦截。`research verdict` 报告显示最近一次预验证，不改变判定逻辑。`s03-research` 角色加入参考 ml4t 的 10 项检查清单。新增 `fwresearch/prevalidate.py`、`research/prevalidate.py` |
 
 ## 来源
 

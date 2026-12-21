@@ -45,6 +45,13 @@ SOFTWARE.
   https://github.com/microsoft/qlib ，`qlib/contrib/data/handler.py` 的 `Alpha158`）。这里只复用公式定义，没有复制 Qlib 代码。
 - `a101_*` 因子按 Z. Kakushadze, "101 Formulaic Alphas"（2015，arXiv:1601.00991）的公式从头实现。
 - `crypto_*` 因子为本框架自写。
+- v2.74 `factors/known.py`（已知因子库，用于换皮检测和候选）：
+  - `alpha158_*`：Qlib Alpha158 全部 158 个特征的公式（Apache-2.0，同上；`qlib/contrib/data/loader.py` 的 `Alpha158DL`），重新实现，未复制代码。
+  - `alpha101_*`：Kakushadze (2015) 的公式，收录不需要行业中性化和市值的 82 个，从头实现。
+  - `haa_*`：Hyper-Alpha-Arena（Apache License 2.0，https://github.com/HammerGPT/Hyper-Alpha-Arena）
+    `backend/services/factor_registry.py`、`backend/services/factor_expression_engine.py` 与
+    `backend/database/migrations/insert_builtin_expression_factors.py` 列出的因子表达式，只复用公式和名称，按本框架算子重新实现；
+    原实现调用的 pandas_ta 指标在 `factors/ta.py` 按公开定义重写（未复制 pandas_ta 代码，测试中仅用 pandas_ta 做数值对照）。
 
 ## 不包含的内容
 
