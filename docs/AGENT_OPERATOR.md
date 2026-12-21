@@ -1,4 +1,4 @@
-# 第二步：全权运营（v2.66–v2.70 开发版）
+# 第二步：全权运营（v2.66–v2.71 开发版）
 
 agent 在你写的**边界文件**里运营默认 bot：从候选池里选交易对、在区间内调风险系数、从你列出的取值里换参数、启用你登记过的策略，并在默认策略和交易计划之间分配风险份额（v2.69）。回撤或异常时自动退回你确认的配置并锁定第二步（v2.70）。
 只能用于本地模拟盘，或在边界文件里授权的那一个官方模拟盘。**默认关闭**：档位不是 2、边界文件不存在或 `enabled` 为 `false` 时，代理拒绝一切第二步变更。
@@ -122,6 +122,19 @@ sudo install -o root -g root -m 0644 /var/lib/s03-ft/agent-overlay.json /etc/s03
 - 关键告警：第二步启用时，`s03-hermes-alerts` 把 critical 告警和行情状态切换另交给运营者一次。
 - 决策记录：`~/.local/state/s03/operator-decisions.jsonl`（`S03_OPERATOR_DECISIONS`）。
 - 对话里的 agent 不直接调用 `gate tune / strategy / allocate`（Hermes 模板的 `approvals.deny` 已加上这三项），只由这个脚本调用。
+
+## 评估（v2.71）
+
+```bash
+s03ft agent operator-report --since 2027-01-04 --until 2027-01-11 --min-trades <用户设定> --out-dir /srv/s03-review/agent-operator
+```
+
+只读监控日志（默认 `/var/lib/s03-ft/monitor/var/alerts.jsonl`）、默认 bot 交易库和交易计划交易库：
+
+- 每次生效的变更：唤醒编号、理由、依据、置信度、变更内容、生效配置哈希（与日志 `agent_operate_applied` 的 `overlay_sha` 一致）。
+- 前后对比：变更前后各取同样长的时间（不越过相邻的变更、自动回退和报告区间），比较已平仓交易的每笔 R、胜率、最大回撤；allocate 另看交易计划账户。任一边少于 `--min-trades` 笔写“样本不足”。按平仓时间归入窗口，变更后的窗口可能含变更前开的仓；对比只是描述，不代表因果。
+- 代理拒绝（按原因，单列与边界有关的次数）、自动回退（按原因）。
+- 基准对照：没有保持原配置的影子 bot，报告不自动回测，而是给出“用基准配置回测变更后那段时间”的命令，由验收 agent 按 [验收手册](AGENT_OPERATOR_VALIDATION.md) 运行后对照。
 
 ## 启用第二步（由你在服务器上完成）
 
