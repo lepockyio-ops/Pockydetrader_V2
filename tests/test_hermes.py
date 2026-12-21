@@ -159,7 +159,7 @@ def test_hermes_dispatcher_and_role_templates():
         assert f"`{skill}`" in r and "approved" in r and "freqtrade trade" in r
         assert ("delegate_task" in r) is spawn and (("不能**再派生" in r) is (not spawn))
     assert set(wake.ROLES) == {"s03-ops", "s03-analyst", "s03-research", "s03-review", "s03-trader", "s03-observer", "s03-reports",
-                               "s03-plan-trader"}
+                               "s03-plan-trader", "s03-operator"}
 
 
 # ------------------------------------------------------------------ 部署

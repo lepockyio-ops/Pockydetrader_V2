@@ -222,11 +222,11 @@ if [[ $AGENT == openclaw ]]; then
   fake || systemctl disable --now s03-hermes-alerts.path 2>/dev/null || true
   rm -rf "$SD/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.service"
   fake || systemctl disable --now s03-wake-trader.timer s03-trader-check.timer s03-reports-fetch.timer s03-wake-forward.timer \
-    s03-wake-plan.timer s03-plan-check.timer s03-plan-report.timer 2>/dev/null || true
+    s03-wake-plan.timer s03-plan-check.timer s03-plan-report.timer s03-wake-operator.timer s03-agent-guard.timer 2>/dev/null || true
   rm -f "$SD/s03-wake-trader.service" "$SD/s03-wake-trader.timer" "$SD/s03-trader-check.service" "$SD/s03-trader-check.timer"
   rm -f "$SD/s03-reports-fetch.service" "$SD/s03-reports-fetch.timer" "$SD/s03-reports-extract.service"
   rm -f "$SD/s03-wake-forward.service" "$SD/s03-wake-forward.timer"
-  for u in s03-wake-plan s03-plan-check s03-plan-report; do rm -f "$SD/$u.service" "$SD/$u.timer"; done
+  for u in s03-wake-plan s03-plan-check s03-plan-report s03-wake-operator s03-agent-guard; do rm -f "$SD/$u.service" "$SD/$u.timer"; done
   for u in s03-wake-daily.service s03-wake-weekly.service s03-notify-ops@.service s03-ft-monitor.service; do rm -f "$SD/$u.d/hermes.conf"; done
 else
   say "6/8 Hermes：在你已经装好的 Hermes agent（账号 $OC_USER）上配置，主 agent 调度 + 角色子 agent（v2.44）"
@@ -251,7 +251,7 @@ else
     echo "      要用你现有的 agent，把这一行改成 S03_HERMES_PROFILE= （留空）。"
   fi
   chmod 0644 "$E/hermes.env"                          # 不含密钥；唤醒单元以 agent 用户读入
-  for b in s03-hermes-wake s03-hermes-alerts s03-hermes-check s03-hermes-trader s03-hermes-reports s03-hermes-forward s03-hermes-plan; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
+  for b in s03-hermes-wake s03-hermes-alerts s03-hermes-check s03-hermes-trader s03-hermes-reports s03-hermes-forward s03-hermes-plan s03-hermes-operator; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
   # 告警队列：监控（s03trader）写，agent 只读
   install -d -m 2750 "$R/var/lib/s03-agent-alerts"; own "s03trader:$OC_GROUP" "$R/var/lib/s03-agent-alerts"
   OC_HOME_REAL="${OC_HOME#"$R"}"
@@ -278,6 +278,8 @@ else
   # v2.65：交易计划唤醒（分析、检查、周报）。只安装不启用：独立模拟盘授权、填好 /etc/s03/plan.env 后由你 systemctl enable --now
   if newfile "$E/plan.env"; then install -m 0644 "$SRC/deploy/plan.env.example" "$E/plan.env"; fi
   for u in s03-wake-plan s03-plan-check s03-plan-report; do sub "$H/systemd/$u.service" "$SD/$u.service"; install -m 0644 "$H/systemd/$u.timer" "$SD/"; done
+  # v2.70：第二步运营者每周唤醒、自动回退检查。只安装不启用：写好边界文件、档位改为 2 前由你 systemctl enable --now（回退检查必须先启用）
+  for u in s03-wake-operator s03-agent-guard; do sub "$H/systemd/$u.service" "$SD/$u.service"; install -m 0644 "$H/systemd/$u.timer" "$SD/"; done
   fake || systemctl daemon-reload
 fi
 

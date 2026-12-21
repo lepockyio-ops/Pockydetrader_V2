@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""v2.70（第二步·全权运营）：唤醒运营者 s03-operator。安装到 /usr/local/lib/s03/s03-hermes-operator。
+
+  s03-hermes-operator weekly          每周复盘（s03-wake-operator.timer，只安装不启用）
+  s03-hermes-operator alert <文件>    关键告警触发（由 s03-hermes-alerts 在第二步启用时调用）
+
+先向默认代理查询边界（s03ft gate bounds）：没启用、档位不是 2、已锁定（自动回退过）、代理给出拒绝原因时都不唤醒。
+运营者经 s03-hermes-wake 调用，只开 delegation，没有命令工具，只返回一个 JSON 运营变更。真正调用代理的是本程序，
+且只用 s03ft gate maintain / tune / strategy / allocate；代理拒绝时照实记录，不换方式重试。
+每一步追加到 S03_OPERATOR_DECISIONS（jsonl）。本程序不读令牌（令牌由 s03ft 读取），不改任何配置。
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
+S03FT = os.environ.get("S03FT_BIN", "/usr/local/bin/s03ft")
+OUT_KEYS = {"wake_id", "action", "change", "reason", "evidence", "confidence"}
+CHANGE_KEYS = {"maintain": set(), "tune": {"pairs", "risk_scale", "params"}, "strategy": {"name"},
+               "allocate": {"default", "plan"}}
+MAX_ALERT = 4000
+
+
+def _log(path, now, event, **kw):
+    row = {"at": now().isoformat(), "event": event, **kw}
+    print(json.dumps(row, ensure_ascii=False))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+    except (OSError, ValueError) as e:
+        print(f"决策记录写入失败：{type(e).__name__}")
+
+
+def _json(run, args, timeout=60):
+    try:
+        r = run([S03FT, *args], capture_output=True, text=True, timeout=timeout)
+        body = json.loads(r.stdout or "{}")
+        return body if isinstance(body, dict) else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def _num(x, lo, hi):
+    return type(x) in (int, float) and x == x and lo <= x <= hi
+
+
+def valid(got, wake) -> bool:
+    """只接受形状正确的输出；数值是否在边界内由代理判断。"""
+    try:
+        if not isinstance(got, dict) or set(got) != OUT_KEYS or got["wake_id"] != wake:
+            return False
+        action, ch = got["action"], got["change"]
+        if action not in CHANGE_KEYS or not isinstance(ch, dict) or set(ch) - CHANGE_KEYS[action]:
+            return False
+        if action in ("strategy", "allocate") and set(ch) != CHANGE_KEYS[action]:
+            return False
+        if action == "tune" and not ch:
+            return False
+        if "pairs" in ch and (not isinstance(ch["pairs"], list) or not ch["pairs"]
+                              or not all(isinstance(p, str) and re.fullmatch(r"[A-Z0-9._/:-]{3,40}", p) for p in ch["pairs"])):
+            return False
+        if "risk_scale" in ch and not _num(ch["risk_scale"], 0, 1):
+            return False
+        if "params" in ch and (not isinstance(ch["params"], dict)
+                               or not all(re.fullmatch(r"fw_[a-z_]+", k) and type(v) is int and v >= 0
+                                          for k, v in ch["params"].items())):
+            return False
+        if "name" in ch and not (isinstance(ch["name"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", ch["name"])):
+            return False
+        if action == "allocate" and not (_num(ch["default"], 0, 1) and _num(ch["plan"], 0, 1)):
+            return False
+        for k, n in (("reason", 300), ("evidence", 600)):
+            if not isinstance(got[k], str) or not got[k].strip() or len(got[k]) > n or "\n" in got[k]:
+                return False
+        return _num(got["confidence"], 0, 1)
+    except (KeyError, TypeError):
+        return False
+
+
+def command(got) -> list[str]:
+    """把运营者的决定翻译成一条固定形式的 s03ft gate 命令（不经过 shell）。"""
+    meta = ["--wake-id", got["wake_id"], "--evidence", got["evidence"], "--confidence", repr(float(got["confidence"]))]
+    ch, action = got["change"], got["action"]
+    if action == "maintain":
+        return ["gate", "maintain", *meta, got["reason"]]
+    if action == "strategy":
+        return ["gate", "strategy", *meta, ch["name"], got["reason"]]
+    if action == "allocate":
+        return ["gate", "allocate", "--default-share", repr(float(ch["default"])), "--plan-share", repr(float(ch["plan"])),
+                *meta, got["reason"]]
+    args = ["gate", "tune"]
+    if "pairs" in ch:
+        args += ["--pairs", ",".join(ch["pairs"])]
+    if "risk_scale" in ch:
+        args += ["--risk-scale", repr(float(ch["risk_scale"]))]
+    for k, v in sorted(ch.get("params", {}).items()):
+        args += ["--param", f"{k}={v}"]
+    return [*args, *meta, got["reason"]]
+
+
+def main(argv=None, run=subprocess.run, env=None, now=None, clock=time.monotonic) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    env = dict(os.environ if env is None else env)
+    now = now or (lambda: datetime.now(timezone.utc))
+    if not argv or argv[0] not in ("weekly", "alert") or len(argv) != (2 if argv[0] == "alert" else 1):
+        print(__doc__)
+        return 2
+    mode = argv[0]
+    log = Path(env.get("S03_OPERATOR_DECISIONS", "").strip()
+               or Path(env.get("HOME", "/tmp")) / ".local/state/s03/operator-decisions.jsonl")
+    b = _json(run, ["gate", "bounds"])
+    if (not b.get("ok") or not (b.get("bounds") or {}).get("enabled") or b.get("agent_level") != 2
+            or b.get("locked") or b.get("blocked_reason")):
+        _log(log, now, "skipped", mode=mode, why=b.get("error") or b.get("blocked_reason")
+             or ("已锁定" if b.get("locked") else "第二步未启用"))
+        return 0
+    wake = "op" + now().strftime("%Y%m%d%H%M%S")
+    logged = _json(run, ["gate", "wake", "--wake-id", wake, f"operator_{mode}"], timeout=30)
+    if logged.get("wake_id") != wake:
+        _log(log, now, "wake_log_failed", wake_id=wake)
+        return 1
+    body = {"mode": mode, "wake_id": wake, "bounds": b, "metrics": _json(run, ["metrics", "--json"])}
+    if mode == "alert":
+        try:
+            body["alert"] = Path(argv[1]).read_text("utf-8", errors="replace")[:MAX_ALERT]
+        except OSError:
+            _log(log, now, "alert_unreadable", wake_id=wake)
+            return 1
+    t0 = clock()
+    try:
+        r = run([WAKE, "s03-operator", mode], input=json.dumps(body, ensure_ascii=False, allow_nan=False),
+                capture_output=True, text=True, timeout=1800)
+        lines = (r.stdout or "").strip().splitlines()
+        got = json.loads(lines[-1]) if r.returncode == 0 and lines else None
+        rc = r.returncode
+    except (OSError, subprocess.TimeoutExpired):
+        got, rc = None, 124
+    except ValueError:
+        got, rc = None, 1
+    elapsed = round(max(0.0, clock() - t0), 3)
+    if not valid(got, wake):
+        _log(log, now, "operator_invalid", wake_id=wake, exit_code=rc, elapsed_s=elapsed)
+        return 1
+    _log(log, now, "operator", wake_id=wake, mode=mode, action=got["action"], change=got["change"],
+         reason=got["reason"], confidence=got["confidence"], elapsed_s=elapsed)
+    res = _json(run, command(got), timeout=240)
+    _log(log, now, "gate_" + got["action"], wake_id=wake, ok=bool(res.get("ok")), error=res.get("error"),
+         decision_id=res.get("decision_id"))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.68 开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.70 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -176,6 +176,8 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.66 开发版 | 第二步（全权运营）开始，用户决定 2026-12-21：新增边界文件 `/etc/s03/agent-bounds.json`（root 拥有、组和其他用户不可写，示例 `deploy/agent/agent-bounds.example.json`，`enabled: false`，数值均为示例值，安装不放置）；档位 2 启用第二步且包含第一步；代理新增只读 `GET /bounds`（`s03ft gate bounds`），列出边界摘要、参数编号、当前配置和最近变更。见 [全权运营](AGENT_OPERATOR.md) |
 | v2.67 开发版 | `s03ft gate tune`（`POST /tune`）：在候选池内选交易对（≤ `max_pairs`），框架用 `fw_agent.pairs` 只在这些交易对上开新仓；风险系数在边界区间内（上限 ≤ 1 = `fw_limits`），单次调幅 ≤ `max_risk_step`；`fw_trade_direction`、`fw_regime`、`fw_router`、`fw_selection` 只能从边界列出的取值里按编号选。两次变更最小间隔、7 天最多次数由边界设定；写叠加配置、重载并恢复原运行状态，起不来就退回上一份 |
 | v2.68 开发版 | `s03ft gate strategy`（`POST /strategy`）：只能启用边界 `strategies` 里登记的策略，代理核对上线判定文件哈希、判定为“通过”、想法与策略名一致、已安装策略文件哈希一致（不跟随符号链接）；须空仓无挂单、已选交易对；换策略时清掉路由。仍然没有下单、平仓、改风险上限、`dry_run`、总开关的接口 |
+| v2.69 开发版 | 第二步风险分配（用户决定 2026-12-21，5 项均按建议）：边界文件新增可选 `allocation`（两边份额区间）；`s03ft gate allocate --default-share X --plan-share Y`（`POST /allocate`）在默认策略和交易计划之间分份额，合计 ≤ 1，调高受 `max_risk_step` 限制、调低不限。默认策略份额即 `fw_agent.risk_scale`（变了才重载）；交易计划份额写进 `/var/lib/s03-ft/agent-allocation.json`，AgentPlan 只读并乘到自己的单笔与总在险风险上，与 `policy.json` 同时生效（只会更严），文件无效则拒绝入场。分配过以后 tune 的风险系数加计划份额也不能超过 1。见 [全权运营](AGENT_OPERATOR.md#风险分配v269) |
+| v2.70 开发版 | 自动回退与运营者：边界文件新增 `rollback`（回看天数、回撤阈值、最长间隔，没有它第二步变更一律拒绝）；`s03ft gate guard`（`POST /guard`，`s03-agent-guard.timer` 每 15 分钟，示例值）按两个账户分别算回撤，任一边超阈值或总开关触发、监控过期、新的止损缺失告警、叠加配置哈希不符、权益读不到或过期时回退：写锁定标记（第二步全部拒绝、第一步照常），叠加配置换成 `/etc/s03/agent-baseline.json`（没有就清空），计划份额按基准（没写就不变），重载并恢复原状态，不平仓。回退检查超时未运行时也拒绝第二步变更。新角色 `s03-operator`（无工具，只返回 JSON）由 `s03-hermes-operator` 每周（`s03-wake-operator.timer`）和关键告警时唤醒，脚本校验后调用 `gate maintain / tune / strategy / allocate`；Hermes 模板的 `approvals.deny` 加上这三个命令。两个定时器只安装不启用。见 [全权运营](AGENT_OPERATOR.md#自动回退v270) |
 
 ## 来源
 

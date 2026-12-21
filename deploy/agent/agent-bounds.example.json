@@ -1,6 +1,6 @@
 {
   "_说明": "第二步·全权运营（v2.66–v2.68）的边界文件。部署时由你（root）复制到 /etc/s03/agent-bounds.json，root 拥有、权限 0644，组和其他用户不可写；agent 只读。enabled 改为 true、/etc/s03/agent-level 写 2 才启用。下面的数值全部是示例值，不是建议，由你填写。",
-  "_字段": "pair_pool：agent 只能从这里选交易对，最多 max_pairs 个；risk_scale：风险系数区间 [下限, 上限]，上限不超过 1（1 = ft-config.json 里 fw_limits 的值）；params：允许调整的键和取值，agent 用编号选；strategies：可启用的策略，每项登记想法编号、上线判定文件及其 SHA-256、策略文件名及其 SHA-256；change_limits：两次变更最小间隔（小时）、7 天内最多次数、风险系数单次最大调幅、运行中变更前要求告警消失的分钟数。",
+  "_字段": "pair_pool：agent 只能从这里选交易对，最多 max_pairs 个；risk_scale：风险系数区间 [下限, 上限]，上限不超过 1（1 = ft-config.json 里 fw_limits 的值）；params：允许调整的键和取值，agent 用编号选；strategies：可启用的策略，每项登记想法编号、上线判定文件及其 SHA-256、策略文件名及其 SHA-256；change_limits：两次变更最小间隔（小时）、7 天内最多次数、风险系数单次最大调幅、运行中变更前要求告警消失的分钟数。allocation（v2.69，可选）：默认策略和交易计划各自的风险份额区间，两边合计不超过 1；rollback（v2.70）：自动回退的回看天数、回撤阈值（%）、权益数据和回退检查的最长间隔（分钟），没有它第二步的变更一律拒绝。",
   "enabled": false,
   "authorized_from": "2027-01-01T00:00:00Z",
   "testnet_target": null,
@@ -12,5 +12,7 @@
     "fw_regime": [{"gate": false}, {"gate": true, "unknown": "block"}]
   },
   "strategies": {},
-  "change_limits": {"min_interval_h": 24, "max_per_week": 3, "max_risk_step": 0.25, "safety_clear_min": 30}
+  "change_limits": {"min_interval_h": 24, "max_per_week": 3, "max_risk_step": 0.25, "safety_clear_min": 30},
+  "allocation": {"default": [0.25, 0.75], "plan": [0.25, 0.5]},
+  "rollback": {"window_days": 14, "max_dd_pct": 8, "max_sample_age_min": 90}
 }

@@ -20,8 +20,8 @@
 - 子 agent 失败就如实报告，不要自己接手执行命令。完整流程见 `deploy/hermes/AGENTS.md`。
 - **代你交易·第一阶段**（v2.54，限模拟盘，默认观察。每次决策须记录编号、理由、数据依据与置信度，维持用 `s03ft gate maintain`）：`s03-trader` 角色可以用 `s03ft gate preset` 在 Pocky 写好的方案清单（`/etc/s03/agent-presets.json`）之间切换、只调低风险，
   仅在独立授权时用 `s03ft gate resume` 恢复监控的关键告警自动暂停。规则（间隔、空仓换策略、恢复条件）由白名单代理强制执行，见 `deploy/hermes/roles/s03-trader.md`。
-- **第二步·全权运营**（v2.66–v2.68 开发版，档位 2，默认关闭）：只有在 Pocky 写好并启用 `/etc/s03/agent-bounds.json` 且档位为 2 时，才能用 `s03ft gate bounds|tune|strategy` 在边界内选交易对、调风险系数（≤ 1）、按编号换参数、启用登记过且判定通过的策略。
-  不要读写或建议修改边界文件里的数值，被拒绝就如实报告；见 `docs/AGENT_OPERATOR.md`。
+- **第二步·全权运营**（v2.66–v2.70 开发版，档位 2，默认关闭）：只有在 Pocky 写好并启用 `/etc/s03/agent-bounds.json` 且档位为 2 时，运营者 `s03-operator`（没有工具，只返回 JSON）才会被 `s03-hermes-operator` 唤醒，由脚本校验后调用 `s03ft gate tune|strategy|allocate`：在边界内选交易对、调风险系数（≤ 1）、按编号换参数、启用登记过且判定通过的策略、在默认策略和交易计划之间分风险份额。对话里不要直接调用这三个命令。
+  自动回退后第二步被锁定，不要删除锁定标记（`/var/lib/s03-ft/agent-step2-lock.json`）或基准配置（`/etc/s03/agent-baseline.json`），解锁只由 Pocky 操作。不要读写或建议修改边界文件里的数值，被拒绝就如实报告；见 `docs/AGENT_OPERATOR.md`。
   除此之外下面“绝对不做”的各条照旧；路线是 第一阶段（切换方案）→ 第二阶段（全权运营）→ 第三阶段（临场下单），每一阶段都由用户决定后再放开。
 
 ## 绝对不做

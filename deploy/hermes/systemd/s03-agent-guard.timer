@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.70：每 15 分钟做一次自动回退检查（示例值，默认不启用；第二步启用前必须启用）
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -212,8 +212,17 @@ def test_verify_strategy_checks_verdict_content(tmp_path, verdict, expect):
 
 
 # ------------------------------------------------------------------ 代理服务（档位 2）
+def fresh_guard(tmp_path, t=NOW):
+    """v2.70：第二步变更要求自动回退检查按时运行过。"""
+    p = tmp_path / "bstate.json"
+    st = json.loads(p.read_text("utf-8")) if p.exists() else {}
+    st["guard"] = {"at": t.isoformat(), "drawdown_pct": {}, "reasons": []}
+    p.write_text(json.dumps(st), "utf-8")
+
+
 def svc(tmp_path, ft, level="2", journal=None, hold=False, **over):
     p = write_bounds(tmp_path, bounds_dict(tmp_path, **over))
+    fresh_guard(tmp_path)
     (tmp_path / "level").write_text(level, "utf-8")
     if hold:
         (tmp_path / "hold").write_text("", "utf-8")
@@ -245,6 +254,7 @@ def test_operate_tune_then_strategy(tmp_path):
     r2 = s.operate("strategy", {**META, "name": "StratB"}, NOW + dt.timedelta(hours=1))
     assert not r2["ok"] and "24" in r2["error"]                                   # 变更间隔
     later = NOW + dt.timedelta(hours=25)
+    fresh_guard(tmp_path, later)
     r3 = s.operate("strategy", {**META, "name": "StratB"}, later)
     assert r3["ok"], r3
     assert _ov(tmp_path)["strategy"] == "StratB" and _ov(tmp_path)["fw_agent"]["strategy_idea"] == "idea-b"
