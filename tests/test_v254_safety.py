@@ -17,7 +17,7 @@ def service(tmp_path, rule="stop_missing", trades=()):
     return svc(tmp_path, FakeFt("paused", trades), FakeJournal(_records(60, 45, rule=rule)))
 
 
-@pytest.mark.parametrize("level", [None, "", "0", "1.5", "2", "3", "-1", "true", "01"])
+@pytest.mark.parametrize("level", [None, "", "0", "1.5", "3", "-1", "true", "01", "02"])
 def test_default_deny_and_observe(tmp_path, level):
     s = service(tmp_path)
     p = Path(s.level_path)
@@ -27,6 +27,14 @@ def test_default_deny_and_observe(tmp_path, level):
         assert not s.decide(op, REQUEST, NOW)["ok"]
     assert s.decide("maintain", REQUEST, NOW)["ok"]
     assert not s.ft.calls and not Path(s.overlay_path).exists()
+
+
+def test_level_two_includes_step_one(tmp_path):
+    """v2.66：档位 2（第二步）包含第一步的权力（路线图：每一步只多给一类权力）。"""
+    s = service(tmp_path)
+    Path(s.level_path).write_text("2", "utf-8")
+    assert s.status()["agent_level"] == 2
+    assert s.decide("resume", REQUEST, NOW)["ok"]
 
 
 @pytest.mark.parametrize("mode", [False, None, 1, "true", "missing"])
