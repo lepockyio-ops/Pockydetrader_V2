@@ -11,7 +11,7 @@
 | 环节 | 用什么 | 由谁执行 |
 |---|---|---|
 | 找想法 | 你给的主题、放进研究副本的文档、筛因子报告、新闻存档汇总 | `s03-research` agent、你 |
-| 筛因子 | 默认用跨币种比较（截面 IC，5 个币：BTC、ETH、SOL、BNB、HYPE）；内置因子库 55 个 | 程序 |
+| 筛因子 | 默认用跨币种比较（截面 IC）。v2.73 起默认范围是加密池：成交额前 30 的永续，每月初按当时数据重选；美股另用纳斯达克 100 正股，两者分开。见[研究范围](#研究范围v273)；内置因子库 55 个 | 程序 |
 | 回测 | 本框架：freqtrade 回测（FrameworkStrategy，止损按 K 线内触发） | 程序 |
 | 统计检验 | 从 Vibe-Trading 移植的检验 + 本框架补充的逐笔 R 检验 | 程序 |
 | 批准 | 想法登记簿里的 `approved`，以及把策略写进手册第 4–5 节 | 只能是你 |
@@ -33,7 +33,7 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
    ```
 2. **筛因子**：
    ```bash
-   s03ft lab factors --coins BTC,ETH,SOL,BNB,HYPE --tf 1d --horizon 3      # 默认读 user_data/data/<交易所>/futures（freqtrade download-data 生成，交易所名取自配置）
+   s03ft lab factors --tf 1d --horizon 3      # v2.73：默认加密池（成交额前 30）；指定标的用 --coins BTC,ETH,…；默认读 user_data/data/<交易所>/futures（freqtrade download-data 生成，交易所名取自配置）
    s03ft lab idea attach --id I-20261028-001 --kind factors --path research/lab/factors-….json
    s03ft lab idea move --id I-20261028-001 --to screening --reason "因子 alive 且 FDR 显著"
    ```
@@ -75,12 +75,35 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
 - **Monte Carlo 排列不检验优势**：打乱交易顺序不会改变平均值，它只说明回撤路径是否偶然。所以“有没有优势”交给 Bootstrap 与符号翻转检验。
 - **尝试次数要如实记录**：DSR 的尝试次数 = 研究矩阵的方案数（不含 `cost2x` 这类压力方案）+ 想法登记簿里其他回测过的想法数。少记会让结论偏乐观。
 
+## 研究范围（v2.73）
+
+用户决定 2026-12-21（按推荐）：筛因子的范围扩大，**加密和美股分开**，各用自己的池子，不放在同一个截面里排序
+（两者的收益来源、交易时段、资金费不同，混在一起排出来的主要是资产类别差异）。也不用“交易所支持的全部币种”：
+流动性差、上市太短、已下架的标的会带进噪声和幸存者偏差，筛出的因子在它们身上也交易不了。下面的数值都是**示例值**。
+
+| 范围 | 怎么选 | 默认值（示例值） |
+|---|---|---|
+| `crypto-top`（默认） | 数据目录里的 USDT 永续，排除稳定币和美股永续（`s03ft lab factors` 自动排除配置 `fw_asset_classes` 里的美股永续，也可以 `--exclude`）。每月初按此前 30 天成交额（close × volume）取前 N 个，只用该月初之前的 K 线；上市（首个有效日期）不满 90 天的不进池，已停止交易的出池 | `--top-n 30`、`--min-listing-days 90`、`--liquidity-days 30`、`--min-assets 10` |
+| `ndx100` | 纳斯达克 100 成分股的**正股**日线（`--source csv`，目录里每只股票一个 `{代码}.csv`）。交易所上的美股永续只有少数几个、历史也短，不适合做截面；在正股上筛出的因子再用永续回测确认（永续 7×24 交易、有资金费，和正股不完全一样） | `--min-assets 50` |
+| `--coins A,B,…` | 你指定的标的，不建成员表（v2.72 及以前的做法） | `--min-assets 5` |
+
+- **每天的标的数可以不同**：截面 IC 只用当天在池子里、同时有因子值和前向收益的标的，少于 `--min-assets` 的日期跳过。
+  不再像以前那样只统计“所有币同时有数据”的日期，所以新上市的币不会把整体样本截短。
+- 因子在全部载入的标的上按时间序列计算，评估时才限制到当天的成员；截面算子（rank、zscore）仍在全部载入的标的上计算，
+  加密池只载入进过池子的标的，影响有限。
+- **成分股快照**：`s03ft lab universe fetch` 抓取当前的纳斯达克 100 名单（Nasdaq 网站公开接口，无需 Key），存成带日期的快照
+  `research/lab/universe/ndx100-YYYY-MM-DD.json`，同一天不覆盖；也可以 `universe import --file 名单.txt --as-of 日期` 导入。
+  某个日期用当时最近的一份快照。**早于第一份快照的日期只能用第一份名单，存在幸存者偏差**，报告里会写明；
+  建议从现在开始定期（例如每季度）抓一份，以后的回看就是时间点正确的。
+- 正股日线的下载在 v2.76（美股数据层）加入；在那之前可以用任意来源放进 `{代码}.csv`（列 time/open/high/low/close/volume）。
+- 少量标的（例如几个美股永续）照常用时间序列 IC（`--coins … --mode time_series`）。
+
 ## 因子检验的口径
 
-- **默认：跨币种比较（截面 IC）**。每个时刻把 5 个币按因子值排序，看它和之后收益的排序是否一致（Spearman），再对时间取平均。
+- **默认：跨币种比较（截面 IC）**。每个时刻把池子里的标的按因子值排序，看它和之后收益的排序是否一致（Spearman），再对时间取平均。
   回答的是“因子高的币，之后是否比因子低的币涨得多”，对应在几个币之间挑强弱的策略。所有币同涨同跌的部分被排序抵消，所以它**不检验择时**。
-  - 只有 5 个币**同时**有数据的日期才计入。HYPE 永续在 OKX 2025-02-21 上市，所以截面样本从 2025-02-21 起；报告的“截面样本”一行会写明日期数和各币首个有效日期。
-  - 每个时刻只有 5 个点排序，单期 IC 噪声很大，结论靠时间维度累积。
+  - v2.73 起每天的标的数可以不同（见上一节）；`--coins` 指定标的时，仍只统计至少 `--min-assets` 个同时有数据的日期。
+  - 每个时刻参与排序的标的越少，单期 IC 噪声越大，结论靠时间维度累积。
 - **可选：时间序列 IC**（`--mode time_series`），回答“这个因子高的时候，这个币之后涨得多不多”，对应择时型策略。
   因子用过去 120 根 K 线的均值和标准差标准化，收益用过去 120 根的波动率标准化，所有标准化只用 t 时刻已知的数据，逐根相乘后按月平均。
   一个踩过的坑：如果在每个月内部直接算 Spearman，月内均值和方差会用到当月后面的数据，纯随机游走上 MA60 会得到 t≈15 的假显著。测试专门防止这个问题复发。
@@ -409,7 +432,8 @@ hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑
 
 | 命令 | 作用 |
 |---|---|
-| `s03ft lab factors [--mode auto|cross_section|time_series] [--horizon N]` | 筛因子（5 个币时默认跨币种比较），输出 `research/lab/factors-*.json|md` |
+| `s03ft lab factors [--universe crypto-top|ndx100] [--coins …] [--mode auto|cross_section|time_series] [--horizon N]` | 筛因子（v2.73 默认加密池前 30，跨币种比较），输出 `research/lab/factors-<范围>-*.json|md` |
+| `s03ft lab universe fetch|import|show` | v2.73：纳斯达克 100 成分股快照 |
 | `s03ft lab stats --trades <csv> --holdout-start <日期>` | 对一份逐笔交易做统计检验（不指定样本外段 → 证据不足） |
 | `s03ft lab matrix --holdout-start <日期> [--stress auto]` | 研究矩阵的多方案检验（含 PBO、压力方案的总判定） |
 | `s03ft lab idea add|list|show|move|attach|trials` | 想法登记簿（`research/ideas.jsonl`，只追加，建议提交到仓库） |

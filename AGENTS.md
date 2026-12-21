@@ -48,7 +48,8 @@ v2.59 的 `s03-reports` 只把给定的一份机构周报整理成结构化记�
 | 运行测试 | `pytest -q` 或 `s03ft test` |
 | 自检 | `s03ft doctor --research`（研究副本）/ `s03ft doctor`（服务器） |
 | 下载公开行情 | `freqtrade download-data -c $S03_FT_CONFIG -c user_data/pairs/<配置名>.static.json --timeframes 1d 1h --timerange 20230101- --trading-mode futures`（配置是动态列表，先 `s03ft pairs freeze`） |
-| 筛因子（5 个币，跨币种比较） | `s03ft lab factors --tf 1d` |
+| 筛因子（加密池成交额前 30，跨币种比较；v2.73） | `s03ft lab factors --tf 1d` |
+| 纳斯达克 100 成分股快照（美股研究范围） | `s03ft lab universe fetch` |
 | 官方模拟盘检查（不读凭据值） | `s03ft testnet check --exchange <交易所> --online`（binance、okx、hyperliquid）（`testnet run` 只能由用户启动；不要创建、读取或修改 `testnet-*.env`，不要向用户索要凭据，不要去掉 `fw_testnet_only`） |
 | 模拟端口（Binance / OKX / Hyperliquid，只用公开行情） | `s03ft sim list` / `sim data --exchange <名>` / `sim backtest --exchange <名> --strategy <类名>`（模拟盘 `sim dryrun` 只能由用户启动；不要往配置里填任何密钥，不要去掉 `fw_sim_only`） |
 | 固定交易对列表（回测前） | `s03ft pairs freeze --config-file $S03_FT_CONFIG`（只写 `user_data/pairs/`，不改配置） |
@@ -95,6 +96,6 @@ v2.59 的 `s03-reports` 只把给定的一份机构周报整理成结构化记�
 
 - 升级 freqtrade：先改 `pyproject.toml` 的版本，再跑 `pytest -q tests/test_freqtrade_internals.py`（框架依赖的内部行为）和全部测试，并用同一区间回测对比逐笔结果。
 
-- 两个模板（hyper-trader、Pockydetrader）共用 `fwresearch/`。改了它，就要同步到另一个仓库，并在两边都运行 `pytest -q`。
+- 两个模板（hyper-trader、Pockydetrader）原本共用 `fwresearch/`。用户决定 2026-12-21：Learner 不使用 hyper-trader，目前改 `fwresearch/` 不需要同步到 hyper-trader（恢复时再说）。
 - 每个 PR 都要同时更新 `README.md`（用户要求 2026-12-12）：功能、默认值、安装步骤、命令或配置有变化，就改 README 里对应的段落和文档地图；`docs/manual-freqtrade.md` 加一行版本说明。纯测试或内部重构、README 没有要改的内容时，在 PR 说明里写一句“README 无需改动”及原因。
 - 提交信息写明改了什么、为什么、测试结果；不要提交 `user_data/data/`、`user_data/config-private.json`、`research/results/`、`research/lab/`、`*.env`。

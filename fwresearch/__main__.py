@@ -150,22 +150,94 @@ def cmd_news(a) -> int:
     return 0 if res.get("ok") else 1
 
 
+def resolve_universe(a) -> tuple[list[str], "pd.DataFrame | None", dict]:
+    """v2.73：决定这次比较哪些标的。--coins 给了就用它（不建成员表）；否则按 --universe 建成员表。"""
+    from fwresearch import universe as U
+
+    if a.coins or a.source == "hl":                       # hyper-trader 的数据源没有目录发现，沿用原来的 5 个币
+        coins = [c.strip() for c in (a.coins or "BTC,ETH,SOL,BNB,HYPE").split(",") if c.strip()]
+        return coins, None, {"kind": "list", "coins": coins, "min_assets": a.min_assets or 5}
+    kind = a.universe
+    d = U.DEFAULTS[kind]
+    min_assets = a.min_assets or d["min_assets"]
+    if kind == "crypto-top":
+        found = U.discover(a.source, a.data_dir, a.tf)
+        coins, dropped = U.crypto_candidates(found, [x for x in a.exclude.split(",") if x])
+        if not coins:
+            raise ValueError(f"{a.data_dir} 下没有可用的 {a.tf} 数据")
+        return coins, None, {"kind": kind, "found": len(found), "dropped": dropped, "min_assets": min_assets,
+                             "top_n": a.top_n or d["top_n"],
+                             "min_listing_days": d["min_listing_days"] if a.min_listing_days is None else a.min_listing_days,
+                             "liquidity_days": a.liquidity_days or d["liquidity_days"]}
+    snaps = U.load_snapshots(a.universe_dir, kind)
+    if not snaps:
+        raise ValueError(f"{a.universe_dir} 下没有 {kind} 成分股快照：先运行 universe fetch --name {kind}")
+    names = sorted({m for s in snaps for m in s["members"]})
+    have = set(U.discover(a.source, a.data_dir, a.tf)) if a.source in ("csv", "freqtrade") else set(names)
+    coins = [c for c in names if c in have]
+    if not coins:
+        raise ValueError(f"{a.data_dir} 下没有任何 {kind} 成分股的数据")
+    return coins, None, {"kind": kind, "snapshots": [s["as_of"] for s in snaps], "min_assets": min_assets,
+                         "missing_data": sorted(set(names) - have)[:50], "n_missing_data": len(set(names) - have),
+                         "_snaps": snaps}
+
+
 def cmd_factors(a) -> int:
+    from fwresearch import universe as U
     from fwresearch.data import load_panel
     from fwresearch.factors import evaluate, zoo
 
-    panel = load_panel(a.source, a.data_dir, a.coins.split(","), a.tf, a.start, a.end)
+    coins, member, uinfo = resolve_universe(a)
+    panel = load_panel(a.source, a.data_dir, coins, a.tf, a.start, a.end)
+    notes = []
+    if uinfo["kind"] == "crypto-top":
+        member = U.liquidity_membership(panel["close"], panel["volume"], uinfo["top_n"], uinfo["min_listing_days"],
+                                        uinfo["liquidity_days"])
+        ever = [c for c in member.columns if member[c].any()]
+        panel = {k: v[ever] for k, v in panel.items()}                 # 只保留进过池子的标的
+        member = member[ever]
+    elif uinfo["kind"] != "list":
+        member, notes = U.snapshot_membership(panel["close"].index, list(panel["close"].columns), uinfo.pop("_snaps"))
     factors = zoo.available(panel, a.ids.split(",") if a.ids else None)
     extra = {}
     if a.news_csv:
         if a.tf != "1d":
             raise ValueError("--news-csv 只适用于日线（--tf 1d）：新闻计数按 UTC 日汇总")
         extra.update(news_factors(a.news_csv, panel["close"]))
-    res = evaluate.evaluate(panel, factors, a.horizon, a.mode, extra=extra)
+    res = evaluate.evaluate(panel, factors, a.horizon, a.mode, extra=extra, min_assets=uinfo["min_assets"], member=member)
+    if member is not None:
+        uinfo["membership"] = U.summary(member, uinfo["min_assets"])
+    uinfo["notes"] = notes
+    uinfo["label"] = "示例值（用户 2026-12-21 采纳推荐值）" if uinfo["kind"] != "list" else "用户指定"
+    res["universe"] = uinfo
     res["source"] = {"kind": a.source, "dir": str(a.data_dir), "tf": a.tf, "zoo": a.zoo}
-    paths = _save(a.out_dir, f"factors-{_stamp()}", res, report.factors_md(res))
-    print(json.dumps({"counts": res["counts"], "fdr_significant": res["n_fdr_significant"], "mode": res["mode"],
-                      **paths}, ensure_ascii=False))
+    paths = _save(a.out_dir, f"factors-{uinfo['kind']}-{_stamp()}", res, report.factors_md(res))
+    print(json.dumps({"universe": uinfo["kind"], "counts": res["counts"], "fdr_significant": res["n_fdr_significant"],
+                      "mode": res["mode"], **paths}, ensure_ascii=False))
+    return 0
+
+
+def cmd_universe(a) -> int:
+    """v2.73：成分股快照。fetch = 抓取当前名单存一份带日期的快照；import = 从文件导入（每行一个代码）；show = 列出快照。"""
+    from fwresearch import universe as U
+
+    if a.action == "fetch":
+        if a.name != "ndx100":
+            raise ValueError("目前只支持 ndx100")
+        p = U.save_snapshot(a.dir, a.name, U.fetch_nasdaq100(), U.today(), U.NASDAQ100_URL)
+    elif a.action == "import":
+        if not a.file or not a.as_of:
+            raise ValueError("import 需要 --file 和 --as-of")
+        members = [ln.split(",")[0].strip() for ln in Path(a.file).read_text("utf-8").splitlines()
+                   if ln.strip() and not ln.startswith("#")]
+        p = U.save_snapshot(a.dir, a.name, members, a.as_of, f"import:{Path(a.file).name}")
+    else:
+        snaps = U.load_snapshots(a.dir, a.name)
+        print(json.dumps({"name": a.name, "snapshots": [{"as_of": s["as_of"], "n": len(s["members"]),
+                                                         "source": s.get("source")} for s in snaps]},
+                         ensure_ascii=False))
+        return 0
+    print(json.dumps({"saved": str(p)}, ensure_ascii=False))
     return 0
 
 
@@ -568,7 +640,15 @@ def build_parser() -> argparse.ArgumentParser:
     f = sub.add_parser("factors", help="筛因子")
     f.add_argument("--source", choices=["hl", "freqtrade", "csv"], required=True)
     f.add_argument("--data-dir", required=True)
-    f.add_argument("--coins", default="BTC,ETH,SOL,BNB,HYPE")
+    f.add_argument("--coins", default="", help="指定标的（逗号分隔）；给了就不用 --universe")
+    f.add_argument("--universe", choices=["crypto-top", "ndx100"], default="crypto-top",
+                   help="v2.73 研究范围：crypto-top = 成交额前 N 的永续（默认）；ndx100 = 纳斯达克 100 正股（--source csv）")
+    f.add_argument("--top-n", type=int, help="crypto-top：取前几个（默认 30，示例值）")
+    f.add_argument("--min-listing-days", type=int, help="crypto-top：上市满多少天才进池（默认 90，示例值）")
+    f.add_argument("--liquidity-days", type=int, help="crypto-top：按过去多少天的成交额排名（默认 30，示例值）")
+    f.add_argument("--min-assets", type=int, help="截面每天至少几个标的（默认 crypto-top 10、ndx100 50、--coins 5，示例值）")
+    f.add_argument("--exclude", default="", help="crypto-top：再排除这些标的（逗号分隔，例如美股永续 TSLA）")
+    f.add_argument("--universe-dir", default="research/lab/universe", help="成分股快照目录")
     f.add_argument("--tf", default="1d")
     f.add_argument("--horizon", type=int, default=1)
     f.add_argument("--mode", choices=["auto", "time_series", "cross_section"], default="auto")
@@ -579,6 +659,14 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--end")
     f.add_argument("--out-dir", default="research/lab")
     f.set_defaults(fn=cmd_factors)
+
+    u = sub.add_parser("universe", help="v2.73：研究范围的成分股快照（ndx100）")
+    u.add_argument("action", choices=["fetch", "import", "show"])
+    u.add_argument("--name", default="ndx100", choices=["ndx100"])
+    u.add_argument("--dir", default="research/lab/universe")
+    u.add_argument("--file", help="import：名单文件（每行一个代码，# 开头为注释）")
+    u.add_argument("--as-of", help="import：名单对应的日期 YYYY-MM-DD")
+    u.set_defaults(fn=cmd_universe)
 
     s = sub.add_parser("stats", help="对一份逐笔交易做统计检验")
     s.add_argument("--trades", required=True, help="CSV：至少含 R 列与时间列（time/exit_time/close_time/close_date）")

@@ -103,16 +103,24 @@ def summarize_ic(ic: pd.Series, min_obs: int = 2) -> dict[str, Any]:
 
 def evaluate(panel: zoo.Panel, factors: list[zoo.Factor] | None = None, horizon: int = 1, mode: str = "auto",
              freq: str = "MS", min_assets: int = 5, extra: dict[str, pd.DataFrame] | None = None,
-             min_ic_obs: int | None = None) -> dict[str, Any]:
+             min_ic_obs: int | None = None, member: pd.DataFrame | None = None) -> dict[str, Any]:
     """对 panel 跑一组因子。mode: auto（标的 ≥ min_assets 用截面，否则时间序列）/ cross_section / time_series。
-    extra：外部算好的因子宽表（例如新闻因子），id → DataFrame。"""
+    extra：外部算好的因子宽表（例如新闻因子），id → DataFrame。
+    member（v2.73）：研究范围的成员表（见 fwresearch/universe.py）。截面 IC 只用当天在池子里的标的，每天的标的数可以不同，
+    少于 min_assets 的日期跳过；时间序列 IC 不受影响（只对载入的标的计算）。"""
     close = panel["close"]
     n_assets = close.shape[1]
     use = mode if mode != "auto" else ("cross_section" if n_assets >= min_assets else "time_series")
     if use == "cross_section" and n_assets < min_assets:
         raise ValueError(f"截面 IC 至少需要 {min_assets} 个标的，当前 {n_assets} 个；请用 time_series")
     ret = forward_returns(close, horizon)
-    coverage = _coverage(close, ret, min_assets) if use == "cross_section" else None
+    if member is not None and use == "cross_section":
+        from fwresearch.universe import restrict
+
+        ret = restrict(ret, member)
+        coverage = _coverage(restrict(close, member), ret, min_assets)
+    else:
+        coverage = _coverage(close, ret, min_assets) if use == "cross_section" else None
     rows, skipped = [], []
     items: list[tuple[str, str, str, pd.DataFrame | None, zoo.Factor | None]] = []
     for f in factors if factors is not None else zoo.available(panel):
@@ -125,6 +133,10 @@ def evaluate(panel: zoo.Panel, factors: list[zoo.Factor] | None = None, horizon:
         except Exception as e:  # noqa: BLE001  因子出错只跳过，不中断整批
             skipped.append({"id": fid, "reason": str(e)[:200]})
             continue
+        if use == "cross_section" and member is not None:
+            from fwresearch.universe import restrict
+
+            fv = restrict(fv, member)
         ic = cs_ic(fv, ret, min_assets) if use == "cross_section" else ts_ic(fv, close, horizon, freq)
         rows.append({"id": fid, "theme": theme, "formula": formula, **summarize_ic(ic, min_ic_obs or MIN_IC_OBS[use])})
     table = pd.DataFrame(rows)
