@@ -35,19 +35,40 @@ def factors_md(res: dict[str, Any], top: int = 20) -> str:
            f"各标的首个有效日期：{', '.join(f'{k} {v}' for k, v in res['coverage']['first_valid'].items())}"]
           if res.get("coverage") and not (res.get("universe") or {}).get("membership") else []),
         *_universe_lines(res.get("universe")),
+        *_dup_lines(res),
         "", "## 按 |IR| 排序的前 %d 个" % top, "",
         _md_table(res["table"][:top], ["id", "theme", "ic_mean", "ir", "ic_positive_ratio", "ic_count", "t", "p_adj_bh",
-                                       "category", "fdr_significant"]),
+                                       "category", "fdr_significant"]
+                  + (["dup_of", "dup_corr", "dup_flag"] if res.get("redundancy") else [])),
+        *(["", "## 换皮提示（与已知因子 |相关| ≥ 阈值，最多列 50 个）", "",
+            _md_table([r for r in res["table"] if r.get("dup_flag")][:50], ["id", "dup_of", "dup_corr", "category", "ir"])]
+          if res.get("redundancy") else []),
         "", "## 怎么读", "",
         "- alive 且 fdr_significant = True 才算“候选”：它只说明因子与之后收益有统计相关，不说明能赚钱。",
         "- 候选因子要写成想法（idea add），再写成策略插件，用本框架回测（含成本、止损、资金费），最后过统计检验。",
         "- reversed 表示方向相反的相关，同样需要先写出机制再用；dead 的因子不要靠调参数“救活”。",
         "- 截面口径每个时刻参与排序的标的越少，单期 IC 噪声越大；只有一两年数据时结论很容易不稳定。",
         "- 截面 IC 只说明“相对强弱”，所有币同涨同跌的部分被抵消；择时型策略请加 --mode time_series 再看一次。",
+        "- dup_flag = True 表示它和某个已知因子（dup_of）高度相关，很可能是“换皮”：写想法时要说明它比 dup_of 多了什么，"
+        "或者直接用 dup_of。相关低不等于新颖，相关高也不等于无效。",
+        "- 一次评估的因子越多，BH 多重检验越严；用 --library all 时显著的因子会比只用 core 少，这是预期行为。",
     ]
     if res.get("skipped"):
         lines += ["", f"跳过 {len(res['skipped'])} 个因子（缺数据列或计算出错），详见 JSON。"]
     return "\n".join(lines) + "\n"
+
+
+def _dup_lines(res: dict[str, Any]) -> list[str]:
+    """v2.74：候选库与换皮检测说明。"""
+    out = []
+    libs = res.get("libraries") or []
+    if len(libs) > 1:
+        out.append(f"- 候选因子库：{', '.join(libs)}（alpha158 / alpha101 / haa 为公开因子按原公式重写，见 NOTICE.md）")
+    r = res.get("redundancy")
+    if r:
+        out.append(f"- 换皮检测：与 {r['n_known']} 个已知因子（{', '.join(r['libraries'])}）比较，取 {r['n_dates']} 个时间点；"
+                   f"|相关| ≥ {r['threshold']}（{r['label']}）的候选 {r['n_flagged']} 个，见 dup_flag 列")
+    return out
 
 
 def _universe_lines(u: dict[str, Any] | None) -> list[str]:

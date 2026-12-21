@@ -48,7 +48,7 @@ v2.59 的 `s03-reports` 只把给定的一份机构周报整理成结构化记�
 | 运行测试 | `pytest -q` 或 `s03ft test` |
 | 自检 | `s03ft doctor --research`（研究副本）/ `s03ft doctor`（服务器） |
 | 下载公开行情 | `freqtrade download-data -c $S03_FT_CONFIG -c user_data/pairs/<配置名>.static.json --timeframes 1d 1h --timerange 20230101- --trading-mode futures`（配置是动态列表，先 `s03ft pairs freeze`） |
-| 筛因子（加密池成交额前 30，跨币种比较；v2.73） | `s03ft lab factors --tf 1d` |
+| 筛因子（加密池成交额前 30，跨币种比较；v2.73。v2.74 起默认标出与已知因子相关 ≥ 0.7 的“换皮”候选，只作提示） | `s03ft lab factors --tf 1d`（加已知因子库：`--library alpha158,alpha101,haa`） |
 | 纳斯达克 100 成分股快照（美股研究范围） | `s03ft lab universe fetch` |
 | 官方模拟盘检查（不读凭据值） | `s03ft testnet check --exchange <交易所> --online`（binance、okx、hyperliquid）（`testnet run` 只能由用户启动；不要创建、读取或修改 `testnet-*.env`，不要向用户索要凭据，不要去掉 `fw_testnet_only`） |
 | 模拟端口（Binance / OKX / Hyperliquid，只用公开行情） | `s03ft sim list` / `sim data --exchange <名>` / `sim backtest --exchange <名> --strategy <类名>`（模拟盘 `sim dryrun` 只能由用户启动；不要往配置里填任何密钥，不要去掉 `fw_sim_only`） |

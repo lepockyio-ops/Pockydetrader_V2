@@ -98,6 +98,34 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
 - 正股日线的下载在 v2.76（美股数据层）加入；在那之前可以用任意来源放进 `{代码}.csv`（列 time/open/high/low/close/volume）。
 - 少量标的（例如几个美股永续）照常用时间序列 IC（`--coins … --mode time_series`）。
 
+## 已知因子库与换皮检测（v2.74）
+
+用户决定 2026-12-21（按推荐）：把公开的经典因子按原公式重写成一张“真值表”（`fwresearch/factors/known.py`），两个用途：
+
+1. **换皮检测（默认开启）**：`lab factors` 对每个候选算出与已知因子的最大相关，表里多三列：`dup_of`（最像的已知因子）、
+   `dup_corr`（平均相关，带符号）、`dup_flag`（|相关| ≥ 0.7）。0.7 是**示例值**，只作提示，不是剔除规则。
+2. **作为普通候选**：`--library alpha158,alpha101,haa`（或 `all`）把它们加进候选，和内置 55 个一起检验、一起做 BH 多重检验。
+
+| 库 | 收录 | 没收录 |
+|---|---|---|
+| `alpha158` | Microsoft Qlib Alpha158 全部 158 个（K 线形态 9、价格 4、滚动 29 类 × 窗口 5/10/20/30/60） | — |
+| `alpha101` | Kakushadze (2015) "101 Formulaic Alphas" 中 82 个 | 19 个需要行业中性化或市值（48、56、58、59、63、67、69、70、76、79、80、82、87、89、90、91、93、97、100） |
+| `haa` | Hyper-Alpha-Arena 内置 86 个中的 82 个（注册表 18 + 表达式 64） | CVD、持仓量变化、主动买入比、盘口深度 4 个需要逐笔或盘口数据 |
+
+- **只复用公式，不复制代码**（来源与许可见 `fwresearch/NOTICE.md`）。论文里的小数窗口按论文约定向下取整；
+  `adv{d}` 为平均成交额（vwap × volume）；K 线没有逐笔 VWAP，`vwap` 用典型价 (H+L+C)/3 近似，用到的因子在 notes 里注明。
+- HAA 原实现基于 pandas_ta；这里的技术指标（`fwresearch/factors/ta.py`）按同样的定义重写，测试里与 pandas_ta 逐值对照（去掉开头预热段后相对误差 < 1e-4，KAMA < 1e-3）。
+- 少数原式是价格或成交量的**水平值**（ATR14、MACD、OBV、AD 线等），跨标的比较会受量级影响，notes 里注明；照原式收录，是为了换皮检测时“认得出来”。
+- **怎么算相关**：在样本里均匀取最多 500 个时间点；截面口径每个时间点分别对两个因子做截面排名后求相关，再对时间平均；
+  时间序列口径每个标的对时间排名后求相关，再对标的平均。只和别的因子比，不和自己比。
+- **怎么读**：
+  - `dup_flag = True`：候选和 `dup_of` 很像。写想法时要说明它比 `dup_of` 多了什么，否则直接用 `dup_of`。
+  - 内置的 `q158_*` 本来就是 Alpha158 的子集，必然被标记（相关 1.0），这是对的。
+  - 相关低不等于新颖（可能是已知因子的非线性变换或组合）；相关高也不等于无效。它不能代替 IC 检验。
+  - 候选越多，BH 多重检验越严：`--library all` 时显著的因子会比只用 `core` 少，这是预期行为。
+- 选项：`--dup-against alpha158,haa`（只和部分库比较）、`--dup-threshold 0.8`、`--no-dup-check`（省时间）。
+- 每个已知因子都有防前视测试（截断前后结果一致），也检查不产生 ±inf。
+
 ## 因子检验的口径
 
 - **默认：跨币种比较（截面 IC）**。每个时刻把池子里的标的按因子值排序，看它和之后收益的排序是否一致（Spearman），再对时间取平均。
@@ -432,7 +460,7 @@ hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑
 
 | 命令 | 作用 |
 |---|---|
-| `s03ft lab factors [--universe crypto-top|ndx100] [--coins …] [--mode auto|cross_section|time_series] [--horizon N]` | 筛因子（v2.73 默认加密池前 30，跨币种比较），输出 `research/lab/factors-<范围>-*.json|md` |
+| `s03ft lab factors [--universe crypto-top|ndx100] [--coins …] [--mode auto|cross_section|time_series] [--horizon N] [--library core|alpha158|alpha101|haa|all] [--no-dup-check]` | 筛因子（v2.73 默认加密池前 30，跨币种比较；v2.74 默认做换皮检测，`--library` 加入已知因子库），输出 `research/lab/factors-<范围>-*.json|md` |
 | `s03ft lab universe fetch|import|show` | v2.73：纳斯达克 100 成分股快照 |
 | `s03ft lab stats --trades <csv> --holdout-start <日期>` | 对一份逐笔交易做统计检验（不指定样本外段 → 证据不足） |
 | `s03ft lab matrix --holdout-start <日期> [--stress auto]` | 研究矩阵的多方案检验（含 PBO、压力方案的总判定） |

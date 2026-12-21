@@ -103,11 +103,14 @@ def summarize_ic(ic: pd.Series, min_obs: int = 2) -> dict[str, Any]:
 
 def evaluate(panel: zoo.Panel, factors: list[zoo.Factor] | None = None, horizon: int = 1, mode: str = "auto",
              freq: str = "MS", min_assets: int = 5, extra: dict[str, pd.DataFrame] | None = None,
-             min_ic_obs: int | None = None, member: pd.DataFrame | None = None) -> dict[str, Any]:
+             min_ic_obs: int | None = None, member: pd.DataFrame | None = None,
+             known: list[zoo.Factor] | None = None, dup_threshold: float | None = None) -> dict[str, Any]:
     """对 panel 跑一组因子。mode: auto（标的 ≥ min_assets 用截面，否则时间序列）/ cross_section / time_series。
     extra：外部算好的因子宽表（例如新闻因子），id → DataFrame。
     member（v2.73）：研究范围的成员表（见 fwresearch/universe.py）。截面 IC 只用当天在池子里的标的，每天的标的数可以不同，
-    少于 min_assets 的日期跳过；时间序列 IC 不受影响（只对载入的标的计算）。"""
+    少于 min_assets 的日期跳过；时间序列 IC 不受影响（只对载入的标的计算）。
+    known（v2.74）：已知因子库（见 known.py）。给了就对每个候选做换皮检测（见 redundancy.py），
+    表里加 dup_of / dup_corr / dup_flag 三列；dup_threshold 默认 0.7（示例值）。"""
     close = panel["close"]
     n_assets = close.shape[1]
     use = mode if mode != "auto" else ("cross_section" if n_assets >= min_assets else "time_series")
@@ -122,6 +125,11 @@ def evaluate(panel: zoo.Panel, factors: list[zoo.Factor] | None = None, horizon:
     else:
         coverage = _coverage(close, ret, min_assets) if use == "cross_section" else None
     rows, skipped = [], []
+    from fwresearch.factors import redundancy as rd
+
+    dup_rows = rd.sample_rows(close if member is None or use != "cross_section" else restrict_close(close, member),
+                              min_assets, use) if known is not None else None
+    prepared: dict[str, np.ndarray] = {}
     items: list[tuple[str, str, str, pd.DataFrame | None, zoo.Factor | None]] = []
     for f in factors if factors is not None else zoo.available(panel):
         items.append((f.id, f.theme, f.formula, None, f))
@@ -137,8 +145,35 @@ def evaluate(panel: zoo.Panel, factors: list[zoo.Factor] | None = None, horizon:
             from fwresearch.universe import restrict
 
             fv = restrict(fv, member)
+        if dup_rows is not None:
+            prepared[fid] = rd.prepare(fv, dup_rows, close.columns, use)
         ic = cs_ic(fv, ret, min_assets) if use == "cross_section" else ts_ic(fv, close, horizon, freq)
         rows.append({"id": fid, "theme": theme, "formula": formula, **summarize_ic(ic, min_ic_obs or MIN_IC_OBS[use])})
+    redundancy = None
+    if known is not None:
+        th = rd.DUP_THRESHOLD if dup_threshold is None else dup_threshold
+        kv: dict[str, np.ndarray] = {}
+        for f in known:
+            if f.id in prepared:
+                kv[f.id] = prepared[f.id]
+                continue
+            if not all(c in panel for c in f.columns):
+                continue
+            try:
+                v = zoo.compute(f, panel)
+            except Exception:  # noqa: BLE001  已知因子算不出来就不参与比较
+                continue
+            if use == "cross_section" and member is not None:
+                from fwresearch.universe import restrict
+
+                v = restrict(v, member)
+            kv[f.id] = rd.prepare(v, dup_rows, close.columns, use)
+        dups = rd.check(prepared, kv, use, min_assets, th)
+        for r in rows:
+            r.update(dups.get(r["id"], {"dup_of": None, "dup_corr": None, "dup_flag": False}))
+        redundancy = {"threshold": th, "label": "示例值，只作提示，不是剔除规则", "n_known": len(kv),
+                      "libraries": sorted({f.source for f in known if f.id in kv}),
+                      "n_dates": int(len(dup_rows)), "n_flagged": int(sum(bool(r.get("dup_flag")) for r in rows))}
     table = pd.DataFrame(rows)
     if not table.empty and "p_value" in table:
         pv = table["p_value"].fillna(1.0).to_numpy(float)
@@ -155,7 +190,13 @@ def evaluate(panel: zoo.Panel, factors: list[zoo.Factor] | None = None, horizon:
             "n_factors": int(len(table)), "counts": counts, "n_fdr_significant": int(table.get("fdr_significant", pd.Series(dtype=bool)).sum()) if not table.empty else 0,
             "thresholds": {**THRESHOLDS, "min_ic_obs": min_ic_obs or MIN_IC_OBS[use]},
             "threshold_label": "示例值（分类阈值为上游按日频截面 IC 校准；观测数下限为本框架设定）",
-            "coverage": coverage, "table": table.to_dict("records"), "skipped": skipped}
+            "coverage": coverage, "redundancy": redundancy, "table": table.to_dict("records"), "skipped": skipped}
+
+
+def restrict_close(close: pd.DataFrame, member: pd.DataFrame) -> pd.DataFrame:
+    from fwresearch.universe import restrict
+
+    return restrict(close, member)
 
 
 def _coverage(close: pd.DataFrame, ret: pd.DataFrame, min_assets: int) -> dict[str, Any]:

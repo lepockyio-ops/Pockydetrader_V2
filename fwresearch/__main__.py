@@ -185,8 +185,11 @@ def resolve_universe(a) -> tuple[list[str], "pd.DataFrame | None", dict]:
 def cmd_factors(a) -> int:
     from fwresearch import universe as U
     from fwresearch.data import load_panel
-    from fwresearch.factors import evaluate, zoo
+    from fwresearch.factors import evaluate, known, zoo
 
+    libs = [x for x in (a.library or "").split(",") if x and x != "core"]
+    against = [x for x in (a.dup_against or "all").split(",") if x]
+    known.library(libs + against)                                   # 先校验库名，避免下载 / 载入数据后才报错
     coins, member, uinfo = resolve_universe(a)
     panel = load_panel(a.source, a.data_dir, coins, a.tf, a.start, a.end)
     notes = []
@@ -198,13 +201,16 @@ def cmd_factors(a) -> int:
         member = member[ever]
     elif uinfo["kind"] != "list":
         member, notes = U.snapshot_membership(panel["close"].index, list(panel["close"].columns), uinfo.pop("_snaps"))
-    factors = zoo.available(panel, a.ids.split(",") if a.ids else None)
+    ids = a.ids.split(",") if a.ids else None
+    factors = zoo.available(panel, ids) + (known.available(panel, libs, ids) if libs else [])
     extra = {}
     if a.news_csv:
         if a.tf != "1d":
             raise ValueError("--news-csv 只适用于日线（--tf 1d）：新闻计数按 UTC 日汇总")
         extra.update(news_factors(a.news_csv, panel["close"]))
-    res = evaluate.evaluate(panel, factors, a.horizon, a.mode, extra=extra, min_assets=uinfo["min_assets"], member=member)
+    res = evaluate.evaluate(panel, factors, a.horizon, a.mode, extra=extra, min_assets=uinfo["min_assets"], member=member,
+                            known=None if a.no_dup_check else known.library(against), dup_threshold=a.dup_threshold)
+    res["libraries"] = ["core", *libs]
     if member is not None:
         uinfo["membership"] = U.summary(member, uinfo["min_assets"])
     uinfo["notes"] = notes
@@ -213,6 +219,7 @@ def cmd_factors(a) -> int:
     res["source"] = {"kind": a.source, "dir": str(a.data_dir), "tf": a.tf, "zoo": a.zoo}
     paths = _save(a.out_dir, f"factors-{uinfo['kind']}-{_stamp()}", res, report.factors_md(res))
     print(json.dumps({"universe": uinfo["kind"], "counts": res["counts"], "fdr_significant": res["n_fdr_significant"],
+                      "dup_flagged": (res.get("redundancy") or {}).get("n_flagged"),
                       "mode": res["mode"], **paths}, ensure_ascii=False))
     return 0
 
@@ -653,7 +660,12 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--horizon", type=int, default=1)
     f.add_argument("--mode", choices=["auto", "time_series", "cross_section"], default="auto")
     f.add_argument("--zoo", choices=["builtin"], default="builtin", help="内置因子库（v2.41 删除 Vibe-Trading 因子库桥接）")
-    f.add_argument("--ids", default="", help="只评估这些内置因子（逗号分隔）")
+    f.add_argument("--ids", default="", help="只评估这些因子（逗号分隔；也适用于 --library 加进来的已知因子）")
+    f.add_argument("--library", default="core",
+                   help="v2.74 候选因子库（逗号分隔）：core = 内置 55 个（默认）；alpha158、alpha101、haa 或 all 再加上已知因子库")
+    f.add_argument("--dup-against", default="all", help="v2.74 换皮检测对照的已知因子库（默认 all = alpha158,alpha101,haa）")
+    f.add_argument("--dup-threshold", type=float, help="换皮提示阈值：与已知因子的 |相关| ≥ 该值（默认 0.7，示例值）")
+    f.add_argument("--no-dup-check", action="store_true", help="不做换皮检测（省时间）")
     f.add_argument("--news-csv", default="", help="news daily 生成的按币新闻计数，作为额外候选因子（存档满 60 天以上才有意义）")
     f.add_argument("--start")
     f.add_argument("--end")
