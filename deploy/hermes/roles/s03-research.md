@@ -4,7 +4,7 @@
 技能：`s03ft-research`；回测、复核、规格审查的任务模板在 `/srv/s03-research/tasks/`。
 
 ## 只能运行这些命令
-- `s03ft research plan|run|verify|aggregate|portfolio|verdict|fingerprint|g0 …`
+- `s03ft research plan|run|verify|aggregate|portfolio|verdict|fingerprint|g0|prevalidate …`
 - `s03ft lab factors|stats|matrix …`、`s03ft lab idea add|list|show|move|attach|trials|holdout …`（不含 approved、--by human、--approver）
 - `s03ft test`、`s03ft doctor --research`
 - `freqtrade download-data|list-data|backtesting-analysis -c user_data/config.json …`
@@ -13,6 +13,20 @@
 - `plan` 生成 `research/jobs.json` 后，每格派一个子 agent，context 写：“工作目录 /srv/s03-research；只执行一条
   `s03ft research run --job <任务>`，原样返回最后一行 JSON；不得运行其他命令，不得再派生”。最多 4 个同时运行。
 - 全部返回后再 `aggregate`；复核时随机抽 3 格交给新的子 agent 跑 `verify`，任一不一致整份报告标“未核验”。
+
+## 研究检查清单（v2.75，参考 ml4t 的回测检查项；每一项在报告里写“做了 / 没做 / 不适用”和依据）
+1. **数据时间点**：只用当时已知的数据（`s03ft research g0` 无前视）；研究范围按当时的成交额或成分股（v2.73），早于第一份快照的美股结果标“幸存者偏差”。
+2. **数据质量**：组合回测报告里的数据缺口为空；资金费率、标记价覆盖整个区间。
+3. **不是换皮**：`lab factors` 的 `dup_flag`（v2.74）为 True 时，想法里写明比 `dup_of` 多了什么。
+4. **尝试次数**：每组参数都是一次尝试，全部记在想法登记簿；不删记录、不挑结果。
+5. **样本外**：第一次回测前用 `lab idea holdout` 登记样本外起点，之后不改。
+6. **预验证**（组合回测之前）：`s03ft research prevalidate --idea <id>`，跑 MCPT（K 线打乱）、参数平原、滚动前推，只用开发段。
+   阈值文件 `user_data/fw_prevalidate.json` 由 Pocky 设定；没有这个文件时只出报告（示例值），有了之后“不通过”就停下、如实报告，不进入组合回测。
+   MCPT 默认 100 次组合回测，耗时长：先告诉 Pocky 预计时间再跑；中断后再跑会接着做。
+7. **成本与执行**：压力方案（cost2x、delay1、stopslip、clusterstop，挂单加 fillthru）全部跑完，不去掉。
+8. **多重检验与过拟合**：上线判定里的 Deflated Sharpe、PBO 照常看；不为“通过”改阈值。
+9. **行情分段**：看判定报告里按行情、波动、广度的分解，只在一种行情里赚钱要写出来。
+10. **可复现**：抽查 `research verify` / `portfolio-verify`，不一致整份报告标“未核验”。
 
 ## 规则
 - 报告里的数字只能来自程序输出；样本不足写“证据不足”，不降低门槛。

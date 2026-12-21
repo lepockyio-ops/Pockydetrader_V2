@@ -43,6 +43,10 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
    s03ft research plan --idea I-… --pairs BTC,ETH,SOL,BNB,HYPE --years 2022-2025 --variants base,stop_floor,cost2x
    s03ft research run --job BTC-2024-base         # 每格一条，逐笔 R 另存 research/results/trades/
    ```
+   **预验证（v2.75，组合回测之前）**：先登记样本外起点，再跑 MCPT、参数平原、滚动前推（只用开发段，见下文“预验证关卡”）：
+   ```bash
+   s03ft research prevalidate --idea I-20261028-001          # 默认三项全跑；--checks plateau,walk_forward 可只跑快的两项
+   ```
 4. **统计检验**：
    ```bash
    s03ft lab matrix                     # 研究矩阵全部方案：DSR、PBO、成本压力 + 基准方案的合并检验
@@ -97,6 +101,29 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
   建议从现在开始定期（例如每季度）抓一份，以后的回看就是时间点正确的。
 - 正股日线的下载在 v2.76（美股数据层）加入；在那之前可以用任意来源放进 `{代码}.csv`（列 time/open/high/low/close/volume）。
 - 少量标的（例如几个美股永续）照常用时间序列 IC（`--coins … --mode time_series`）。
+
+## 预验证关卡（v2.75）
+
+用户决定 2026-12-21（按推荐）：组合回测和上线判定之前加一步 `s03ft research prevalidate --idea <id>`，回答三个问题：
+“在打乱的行情上也能赚吗”“换一点参数还赚吗”“换个时间段还赚吗”。只用**开发段**（`--start` 到登记的样本外起点），
+所以必须先登记样本外起点；打乱的数据目录里根本不放样本外的 K 线。
+
+| 检查 | 做法 | 示例阈值 |
+|---|---|---|
+| MCPT（蒙特卡洛排列检验） | Masters 的 K 线打乱：对数价格下，K 线内部（高、低、收相对开盘，连同成交量）与跳空分别打乱，保留收益分布、破坏时间结构；每个交易对各自打乱，更长周期与标记价由打乱后的基础周期合成，资金费率照抄。对打乱后的数据重跑组合回测 n 次，p = (1 + 打乱盈亏 ≥ 真实盈亏的次数) / (1 + n) | `n_perm` 100、`max_p` 0.05 |
+| 参数平原 | 以策略当前参数为中心，`regime_params` 里每个数值参数上下各挪一步（±`step_pct`，整数至少 1，不越过声明的范围），其余不动；最差邻居 ≥ 中心盈亏 × `min_neighbor_ratio`，盈利邻居占比 ≥ `min_positive_share` | `step_pct` 0.2、`min_neighbor_ratio` 0.5、`min_positive_share` 0.75 |
+| 滚动前推 | 开发段按时间切 `n_windows` 段；第 k 段用前 k−1 段累计最好的那组参数（锚定，只看过去），记录它在第 k 段的盈亏；合计 > 0 且盈利段占比 ≥ `min_positive_share`。只有中心参数时退化为分段一致性 | `n_windows` 5、`min_positive_share` 0.6 |
+
+- **阈值由你设定**：把 `user_data/fw_prevalidate.example.json` 复制成 `user_data/fw_prevalidate.json` 并改成你的数值，
+  之后它是关卡（不通过或证据不足时命令返回 1，研究角色停下、如实报告）。没有这个文件时用示例值，**只出报告、不拦截**。agent 不写这个文件。
+- **尝试次数**：参数平原的每组参数都记入想法登记簿（是新的尝试，上线判定的尝试次数会变大，更保守）；MCPT 的打乱回测记一条压力类记录，不算新的参数组合。
+- **耗时**：MCPT 默认 100 次组合回测。每次的结果追加到 `research/results/prevalidate/<想法>/mcpt-<键>.jsonl`，中断后再跑会接着做；
+  `--n-perm` 只能比阈值文件里的次数多，不能少。只想先看快的两项用 `--checks plateau,walk_forward`。
+- **局限**：打乱数据没有更细的成交周期，MCPT 的真实盈亏也按不用 `--timeframe-detail` 的设置重算；各币分别打乱，币间相关被破坏，
+  按 β 折算的同方向敞口限制在打乱数据上更宽松。参数平原只挪 `regime_params` 里声明过的数值参数（框架用环境变量 `S03_STRATEGY_PARAMS` 传入，只在回测里生效）。
+- **结果**：`research/results/prevalidate/<想法>/latest.json`、`research/lab/prevalidate-<想法>-*.json|md`，并作为 `prevalidate` 证据附到想法上。
+  `research verdict` 的报告里会显示最近一次预验证（版本不一致时提示重跑），**但不改变上线判定的逻辑**。
+- 研究角色的检查清单（参考 ml4t 的回测检查项）写在 `deploy/hermes/roles/s03-research.md`。
 
 ## 已知因子库与换皮检测（v2.74）
 
@@ -460,6 +487,7 @@ hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑
 
 | 命令 | 作用 |
 |---|---|
+| `s03ft research prevalidate --idea <id> [--checks mcpt,plateau,walk_forward] [--start 20220101] [--n-perm N]` | v2.75 预验证：MCPT、参数平原、滚动前推（只用开发段）；阈值文件 `user_data/fw_prevalidate.json` 由你设定 |
 | `s03ft lab factors [--universe crypto-top|ndx100] [--coins …] [--mode auto|cross_section|time_series] [--horizon N] [--library core|alpha158|alpha101|haa|all] [--no-dup-check]` | 筛因子（v2.73 默认加密池前 30，跨币种比较；v2.74 默认做换皮检测，`--library` 加入已知因子库），输出 `research/lab/factors-<范围>-*.json|md` |
 | `s03ft lab universe fetch|import|show` | v2.73：纳斯达克 100 成分股快照 |
 | `s03ft lab stats --trades <csv> --holdout-start <日期>` | 对一份逐笔交易做统计检验（不指定样本外段 → 证据不足） |

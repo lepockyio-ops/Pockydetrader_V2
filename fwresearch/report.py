@@ -198,6 +198,13 @@ def verdict_md(res: dict[str, Any]) -> str:
         lines += ["", "研究数据缺口（存在时最多判“证据不足”）：", ""] + [f"- {g}" for g in res["data_gaps"]]
     if res.get("notes"):                                             # v2.51：研究提示（不改变判定，但读结论时要考虑）
         lines += ["", "研究提示（不影响判定，读结论时要考虑）：", ""] + [f"- {g}" for g in res["notes"]]
+    pv = res.get("prevalidate")
+    if pv:                                                           # v2.75：预验证只显示，不改变判定
+        lines += ["", f"预验证（v2.75，只显示、不改变判定）：**{pv.get('verdict')}**"
+                  + (f"（{pv['mode']}）" if pv.get("mode") else "")
+                  + (f"；各项 {pv['checks']}" if pv.get("checks") else "")
+                  + (f"；开发段 {pv['timerange']}" if pv.get("timerange") else "")
+                  + (f"；{pv['note']}" if pv.get("note") else "")]
     lines += ["", "运行记录：", ""] + [f"- {k}：{v}" for k, v in res.get("runs", {}).items()]
     lines += ["", stats_md(res["base"], "基准组合回测的检验").replace("# ", "## ", 1), "", f"_{res.get('note', '')}_"]
     return "\n".join(lines) + "\n"

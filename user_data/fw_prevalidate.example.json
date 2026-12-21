@@ -1,0 +1,8 @@
+{
+  "note": "v2.75 预验证阈值的样例（全部是示例值）。由 Pocky 复制为 user_data/fw_prevalidate.json 并改成自己的数值后，research prevalidate 才作为关卡（不通过时返回非零）；agent 不写这个文件。",
+  "set_by": "user",
+  "set_at": "YYYY-MM-DD",
+  "mcpt": {"n_perm": 100, "max_p": 0.05},
+  "plateau": {"step_pct": 0.2, "min_neighbor_ratio": 0.5, "min_positive_share": 0.75},
+  "walk_forward": {"n_windows": 5, "min_positive_share": 0.6}
+}

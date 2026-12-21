@@ -245,7 +245,8 @@ def fingerprint_files() -> list[str]:
     """版本指纹覆盖的代码文件（固定清单，不随本次导入了什么而变）。v2.11 补上 monitor/trade_risk.py（外部审查 v2.10 P1-3）；
     测试 test_fingerprint_covers_every_imported_repo_module 检查研究流程导入的仓库内模块都在清单里。"""
     code = [Path("user_data/strategies/framework_base.py"), Path("user_data/strategies/fw_assets.py"),
-            Path("user_data/strategies/fw_sessions.py"), Path("research/matrix.py"), Path(CONFIG), Path("monitor/trade_risk.py")]
+            Path("user_data/strategies/fw_sessions.py"), Path("research/matrix.py"), Path("research/prevalidate.py"),
+            Path(CONFIG), Path("monitor/trade_risk.py")]
     code += list(Path("user_data/strategies").glob("*.py"))
     if os.environ.get("FW_STRATEGY_PATH"):
         code += list(Path(os.environ["FW_STRATEGY_PATH"]).glob("*.py"))
@@ -332,6 +333,9 @@ def strategy_requirements() -> dict:
                     "uses_news": bool(getattr(cls, "uses_news", False)),
                     "strategy_file_sha": hashlib.sha256(f.read_bytes()).hexdigest()[:16],
                     "research_params": {**{k: fb.FW_DEFAULTS[k] for k in fb.RESEARCH_KEYS}, **fp_},
+                    # v2.75：参数平原用（类型写成字符串，方便写进 JSON）
+                    "regime_params": {k: {kk: (vv.__name__ if isinstance(vv, type) else vv) for kk, vv in d.items()}
+                                      for k, d in (getattr(cls, "regime_params", None) or {}).items()},
                     "risk_params": {"stop_min_pct": float(all_fw["stop_min_pct"]), "stop_max_pct": float(all_fw["stop_max_pct"])}}
     raise SystemExit(f"找不到策略类 {name}（user_data/strategies 或 FW_STRATEGY_PATH）")
 
@@ -352,10 +356,13 @@ def variant_problem(variant: str, req: dict) -> str | None:
     return None
 
 
-def trial_key(variant: str, req: dict, fp: dict) -> str:
-    """参数组合标识（v2.9）：策略文件内容 + 最终配置 + 这个方案实际生效的参数。原样重跑得到同一个值，不会虚增尝试次数。"""
+def trial_key(variant: str, req: dict, fp: dict, strategy_params: dict | None = None) -> str:
+    """参数组合标识（v2.9）：策略文件内容 + 最终配置 + 这个方案实际生效的参数。原样重跑得到同一个值，不会虚增尝试次数。
+    v2.75：参数平原临时改的策略参数也算进去（每组参数是一次独立的尝试）。"""
     key = {"strategy": req["strategy"], "strategy_file": req.get("strategy_file_sha"), "config": fp.get("config"),
            "params": {k: v for k, v in effective_params(variant, req).items() if k != "freqtrade_args"}}
+    if strategy_params:
+        key["strategy_params"] = dict(sorted(strategy_params.items()))
     return hashlib.sha256(json.dumps(key, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -375,13 +382,14 @@ def check_idea(idea: str) -> str:
     return idea
 
 
-def record_backtest(idea: str, variant: str, req: dict, fp: dict, **info) -> None:
+def record_backtest(idea: str, variant: str, req: dict, fp: dict, strategy_params: dict | None = None, **info) -> None:
     """每次开始回测时写进想法登记簿（只追加）。外部审查 v2.8 P1-1：v2.8 的研究脚本不写登记簿，看完结果再登记样本外、
     原样重跑一次，判定就认为是事先登记。"""
     from fwresearch.ideas import IdeaBook
 
     IdeaBook(IDEAS).record_backtest(idea, {"variant": variant, "stress": variant in RUN_VARIANTS,
-                                           "trial_key": trial_key(variant, req, fp), "fingerprint": fp.get("id"), **info})
+                                           "trial_key": trial_key(variant, req, fp, strategy_params), "fingerprint": fp.get("id"),
+                                           **({"strategy_params": strategy_params} if strategy_params else {}), **info})
 
 
 def experiment_id(fp_id: str, req: dict, timerange: str, pairs: list[str], idea: str = "") -> str:
@@ -552,27 +560,33 @@ def freqtrade_bin() -> str:
     return shutil.which("freqtrade") or "freqtrade"
 
 
-def research_env(variant: str, risk_log: Path | None = None) -> dict:
+def research_env(variant: str, risk_log: Path | None = None, strategy_params: dict | None = None) -> dict:
     overrides, _ = VARIANTS[variant]
     env = {**os.environ, "S03_RESEARCH_OVERRIDES": json.dumps(overrides) if overrides else "",   # base 不继承外部环境
+           # v2.75：参数平原的临时策略参数；平时一律清空，外部环境里的值不会带进普通回测
+           "S03_STRATEGY_PARAMS": json.dumps(strategy_params, sort_keys=True) if strategy_params else "",
            "S03_RISK_LOG": str(risk_log) if risk_log else "",                         # 每笔初始风险的旁路记录（v2.11）
            "S03_NEWS_FILE": "", "S03_NEWS_EVENTS_FILE": "",                              # 实时新闻文件回测不用；
            "S03_NEWS_EVENTS_HISTORY": os.environ.get("S03_NEWS_EVENTS_HISTORY", "")}     # 回测用事件历史（v2.22）
     return env
 
 
-def run_freqtrade(variant: str, timerange: str, pairs: list[str] | None, outdir: Path) -> tuple[dict, object]:
+def run_freqtrade(variant: str, timerange: str, pairs: list[str] | None, outdir: Path, strategy_params: dict | None = None,
+                  datadir: str | None = None, detail: bool = True) -> tuple[dict, object]:
+    """datadir / detail（v2.75 MCPT）：用打乱后的行情目录回测；打乱的数据没有更细周期，不用 --timeframe-detail。"""
     _, args = VARIANTS[variant]
     outdir.mkdir(parents=True, exist_ok=True)
     cmd = [freqtrade_bin(), "backtesting", *config_args(), *strategy_args(), "--timerange", timerange,
            "--enable-protections", "--cache", "none", "--export", "trades", "--backtest-directory", str(outdir), *args]
-    if timeframe_detail():
+    if detail and timeframe_detail():
         cmd += ["--timeframe-detail", timeframe_detail()]
+    if datadir:
+        cmd += ["--datadir", str(datadir)]
     if pairs:
         cmd += ["-p", *pairs]
     risk_log = outdir / "risk.jsonl"
     risk_log.unlink(missing_ok=True)
-    r = subprocess.run(cmd, env=research_env(variant, risk_log), capture_output=True, text=True)
+    r = subprocess.run(cmd, env=research_env(variant, risk_log, strategy_params), capture_output=True, text=True)
     info = {"cmd": " ".join(cmd), "risk_log": str(risk_log)}
     if r.returncode != 0:
         return {**info, "status": "error", "stderr_tail": r.stderr[-1500:]}, None
@@ -900,6 +914,12 @@ def main() -> int:
     vd.add_argument("--idea", required=True)
     vd.add_argument("--trial-sharpe-std", default="")
     sub.add_parser("fingerprint", help="打印当前版本指纹")
+    pv2 = sub.add_parser("prevalidate", help="v2.75 预验证：MCPT、参数平原、滚动前推（只用开发段，组合回测之前跑）")
+    pv2.add_argument("--idea", required=True)
+    pv2.add_argument("--checks", default="mcpt,plateau,walk_forward")
+    pv2.add_argument("--start", default="20220101", help="开发段起点（终点 = 登记的样本外起点）")
+    pv2.add_argument("--n-perm", type=int, help="MCPT 打乱次数（只能多于阈值文件里的 n_perm）")
+    pv2.add_argument("--seed", type=int, default=20261221)
     g = sub.add_parser("g0")
     g.add_argument("--timerange", default="20250101-")
     a = ap.parse_args()
@@ -1025,6 +1045,14 @@ def main() -> int:
                                                       "max_drawdown_closed", "max_concurrent", "data_gaps")},
                              ensure_ascii=False, default=str))
         return rc
+    if a.cmd == "prevalidate":
+        import prevalidate as PV
+
+        res = PV.run(sys.modules[__name__], a.idea, [c for c in a.checks.split(",") if c], a.start, a.seed, a.n_perm)
+        o = res["overall"]
+        print(json.dumps({"idea": a.idea, "verdict": o["verdict"], "mode": o["mode"], "failed": o["failed"],
+                          "missing": o["missing"], **res["paths"]}, ensure_ascii=False))
+        return 1 if o["blocks"] else 0
     if a.cmd == "fingerprint":
         print(json.dumps(fingerprint(), ensure_ascii=False))
         return 0

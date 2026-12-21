@@ -435,6 +435,22 @@ def candidate_trials(manifest: dict, states: dict, holdout_start, data_start, da
     return {**out, "candidates": names}
 
 
+def prevalidate_summary(path: Path, fingerprint: str | None) -> dict:
+    """v2.75：这个想法最近一次预验证的摘要（写进判定报告；不参与判定）。"""
+    try:
+        d = json.loads(Path(path).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {"verdict": "未运行", "note": "没有预验证记录（research prevalidate）"}
+    o = d.get("overall") or {}
+    out = {"verdict": o.get("verdict"), "mode": o.get("mode"), "failed": o.get("failed"), "missing": o.get("missing"),
+           "checks": {k: (v or {}).get("status") for k, v in (d.get("checks") or {}).items()},
+           "timerange": d.get("timerange"), "finished_at": d.get("finished_at"), "fingerprint": d.get("fingerprint")}
+    if fingerprint and d.get("fingerprint") != fingerprint:
+        out["note"] = f"预验证属于旧版本（{d.get('fingerprint')}，当前 {fingerprint}）：需要重跑"
+        out["stale"] = True
+    return out
+
+
 def cmd_verdict(a) -> int:
     from fwresearch.stats import cluster_stop_trades, final_verdict, stop_slip_trades
 
@@ -505,6 +521,8 @@ def cmd_verdict(a) -> int:
                      "candidate_count": mt.get("n_trials"), "used": n_trials,
                      "trial_sharpe_std": std, "trial_sharpe_std_source": std_src,
                      "candidate_trials": {k: v for k, v in mt.items() if k != "pbo"}}
+    res["prevalidate"] = prevalidate_summary(Path(a.results).parent / "prevalidate" / a.idea / "latest.json",
+                                             a.current_fingerprint or None)   # v2.75：只显示，不改变判定
     res["stress_waivers"] = manifest.get("stress_waivers") or {}
     res["notes"] = list(base.get("notes") or [])                    # v2.51：研究提示（幸存者偏差等），写进报告，不影响判定
     res["experiment"] = {k: manifest.get(k) for k in ("experiment_id", "strategy", "timerange", "pairs")}
