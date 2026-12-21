@@ -146,19 +146,44 @@ def test_fetch_refuses_wider_token_and_bad_folder(env):
         R.fetch("x' or 1=1", env.token, env.docs, env.raw, FakeDrive([], {}), NOW)
 
 
-def test_google_doc_is_exported_as_pdf_and_bad_file_recorded(env):
+def test_bad_pdf_recorded_and_not_pending(env):
     pytest.importorskip("pypdf")
-    files = [{"id": "gdoc_0000001", "name": "inst-b", "mimeType": "application/vnd.google-apps.document",
-              "modifiedTime": "2026-12-18T08:00:00Z"},
+    files = [{"id": "good_000001", "name": "inst-b.pdf", "mimeType": "application/pdf", "modifiedTime": "2026-12-18T08:00:00Z"},
              {"id": "broken_00001", "name": "bad.pdf", "mimeType": "application/pdf", "modifiedTime": "2026-12-18T08:00:00Z"}]
-    http = FakeDrive(files, {"gdoc_0000001": make_pdf(TEXT), "broken_00001": b"not a pdf"})
+    http = FakeDrive(files, {"good_000001": make_pdf(TEXT), "broken_00001": b"not a pdf"})
     out = R.fetch("folder_1234567890", env.token, env.docs, env.raw, http, NOW)
-    exported = [c for c in http.calls if c[0] == "download" and c[1] == "gdoc_0000001"][0]
-    assert exported[2] == {"mimeType": "application/pdf"}
-    good = [n for n in out["new"] if n["name"] == "inst-b"][0]
+    good = [n for n in out["new"] if n["name"] == "inst-b.pdf"][0]
     bad = [n for n in out["new"] if n["name"] == "bad.pdf"][0]
     assert good["pages"] == 3 and good["text_error"] is None and bad["text_error"]
     assert R.pending() == [good["sha256"]]                       # 转不出文字的不交给研究员
+
+
+def test_google_doc_is_exported_as_text_v272(env):
+    """v2.72：Google 文档按纯文字导出（不转 PDF），没有页码；引文只核对是否在原文里。"""
+    files = [{"id": "gdoc_0000001", "name": "inst-c", "mimeType": "application/vnd.google-apps.document",
+              "modifiedTime": "2026-12-18T08:00:00Z"},
+             {"id": "gdoc_0000002", "name": "empty", "mimeType": "application/vnd.google-apps.document",
+              "modifiedTime": "2026-12-18T08:00:00Z"}]
+    body = ("\ufeff" + "\r\n".join(TEXT) + "\f").encode("utf-8")      # 带 BOM、CRLF 和换页符
+    http = FakeDrive(files, {"gdoc_0000001": body, "gdoc_0000002": b"  \r\n"})
+    out = R.fetch("folder_1234567890", env.token, env.docs, env.raw, http, NOW)
+    exported = [c for c in http.calls if c[0] == "download" and c[1] == "gdoc_0000001"][0]
+    assert exported[2] == {"mimeType": "text/plain"}
+    good = [n for n in out["new"] if n["name"] == "inst-c"][0]
+    empty = [n for n in out["new"] if n["name"] == "empty"][0]
+    assert good["pages"] is None and good["text_error"] is None and "扫描件" in empty["text_error"]
+    sha = good["sha256"]
+    assert (env.raw / f"{sha}.txt").exists() and R.pending() == [sha]
+    inp = R.agent_input(sha)
+    assert inp["kind"] == "txt" and inp["pages"] is None and "\r" not in inp["text"] and "\f" not in inp["text"]
+    assert "=== 第" not in inp["text"] and inp["text"].startswith("BTC ETF")
+    with pytest.raises(ValueError, match="Google 文档没有固定页码"):
+        R.record(sha, json.dumps(good_record(sha, pages=True)), NOW)
+    bad = good_record(sha)
+    bad["items"][0]["quote"] = "ETF net inflow 1,200 million"           # 原文没有的引文仍然拒绝
+    with pytest.raises(ValueError):
+        R.record(sha, json.dumps(bad), NOW)
+    assert R.record(sha, json.dumps(good_record(sha)), NOW)["items"] == 2 and R.pending() == []
 
 
 # ------------------------------------------------------------------ 校验

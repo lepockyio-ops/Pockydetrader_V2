@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.71 开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.72 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -179,6 +179,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.69 开发版 | 第二步风险分配（用户决定 2026-12-21，5 项均按建议）：边界文件新增可选 `allocation`（两边份额区间）；`s03ft gate allocate --default-share X --plan-share Y`（`POST /allocate`）在默认策略和交易计划之间分份额，合计 ≤ 1，调高受 `max_risk_step` 限制、调低不限。默认策略份额即 `fw_agent.risk_scale`（变了才重载）；交易计划份额写进 `/var/lib/s03-ft/agent-allocation.json`，AgentPlan 只读并乘到自己的单笔与总在险风险上，与 `policy.json` 同时生效（只会更严），文件无效则拒绝入场。分配过以后 tune 的风险系数加计划份额也不能超过 1。见 [全权运营](AGENT_OPERATOR.md#风险分配v269) |
 | v2.70 开发版 | 自动回退与运营者：边界文件新增 `rollback`（回看天数、回撤阈值、最长间隔，没有它第二步变更一律拒绝）；`s03ft gate guard`（`POST /guard`，`s03-agent-guard.timer` 每 15 分钟，示例值）按两个账户分别算回撤，任一边超阈值或总开关触发、监控过期、新的止损缺失告警、叠加配置哈希不符、权益读不到或过期时回退：写锁定标记（第二步全部拒绝、第一步照常），叠加配置换成 `/etc/s03/agent-baseline.json`（没有就清空），计划份额按基准（没写就不变），重载并恢复原状态，不平仓。回退检查超时未运行时也拒绝第二步变更。新角色 `s03-operator`（无工具，只返回 JSON）由 `s03-hermes-operator` 每周（`s03-wake-operator.timer`）和关键告警时唤醒，脚本校验后调用 `gate maintain / tune / strategy / allocate`；Hermes 模板的 `approvals.deny` 加上这三个命令。两个定时器只安装不启用。见 [全权运营](AGENT_OPERATOR.md#自动回退v270) |
 | v2.71 开发版 | 第二步评估与验收（用户决定 2026-12-21，3 项均按建议）：`s03ft agent operator-report --since --until --min-trades N`（N 没有默认值，由你给出）只读监控日志和交易库，每次生效的运营变更前后各取同样长的时间（不越过相邻变更、回退和报告区间）比较已平仓交易的每笔 R、胜率、最大回撤，任一边少于 N 笔写“样本不足”；allocate 另看交易计划账户。列出唤醒编号、理由、依据、置信度、变更内容、生效配置哈希（代理的 `agent_operate_applied` 现在记录生效配置和哈希），统计代理拒绝和自动回退的原因。不自动回测：每次变更给出用基准配置回测变更后时段的命令，由验收 agent 运行对照。新增 [第二步验收手册](AGENT_OPERATOR_VALIDATION.md) |
+| v2.72 开发版 | 机构周报导入（用户决定 2026-12-21）：Google 文档改为用 Drive 导出纯文字（`text/plain`，UTF-8），不再转 PDF，避免表格和排版造成的文字错位。文字版没有页码，研究员的 `pages` 填空数组，引文和价位仍须在原文里逐字找到；原件存为 `<SHA-256>.txt`。已入库的旧 PDF 版本不变，文档下次修改后按新版本以文字导入。PDF、Word 不变 |
 
 ## 来源
 

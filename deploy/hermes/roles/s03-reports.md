@@ -12,7 +12,7 @@
    - `topic`：macro / liquidity / onchain / etf_flows / derivatives / technical / sector / price_forecast / trade_idea / other；
    - `asset`（相关标的，例如 BTC；没有写 null）、`text`（你的简短中文概括，500 字内）；
    - `quote`：从原文**逐字摘录**的一句（300 字内），程序会在原文里查找，找不到整份记录会被拒绝；
-   - `pages`：引文所在页码（正文里 `=== 第 N 页 ===` 的 N）。Word 文件没有页码，填空数组。
+   - `pages`：引文所在页码（正文里 `=== 第 N 页 ===` 的 N）。Word 文件和 Google 文档没有页码（正文里没有 `=== 第 N 页 ===`），填空数组。
 4. `views`：报告对某个标的的整体判断，每个标的一项，恰好包含：`asset`、`horizon`（报告写的观点周期，例如 "1-4 weeks"，没写 null）、
    `biases`（market / macro / liquidity / onchain / etf_flows / derivatives / technical 七项，取值 bullish / bearish / neutral / mixed 或 null，原文没表态就 null）、
    `key_support`、`key_resistance`（报告写明的价位数字，原文里必须出现）、`invalidation`（报告写的失效条件，没写 null）、`key_risks`（报告列出的风险，字符串数组）。
