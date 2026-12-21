@@ -12,6 +12,8 @@ v2.66–v2.68（第二步·全权运营，档位 2，边界文件 /etc/s03/agent
   GET  /bounds   边界摘要、当前运营配置、最近变更
   POST /tune     {"pairs"?, "risk_scale"?, "params"?, "reason", "evidence", "confidence", "wake_id"}：在边界内选交易对、调风险、换参数
   POST /strategy {"name", ...}：启用边界清单里上线判定通过、代码哈希一致的策略（须空仓）
+  POST /allocate {"default", "plan", ...}：v2.69，在默认策略和交易计划之间分风险份额（合计 ≤ 1）
+  POST /guard    v2.70，自动回退检查（定时器调用；只会收回权限）
 仍然没有下单、平仓、改风险上限、总开关的接口。
 认证：Authorization: Bearer <OPENCLAW_GATE_TOKEN>（与 OpenClaw hooks token 不同，各自专用）。
 摘要里不含账户地址、余额、API 钱包信息。
@@ -88,7 +90,11 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None, plan_s
                 res = policy.decide(self.path[1:], b)
                 self._send(200 if res.get("ok") else 409, res)
                 return
-            if policy is not None and self.path in ("/tune", "/strategy"):   # v2.67 / v2.68：第二步运营变更
+            if policy is not None and self.path == "/guard":                # v2.70：自动回退检查
+                res = policy.guard()
+                self._send(200 if res.get("ok") else 409, res)
+                return
+            if policy is not None and self.path in ("/tune", "/strategy", "/allocate"):   # v2.67–v2.69：第二步运营变更
                 res = policy.operate(self.path[1:], self._body())
                 self._send(200 if res.get("ok") else 409, res)
                 return

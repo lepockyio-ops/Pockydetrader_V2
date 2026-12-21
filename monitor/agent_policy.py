@@ -265,7 +265,8 @@ class PolicyService:
 
     def __init__(self, ft, journal, presets_path=None, overlay_path=None, state_path=None, hold_path=None,
                  kill_path=None, wait_s: float = 90.0, sleep=None, level_path=None,
-                 bounds_path=None, bounds_state_path=None, bounds_owner_uid: int = 0, strategies_dir=None):
+                 bounds_path=None, bounds_state_path=None, bounds_owner_uid: int = 0, strategies_dir=None,
+                 allocation_path=None, lock_path=None, baseline_path=None, plan_kill_path=None):
         import time as _time
         self.ft, self.j = ft, journal
         self.level_path = level_path or LEVEL_PATH
@@ -279,6 +280,18 @@ class PolicyService:
         self.bounds_path = bounds_path or AB.BOUNDS_PATH                   # v2.66：第二步边界文件
         self.bounds_state_path = bounds_state_path or AB.BOUNDS_STATE_PATH
         self.bounds_owner_uid, self.strategies_dir = bounds_owner_uid, strategies_dir or AB.STRATEGIES_DIR
+        self.allocation_path, self.lock_path = allocation_path or AB.ALLOCATION_PATH, lock_path or AB.LOCK_PATH
+        self.baseline_path, self.plan_kill_path = baseline_path or AB.BASELINE_PATH, plan_kill_path or AB.PLAN_KILL_PATH
+
+    def _write_overlay(self, ov: dict) -> None:
+        """叠加配置只经这里写入，同时记下哈希；v2.70 的自动回退检查发现哈希对不上就回退（有人绕过代理改了配置）。"""
+        write_json(self.overlay_path, ov)
+        try:
+            st = load_state(self.bounds_state_path)
+        except (OSError, ValueError):
+            st = {}
+        st["overlay_sha"] = AB.sha(ov)
+        write_json(self.bounds_state_path, st)
 
     def _hold(self) -> bool:
         try:
@@ -439,7 +452,7 @@ class PolicyService:
         if (load_presets(self.presets_path) != cfg or current.get("state") != prev_state
                 or self._guard(cfg, current)):
             return {"ok": False, "error": "权限已变更"}
-        write_json(self.overlay_path, ov)
+        self._write_overlay(ov)
         now = now or _now()
         st.update(last_apply_at=now.isoformat(timespec="seconds"), last_preset=name, previous_overlay=cur)
         write_json(self.state_path, st)
@@ -447,7 +460,7 @@ class PolicyService:
                      reason=reason, previous=(cur.get("fw_agent") or {}).get("preset"), prev_state=prev_state)
         back = self._reload(prev_state, cfg, ov)
         if not back["ok"] and not back.get("paused"):  # 新配置没能起来：退回上一份叠加配置
-            write_json(self.overlay_path, cur)
+            self._write_overlay(cur)
             self.j.write("agent_preset_rollback", preset=name, error=back["error"])
             if cfg.get("testnet_target"):
                 return {"ok": False, "error": f"已还原文件，官方模拟盘状态未知，不重复重载，请人工核对：{back['error']}"}
@@ -507,8 +520,9 @@ class PolicyService:
                 cfg = loader()
                 issue = safety_issue(views, records, _now(), cfg["limits"]["resume_clear_min"])
                 last = next((r for r in reversed(records) if r.get("kind") in
-                             ("agent_preset", "agent_operate_applied", "gate_pause", "auto_pause", "auto_pause_error")), {})
-                if last.get("kind") not in ("agent_preset", "agent_operate_applied") or show.get("state") != state:
+                             ("agent_preset", "agent_operate_applied", "agent_rollback", "gate_pause", "auto_pause",
+                              "auto_pause_error")), {})
+                if last.get("kind") not in ("agent_preset", "agent_operate_applied", "agent_rollback") or show.get("state") != state:
                     issue = "重载期间发生暂停或状态变化"
                 # v2.56：切换后回到切换前的运行状态不算“恢复暂停”，不要求 allow_resume（恢复 v2.53 规则）；其余检查照旧。
                 if cfg != original or (original.get("testnet_target") and self._overlay() != expected):
@@ -581,19 +595,34 @@ class PolicyService:
                 "current": {k: ov.get(k) for k in ("strategy", *AB.PARAM_KEYS) if k in ov} | {"fw_agent": ov.get("fw_agent")},
                 "changes_7d": len([t for t in (AB._ts(x) for x in st.get("changes", []))
                                    if t is not None and _now() - t < _dt.timedelta(days=7)]),
-                "last_change": st.get("last")}
+                "last_change": st.get("last"), "allocation": self._allocation_or_error(),
+                "locked": self._lock(), "last_guard": st.get("guard")}
+
+    def _lock(self):
+        try:
+            return json.loads(Path(self.lock_path).read_text("utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            return {"reason": "锁定文件不可读"}
+
+    def _allocation_or_error(self):
+        try:
+            return AB.load_allocation(self.allocation_path)
+        except (OSError, ValueError) as e:
+            return {"error": str(e)}
 
     def operate(self, action: str, body: dict, now: _dt.datetime | None = None) -> dict:
         """v2.67 tune / v2.68 strategy 的唯一写入口。与第一步相同：先记请求，完成后按同一 id 记结果。"""
         reason, confidence = body.get("reason"), body.get("confidence")
         evidence, wake = body.get("evidence", ""), body.get("wake_id", "")
-        if (action not in ("tune", "strategy")
+        if (action not in ("tune", "strategy", "allocate")
                 or not isinstance(reason, str) or not reason.strip() or len(reason) > 300
                 or not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 600
                 or not isinstance(wake, str) or not wake.strip() or len(wake) > 64
                 or type(confidence) not in (int, float) or not 0 <= confidence <= 1):
             return {"ok": False, "error": "运营变更须写明理由、依据、置信度（0–1）和唤醒编号"}
-        allowed = {"tune": {"pairs", "risk_scale", "params"}, "strategy": {"name"}}[action]
+        allowed = {"tune": {"pairs", "risk_scale", "params"}, "strategy": {"name"}, "allocate": {"default", "plan"}}[action]
         change = {k: v for k, v in body.items() if k not in ("reason", "confidence", "evidence", "wake_id")}
         if set(change) - allowed or (action == "strategy" and not isinstance(change.get("name"), str)):
             return {"ok": False, "error": "变更内容含不允许的字段"}
@@ -620,6 +649,17 @@ class PolicyService:
             return {"ok": False, "error": f"边界文件无效：{e}"}
         cfg = AB.as_policy_cfg(b)
         loader = lambda: AB.as_policy_cfg(self._bounds())            # noqa: E731
+        if self._lock() is not None:                                 # v2.70：自动回退后只能由你解锁
+            return {"ok": False, "error": "第二步已自动回退并锁定，解锁只能由你操作"}
+        try:
+            st0 = load_state(self.bounds_state_path)
+            alloc = AB.load_allocation(self.allocation_path)
+        except (OSError, ValueError) as e:
+            return {"ok": False, "error": f"状态或分配文件无效：{e}"}
+        rb = b.get("rollback")
+        g = AB._ts((st0.get("guard") or {}).get("at"))
+        if rb and b.get("enabled") and (g is None or (now or _now()) - g > _dt.timedelta(minutes=rb["max_sample_age_min"])):
+            return {"ok": False, "error": "自动回退检查没有按时运行（s03-agent-guard.timer），拒绝变更"}
         try:
             show, trades = self.ft.get("show_config"), self.ft.get("status")
         except Exception as e:                                       # noqa: BLE001
@@ -635,29 +675,47 @@ class PolicyService:
             if issue:
                 return {"ok": False, "error": issue}
         st, cur = load_state(self.bounds_state_path), self._overlay()
+        new_alloc = None
         if action == "tune":
-            ok, why, ov = AB.plan_tune(b, change, st, cur, self._hold(), now)
+            share = float(alloc["plan"]) if alloc and b.get("allocation") else None
+            ok, why, ov = AB.plan_tune(b, change, st, cur, self._hold(), now, share)
+        elif action == "allocate":
+            ok, why, ov, new_alloc = AB.plan_allocate(b, change, st, cur, alloc, self._hold(), now)
         else:
             ok, why, ov = AB.plan_strategy(b, change["name"], st, cur, len(views), self._hold(), now, self.strategies_dir)
         if not ok:
             self.j.write("agent_operate_refused", decision_id=uid, action=action, why=why)
             return {"ok": False, "error": why}
-        if cfg["testnet_target"]:
-            ov["fw_agent"]["testnet_target"] = cfg["testnet_target"]
-        ov["fw_agent"]["change_id"] = uid
+        reload_needed = ov != cur
+        if reload_needed:
+            if cfg["testnet_target"]:
+                ov["fw_agent"]["testnet_target"] = cfg["testnet_target"]
+            ov["fw_agent"]["change_id"] = uid
         current = self.ft.get("show_config")
-        if self._bounds() != b or current.get("state") != prev_state or self._guard(cfg, current, levels=(2,)):
+        if (self._bounds() != b or current.get("state") != prev_state or self._guard(cfg, current, levels=(2,))
+                or self._lock() is not None):
             return {"ok": False, "error": "权限已变更"}
-        write_json(self.overlay_path, ov)
+        if new_alloc is not None:
+            write_json(self.allocation_path, {**new_alloc, "decision_id": uid})
+        if reload_needed:
+            self._write_overlay(ov)
+            st = load_state(self.bounds_state_path)
         st.setdefault("changes", []).append(now.isoformat(timespec="seconds"))
         st["changes"] = st["changes"][-200:]
         st["last"] = {"at": now.isoformat(timespec="seconds"), "action": action, "decision_id": uid, "note": why}
         st["previous_overlay"] = cur
         write_json(self.bounds_state_path, st)
         self.j.write("agent_operate_applied", decision_id=uid, action=action, note=why, prev_state=prev_state)
+        if not reload_needed:                                        # 只改了交易计划的份额：AgentPlan 下一次入场时读取
+            return {"ok": True, "note": why, "state": prev_state}
         back = self._reload(prev_state, cfg, ov, loader)
         if not back["ok"] and not back.get("paused"):                # 新配置没能起来：退回上一份叠加配置
-            write_json(self.overlay_path, cur)
+            self._write_overlay(cur)
+            if new_alloc is not None:
+                if alloc:
+                    write_json(self.allocation_path, alloc)
+                else:
+                    Path(self.allocation_path).unlink(missing_ok=True)
             self.j.write("agent_operate_rollback", decision_id=uid, action=action, error=back["error"])
             if cfg.get("testnet_target"):
                 return {"ok": False, "error": f"已还原文件，官方模拟盘状态未知，不重复重载，请人工核对：{back['error']}"}
@@ -667,3 +725,117 @@ class PolicyService:
         if not back["ok"]:
             return back
         return {"ok": True, "note": why, "state": back.get("state")}
+
+    # ------------------------------------------------------------ v2.70 自动回退
+    def guard(self, now: _dt.datetime | None = None) -> dict:
+        """由 s03-agent-guard.timer 定时调用（s03ft gate guard）。只会把权限往回收，任何持有代理令牌的调用都无害。
+        触发任一条件就回退：两个账户任一边回看窗口内回撤超过阈值、总开关触发、监控过期、新的止损缺失告警、
+        叠加配置被绕过代理改动、读不到权益。回退：写锁定标记（第二步全部拒绝，第一步照常），叠加配置换成你确认的基准配置，
+        交易计划份额改为基准里的值（没写就保持当前值，不会调高），重载并恢复原运行状态。不平仓、不动交易所止损。"""
+        now = now or _now()
+        with self.lock:
+            try:
+                b = self._bounds()
+            except (ValueError, OSError) as e:
+                return {"ok": False, "error": f"边界文件无效：{e}"}
+            rb = b.get("rollback")
+            if not b.get("enabled") or read_level(self.level_path) != 2 or not rb:
+                return {"ok": True, "skipped": "第二步未启用"}
+            if self._lock() is not None:
+                return {"ok": True, "skipped": "已锁定", "locked": self._lock()}
+            try:
+                st = load_state(self.bounds_state_path)
+            except (OSError, ValueError):
+                st = {}
+            reasons = []
+            if self._killed():
+                reasons.append("默认账户总开关已触发")
+            if not self.j.fresh(now.timestamp()):
+                reasons.append("监控心跳过期")
+            since = AB._ts((st.get("guard") or {}).get("at")) or now - _dt.timedelta(minutes=rb["max_sample_age_min"])
+            for r in self.j.read():
+                t = AB._ts(r.get("ts"))
+                if r.get("kind") == "alert" and r.get("rule") == "stop_missing" and t is not None and t > since:
+                    reasons.append(f"止损缺失告警：{r.get('coin') or r.get('pair') or ''}".rstrip("："))
+                    break
+            try:
+                if st.get("overlay_sha") and AB.sha(self._overlay()) != st["overlay_sha"]:
+                    reasons.append("叠加配置与代理写入的不一致")
+            except (OSError, ValueError):
+                reasons.append("叠加配置不可读")
+            dd = {}
+            try:
+                bal = self.ft.get("balance")
+                eq = float(bal.get("total_bot", bal.get("total")))
+                if not eq > 0:
+                    raise ValueError
+                dd["default"] = round(AB.add_sample(st, "default", eq, now, rb["window_days"]), 4)
+            except Exception:                                        # noqa: BLE001
+                reasons.append("读不到默认账户的权益")
+            try:
+                allocated = bool(AB.load_allocation(self.allocation_path))
+            except (OSError, ValueError):
+                allocated = True                                     # 分配文件坏了：按已分配处理，核对计划账户
+                reasons.append("分配文件无效")
+            if b.get("allocation") and allocated:                    # 分配过份额后，交易计划账户也算进来
+                peq, killed, issue = AB.plan_equity(self.plan_kill_path, now, rb["max_sample_age_min"])
+                if killed:
+                    reasons.append("交易计划账户总开关已触发")
+                elif issue:
+                    reasons.append(issue)
+                else:
+                    dd["plan"] = round(AB.add_sample(st, "plan", peq, now, rb["window_days"]), 4)
+            for side, v in dd.items():
+                if v > rb["max_dd_pct"]:
+                    reasons.append(f"{'默认' if side == 'default' else '交易计划'}账户 {rb['window_days']:g} 天内回撤 "
+                                   f"{v:.2f}% 超过 {rb['max_dd_pct']:g}%")
+            st["guard"] = {"at": now.isoformat(timespec="seconds"), "drawdown_pct": dd, "reasons": reasons}
+            write_json(self.bounds_state_path, st)
+            if not reasons:
+                return {"ok": True, "rolled_back": False, "drawdown_pct": dd}
+            return self._rollback(b, reasons, now)
+
+    def _rollback(self, b: dict, reasons: list, now: _dt.datetime) -> dict:
+        uid = uuid.uuid4().hex
+        write_json(self.lock_path, {"at": now.isoformat(timespec="seconds"), "reasons": reasons, "decision_id": uid,
+                                    "unlock": f"由你确认后用 root 删除 {self.lock_path}"})
+        try:
+            base, share = AB.load_baseline(self.baseline_path, self.bounds_owner_uid)
+        except (ValueError, OSError) as e:                           # 基准配置无效：清空叠加配置，回到 ft-config.json
+            base, share = {}, None
+            reasons = [*reasons, f"基准配置无效，已改为清空叠加配置：{e}"]
+        try:
+            alloc = AB.load_allocation(self.allocation_path)
+        except (OSError, ValueError):
+            alloc = {}
+        if share is not None or alloc:
+            write_json(self.allocation_path, {"default": float((base.get("fw_agent") or {}).get("risk_scale", 1.0)),
+                                              "plan": share if share is not None else float(alloc["plan"]),
+                                              "applied_at": now.isoformat(timespec="seconds"), "decision_id": uid,
+                                              "rollback": True})
+        try:
+            cur = self._overlay()
+        except (OSError, ValueError):
+            cur = None
+        self.j.write("agent_rollback", decision_id=uid, reasons=reasons, baseline=bool(base))
+        if cur == base:
+            return {"ok": True, "rolled_back": True, "reasons": reasons, "reload": "叠加配置已是基准，无需重载"}
+        self._write_overlay(base)
+        try:
+            show = self.ft.get("show_config")
+            prev = str(show.get("state") or "").lower()
+        except Exception:                                            # noqa: BLE001
+            prev = ""
+        if prev not in ("running", "paused"):
+            return {"ok": True, "rolled_back": True, "reasons": reasons,
+                    "reload": "freqtrade 不可用，叠加配置已写入，下次启动生效"}
+        cfg = AB.as_policy_cfg(b)
+        back = self._reload(prev, {**cfg, "rollback": True}, base, lambda: {**AB.as_policy_cfg(self._bounds()), "rollback": True})
+        if not back["ok"]:
+            try:
+                self.ft.post("stopentry")
+            except Exception:                                        # noqa: BLE001
+                pass
+            self.j.write("agent_rollback_reload_failed", decision_id=uid, error=back.get("error"))
+            return {"ok": True, "rolled_back": True, "reasons": reasons, "reload": f"重载未完成，已请求暂停入场：{back.get('error')}"}
+        return {"ok": True, "rolled_back": True, "reasons": reasons, "state": back.get("state")}

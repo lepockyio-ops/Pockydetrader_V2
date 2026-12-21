@@ -1,8 +1,10 @@
 """独立官方模拟盘。Agent 只提交意图，Freqtrade 和 FrameworkStrategy 负责执行。"""
 from __future__ import annotations
 
+import json
 import logging
 import math
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +17,8 @@ from framework_base import FrameworkStrategy, decode_plan, guarded_stop
 from s03ft import market, plan_execution as book, plan_sync
 
 log = logging.getLogger(__name__)
+# v2.69：第二步的风险分配。默认代理在两边之间分份额，交易计划这边只读，乘到单笔与总在险风险上（只会更严）
+ALLOCATION = os.environ.get("S03_AGENT_ALLOCATION", "/var/lib/s03-ft/agent-allocation.json")
 
 
 def _now():
@@ -54,6 +58,19 @@ class AgentPlan(FrameworkStrategy):
                 or cfg.get("db_url") != "sqlite:///" + str(book.ROOT / "tradesv3.agent-testnet.sqlite")
                 or not venue.agent_testnet_ok(cfg, self._runmode(), self.dp._exchange)):
             raise ValueError("AgentPlan 仅允许隔离、暂停启动、具备保护的官方模拟盘")
+
+    def _agent_risk_scale(self) -> float:
+        """v2.69：交易计划的风险份额（第二步分配文件的 plan）。文件不存在 = 1（按 fw_limits）；无效或读不到 = 报错（拒绝入场）。
+        AgentPlan 的配置不允许 fw_agent，所以这里只看分配文件。"""
+        try:
+            raw = open(ALLOCATION, encoding="utf-8").read()
+        except FileNotFoundError:
+            return 1.0
+        d = json.loads(raw)
+        v = d.get("plan") if isinstance(d, dict) else None
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < float(v) <= 1:
+            raise ValueError("风险分配文件的 plan 份额无效")
+        return float(v)
 
     def _authorization(self, pair, now):
         self.validate_settings()

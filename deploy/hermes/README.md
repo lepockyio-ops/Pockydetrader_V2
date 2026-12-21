@@ -31,6 +31,7 @@
 
 | `deploy/bin/s03-hermes-trader` + `s03-wake-trader.timer` / `s03-trader-check.timer` | `/usr/local/lib/s03/`、systemd（只安装不启用） | v2.53：每日 00:20 UTC 唤醒 s03-trader 判断是否切换方案；每小时只在有待恢复的自动暂停时唤醒。方案清单没启用时都不唤醒。行情状态切换提醒也交给 s03-trader（`s03-hermes-alerts`） |
 | `deploy/bin/s03-hermes-plan` + `s03-wake-plan.timer`、`s03-plan-check.timer`、`s03-plan-report.timer` | `/usr/local/lib/s03/`、systemd（只安装不启用） | v2.65：独立官方模拟盘的交易计划唤醒。analyze（下载公开行情、观察员、交易员 s03-plan-trader、提交）、check（活动计划的 hold / cancel / tighten / exit）、report（`s03ft agent report` 周报）。设置在 `/etc/s03/plan.env`。见 [docs/AGENT_PLAN.md](../../docs/AGENT_PLAN.md#定时唤醒v265) |
+| `deploy/bin/s03-hermes-operator` + `s03-wake-operator.timer`、`s03-agent-guard.timer` | `/usr/local/lib/s03/`、systemd（只安装不启用） | v2.70：第二步全权运营。运营者 `s03-operator`（无工具）每周一次、关键告警时另加一次，输出经脚本校验后调用 `s03ft gate maintain / tune / strategy / allocate`；`s03-agent-guard.timer` 每 15 分钟（示例值）运行 `s03ft gate guard` 做自动回退检查，第二步启用前必须先启用。见 [docs/AGENT_OPERATOR.md](../../docs/AGENT_OPERATOR.md) |
 | `deploy/bin/s03-hermes-forward` + `s03-wake-forward.timer` | `/usr/local/lib/s03/`、systemd（只安装不启用） | v2.64：多组前向验证。按登记的唤醒时刻派生 A/B/C 三份快照，按随机顺序叫醒 s03-observer，记录耗时和失败。实验名和行情目录在 `/etc/s03/forward.env`。见 [docs/FORWARD.md](../../docs/FORWARD.md) |
 
 规则、角色模板和技能都由 root 拥有，agent 只读，改不了自己的规则。

@@ -10,6 +10,8 @@
   v2.66：边界文件格式与校验、档位 2、只读查询
   v2.67：tune：在候选池内选交易对（框架只在这些交易对上开新仓）、在区间内调风险系数、从允许的取值里换参数
   v2.68：strategy：只能启用边界清单里、上线判定通过、代码哈希与登记一致的策略；须空仓
+  v2.69：allocate：在默认策略和交易计划之间按份额分风险（两边合计 ≤ 1；计划侧由 AgentPlan 读分配文件，取更严的值）
+  v2.70：guard：自动回退（回撤、总开关、监控过期、止损缺失、配置被绕过代理改动）→ 退回你确认的基准配置并锁定第二步
 仍然没有下单、平仓、改风险上限（fw_limits）、dry_run、交易所、密钥、总开关的接口。边界里的数值都由你填写，代码不预设。
 """
 from __future__ import annotations
@@ -27,9 +29,15 @@ from pathlib import Path
 BOUNDS_PATH = os.environ.get("S03_AGENT_BOUNDS", "/etc/s03/agent-bounds.json")
 BOUNDS_STATE_PATH = os.environ.get("S03_AGENT_BOUNDS_STATE", "/var/lib/s03-ft/agent-bounds-state.json")
 STRATEGIES_DIR = os.environ.get("S03_STRATEGIES_DIR", "/opt/s03/ft-s03/user_data/strategies")
+ALLOCATION_PATH = os.environ.get("S03_AGENT_ALLOCATION", "/var/lib/s03-ft/agent-allocation.json")   # v2.69：AgentPlan 只读
+LOCK_PATH = os.environ.get("S03_AGENT_STEP2_LOCK", "/var/lib/s03-ft/agent-step2-lock.json")         # v2.70：自动回退后的锁定
+BASELINE_PATH = os.environ.get("S03_AGENT_BASELINE", "/etc/s03/agent-baseline.json")               # v2.70：你确认的基准配置
+PLAN_KILL_PATH = os.environ.get("S03_PLAN_KILL_FILE", "/var/lib/s03-ft-agent/user_data/fw_kill.json")
 
 FIELDS = {"enabled", "authorized_from", "testnet_target", "pair_pool", "max_pairs", "risk_scale", "params",
           "strategies", "change_limits"}
+OPTIONAL_FIELDS = {"allocation", "rollback"}                           # v2.69 / v2.70；第二步变更要求有 rollback
+ROLLBACK_FIELDS = {"window_days", "max_dd_pct", "max_sample_age_min"}
 LIMIT_FIELDS = {"min_interval_h", "max_per_week", "max_risk_step", "safety_clear_min"}
 PARAM_KEYS = ("fw_trade_direction", "fw_regime", "fw_router", "fw_selection")   # 与第一步方案允许的键相同（strategy 单独走 v2.68）
 STRATEGY_FIELDS = {"idea", "verdict_file", "verdict_sha256", "code_file", "code_sha256"}
@@ -79,8 +87,8 @@ def load_bounds(path: str | Path = BOUNDS_PATH, owner_uid: int = 0) -> dict:
     if not isinstance(d, dict):
         raise ValueError("边界文件须为 JSON 对象")
     d = {k: v for k, v in d.items() if not k.startswith("_")}          # 以 _ 开头的键是说明文字
-    if set(d) != FIELDS:
-        raise ValueError(f"边界文件须且只能含 {sorted(FIELDS)}（以 _ 开头的说明键除外）")
+    if not FIELDS <= set(d) <= FIELDS | OPTIONAL_FIELDS:
+        raise ValueError(f"边界文件须含 {sorted(FIELDS)}，可选 {sorted(OPTIONAL_FIELDS)}（以 _ 开头的说明键除外）")
     if type(d["enabled"]) is not bool:
         raise ValueError("enabled 须为布尔值")
     _utc(d["authorized_from"])
@@ -128,6 +136,29 @@ def load_bounds(path: str | Path = BOUNDS_PATH, owner_uid: int = 0) -> dict:
     for k in ("min_interval_h", "max_risk_step", "safety_clear_min"):
         if _num(lim[k], k) <= 0:
             raise ValueError(f"change_limits.{k} 须为正数")
+    if "allocation" in d:
+        al = d["allocation"]
+        if not isinstance(al, dict) or set(al) != {"default", "plan"}:
+            raise ValueError("allocation 须为 {default: [下限, 上限], plan: [下限, 上限]}")
+        for k in ("default", "plan"):
+            if not isinstance(al[k], list) or len(al[k]) != 2:
+                raise ValueError(f"allocation.{k} 须为 [下限, 上限]")
+            a, z = (_num(x, f"allocation.{k}") for x in al[k])
+            if not 0 < a <= z <= 1:
+                raise ValueError(f"allocation.{k} 须满足 0 < 下限 ≤ 上限 ≤ 1")
+            al[k] = [a, z]
+        if al["default"][0] + al["plan"][0] > 1 + 1e-12:
+            raise ValueError("allocation 两边下限之和不能超过 1")
+    if "rollback" in d:
+        rb = d["rollback"]
+        if not isinstance(rb, dict) or set(rb) != ROLLBACK_FIELDS:
+            raise ValueError(f"rollback 须且只能含 {sorted(ROLLBACK_FIELDS)}")
+        if not 0 < _num(rb["max_dd_pct"], "rollback.max_dd_pct") < 100:
+            raise ValueError("rollback.max_dd_pct 须在 0–100 之间")
+        for k in ("window_days", "max_sample_age_min"):
+            if _num(rb[k], f"rollback.{k}") <= 0:
+                raise ValueError(f"rollback.{k} 须为正数")
+        d["rollback"] = {k: float(rb[k]) for k in ROLLBACK_FIELDS}
     d["risk_scale"] = [lo, hi]
     d["change_limits"] = {**lim, **{k: float(lim[k]) for k in ("min_interval_h", "max_risk_step", "safety_clear_min")}}
     return d
@@ -148,7 +179,7 @@ def summary(b: dict) -> dict:
             "pair_pool": b["pair_pool"], "max_pairs": b["max_pairs"], "risk_scale": b["risk_scale"],
             "params": {k: list(enumerate(v)) for k, v in b["params"].items()},
             "strategies": {k: {"idea": v["idea"]} for k, v in b["strategies"].items()},
-            "change_limits": b["change_limits"]}
+            "change_limits": b["change_limits"], "allocation": b.get("allocation"), "rollback": b.get("rollback")}
 
 
 def _sha256(path: Path) -> str:
@@ -206,6 +237,8 @@ def _base(b: dict, state: dict, now: _dt.datetime, hold: bool) -> str:
         return "别动标记阻止操作"
     if now < _utc(b["authorized_from"]):
         return "边界授权尚未生效"
+    if "rollback" not in b:                                                # v2.70：没有自动回退就不放开第二步变更
+        return "边界未设置自动回退（rollback）"
     return rate_issue(b, state, now)
 
 
@@ -221,7 +254,8 @@ def _agent(cur_overlay: dict) -> dict:
     return dict(ag) if isinstance(ag, dict) else {}
 
 
-def plan_tune(b: dict, change: dict, state: dict, cur_overlay: dict, hold: bool, now: _dt.datetime):
+def plan_tune(b: dict, change: dict, state: dict, cur_overlay: dict, hold: bool, now: _dt.datetime,
+              plan_share: float | None = None):
     """v2.67：返回 (可以, 原因, 新的叠加配置)。change 可含 pairs（列表）、risk_scale（数字）、params（{键: 取值编号}）。"""
     why = _base(b, state, now, hold)
     if why:
@@ -249,6 +283,8 @@ def plan_tune(b: dict, change: dict, state: dict, cur_overlay: dict, hold: bool,
         return False, f"风险系数 {float(rs):g} 不在边界 [{lo:g}, {hi:g}] 内", None
     if abs(float(rs) - float(cur_rs)) > b["change_limits"]["max_risk_step"] + 1e-12:
         return False, f"单次调幅超过 {b['change_limits']['max_risk_step']:g}", None
+    if plan_share is not None and float(rs) + plan_share > 1 + 1e-12:     # v2.69：已分配给交易计划的份额
+        return False, f"风险系数 {float(rs):g} 加交易计划份额 {plan_share:g} 超过 1", None
     params = change.get("params", {})
     if not isinstance(params, dict):
         return False, "params 须为 {键: 取值编号}", None
@@ -295,3 +331,110 @@ def plan_strategy(b: dict, name: str, state: dict, cur_overlay: dict, n_open: in
     if not lo <= ov["fw_agent"]["risk_scale"] <= hi:
         return False, "当前风险系数不在边界内，先用 tune 调整", None
     return True, f"启用策略 {name}（想法 {entry['idea']}）", ov
+
+
+# ------------------------------------------------------------------ v2.69 风险分配
+def load_allocation(path: str | Path = ALLOCATION_PATH) -> dict:
+    """分配文件：{"default": 份额, "plan": 份额, ...}。不存在 = 没有分配（两边都按各自 fw_limits）。"""
+    try:
+        d = json.loads(Path(path).read_text("utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(d, dict) or not all(isinstance(d.get(k), (int, float)) and not isinstance(d.get(k), bool)
+                                          and 0 < d[k] <= 1 for k in ("default", "plan")):
+        raise ValueError("分配文件无效")
+    return d
+
+
+def plan_allocate(b: dict, change: dict, state: dict, cur_overlay: dict, cur_alloc: dict, hold: bool,
+                  now: _dt.datetime):
+    """v2.69：返回 (可以, 原因, 新的叠加配置, 新的分配)。默认策略的份额就是 fw_agent.risk_scale；
+    交易计划的份额写进分配文件，AgentPlan 把它乘到自己的单笔与总在险风险上。调低不限幅度，调高受 max_risk_step 限制。"""
+    why = _base(b, state, now, hold)
+    if why:
+        return False, why, None, None
+    al = b.get("allocation")
+    if not al:
+        return False, "边界没有设置 allocation", None, None
+    if not isinstance(change, dict) or set(change) != {"default", "plan"}:
+        return False, "分配须同时写 default 和 plan", None, None
+    try:
+        x, y = (_num(change[k], k) for k in ("default", "plan"))
+    except ValueError as e:
+        return False, str(e), None, None
+    ag = _agent(cur_overlay)
+    if "pairs" not in ag:
+        return False, "先用 tune 指定交易对（候选池的子集）", None, None
+    lo, hi = b["risk_scale"]
+    if not (al["default"][0] <= x <= al["default"][1] and lo <= x <= hi):
+        return False, f"默认策略份额 {x:g} 不在边界内", None, None
+    if not al["plan"][0] <= y <= al["plan"][1]:
+        return False, f"交易计划份额 {y:g} 不在边界 [{al['plan'][0]:g}, {al['plan'][1]:g}] 内", None, None
+    if x + y > 1 + 1e-12:
+        return False, f"两边合计 {x + y:g} 超过 1", None, None
+    step = b["change_limits"]["max_risk_step"]
+    cur_x, cur_y = float(ag.get("risk_scale", 1.0)), float(cur_alloc.get("plan", 1.0))
+    if x - cur_x > step + 1e-12 or y - cur_y > step + 1e-12:
+        return False, f"单次调高超过 {step:g}", None, None
+    if math.isclose(x, cur_x) and cur_alloc and math.isclose(y, cur_y):
+        return False, "变更后与当前配置相同", None, None
+    ov = copy.deepcopy(cur_overlay)
+    if not math.isclose(x, cur_x):
+        ov["fw_agent"] = {**{k: v for k, v in ag.items() if k not in ("change_id", "testnet_target")},
+                          "risk_scale": x, "applied_at": now.isoformat(timespec="seconds")}
+    alloc = {"default": x, "plan": y, "applied_at": now.isoformat(timespec="seconds")}
+    return True, f"默认策略 × {x:g}，交易计划 × {y:g}", ov, alloc
+
+
+# ------------------------------------------------------------------ v2.70 自动回退
+BASELINE_KEYS = {"strategy", *PARAM_KEYS, "fw_agent", "allocation"}
+
+
+def load_baseline(path: str | Path = BASELINE_PATH, owner_uid: int = 0):
+    """你确认的基准配置（root 拥有，0644）：叠加配置的内容，另可写 allocation: {"plan": 份额}。
+    返回 (叠加配置, 计划份额或 None)。文件不存在 = 清空叠加配置，计划份额保持当前值（不会因回退调高）。"""
+    p = Path(path)
+    try:
+        d = json.loads(_protected_text(p, owner_uid), object_pairs_hook=_unique)
+    except FileNotFoundError:
+        return {}, None
+    if not isinstance(d, dict) or set(d) - BASELINE_KEYS:
+        raise ValueError(f"基准配置只能含 {sorted(BASELINE_KEYS)}")
+    share = None
+    if "allocation" in d:
+        al = d.pop("allocation")
+        if not isinstance(al, dict) or set(al) != {"plan"} or not 0 < _num(al["plan"], "allocation.plan") <= 1:
+            raise ValueError("基准配置的 allocation 须为 {plan: 0–1 之间的份额}")
+        share = float(al["plan"])
+    ag = d.get("fw_agent")
+    if ag is not None and (not isinstance(ag, dict) or "risk_scale" in ag and not 0 < _num(ag["risk_scale"], "risk_scale") <= 1):
+        raise ValueError("基准配置的 fw_agent 无效")
+    return d, share
+
+
+def sha(obj) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def add_sample(state: dict, side: str, equity: float, now: _dt.datetime, window_days: float) -> float:
+    """记一次权益，返回回看窗口内相对最高点的回撤（%）。存款或取款也会被当成盈亏（见文档）。"""
+    eq = state.setdefault("equity", {})
+    keep = [x for x in eq.get(side, []) if (t := _ts(x[0])) and now - t <= _dt.timedelta(days=window_days)]
+    keep.append([now.isoformat(timespec="seconds"), float(equity)])
+    eq[side] = keep[-5000:]
+    peak = max(v for _, v in keep)
+    return (peak - equity) / peak * 100 if peak > 0 else 0.0
+
+
+def plan_equity(path: str | Path, now: _dt.datetime, max_age_min: float):
+    """交易计划账户的权益：读 AgentPlan 总开关状态文件（AgentPlan 强制开启总开关）。返回 (权益, 已触发总开关, 问题)。"""
+    try:
+        st = json.loads(Path(path).read_text("utf-8"))
+        eq, at = float(st["last_equity"]), _utc(st["updated"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, False, "读不到交易计划账户的权益"
+    if bool(st.get("killed")):
+        return eq, True, ""
+    if now - at > _dt.timedelta(minutes=max_age_min) or eq <= 0:
+        return eq, False, "交易计划账户的权益数据过期"
+    return eq, False, ""

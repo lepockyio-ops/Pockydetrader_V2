@@ -12,6 +12,7 @@ from pathlib import Path
 
 MAX_PER_RUN = 5
 WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
+OPERATOR = os.environ.get("S03_HERMES_OPERATOR", "/usr/local/lib/s03/s03-hermes-operator")
 
 
 def pending(spool: Path, last: str) -> list[Path]:
@@ -38,6 +39,26 @@ def trader_enabled(env: dict) -> bool:
         return False
 
 
+def operator_enabled(env: dict) -> bool:
+    """v2.70：第二步启用（边界文件 enabled、档位 2、没有锁定）时，关键告警另外交给运营者。都是 0644 的非密钥文件。"""
+    import json
+    try:
+        bounds = json.loads(Path(env.get("S03_AGENT_BOUNDS", "/etc/s03/agent-bounds.json")).read_text("utf-8"))
+        level = Path(env.get("S03_AGENT_LEVEL", "/etc/s03/agent-level")).read_text("utf-8").strip()
+    except (OSError, ValueError):
+        return False
+    lock = Path(env.get("S03_AGENT_STEP2_LOCK", "/var/lib/s03-ft/agent-step2-lock.json"))
+    return isinstance(bounds, dict) and bounds.get("enabled") is True and level == "2" and not lock.exists()
+
+
+def is_critical(p: Path) -> bool:
+    try:
+        text = p.read_text("utf-8", errors="replace")
+    except OSError:
+        return False
+    return '"severity": "critical"' in text or '"rule": "regime_change"' in text
+
+
 def main(env=None, run=subprocess.run) -> int:
     env = dict(os.environ if env is None else env)
     spool = Path(env.get("S03_AGENT_SPOOL", "/var/lib/s03-agent-alerts"))
@@ -46,8 +67,11 @@ def main(env=None, run=subprocess.run) -> int:
     last = state.read_text("utf-8").strip() if state.exists() else ""
     todo = pending(spool, last) if spool.is_dir() else []
     trader = trader_enabled(env)
+    operator = operator_enabled(env)
     for p in todo[:MAX_PER_RUN]:
         r = run([WAKE, role_for(p, trader), f"@{p}"], env=env)
+        if operator and is_critical(p):                 # v2.70：运营者另看一次（由 s03-hermes-operator 校验后调用代理）
+            run([OPERATOR, "alert", str(p)], env=env)
         state.write_text(p.name, "utf-8")             # 失败也前进：同一条告警不重复唤醒（结果写进 journal）
         print(p.name, getattr(r, "returncode", None))
     if len(todo) > MAX_PER_RUN:

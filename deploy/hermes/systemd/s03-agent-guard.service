@@ -1,0 +1,13 @@
+[Unit]
+Description=v2.70：第二步自动回退检查（回撤、总开关、监控过期、止损缺失、配置被改动；只会收回权限）
+
+[Service]
+Type=oneshot
+User=@AGENT_USER@
+Group=@AGENT_GROUP@
+EnvironmentFile=-/etc/s03/hermes.env
+ExecStart=/usr/local/bin/s03ft gate guard
+TimeoutStartSec=300
+ProtectSystem=full
+ReadWritePaths=@AGENT_HOME@
+PrivateTmp=yes
