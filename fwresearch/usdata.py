@@ -351,7 +351,7 @@ def update_perp(ex, row: dict, out: Path, tf: str, now_ms: int | None = None) ->
             new["funding"] = fr.resample(pd.Timedelta(milliseconds=step), label="left", closed="left").sum(min_count=1) \
                 .reindex(new.index)
     if new.empty:
-        raise ValueError("没有 K 线")
+        return {"rows": 0, "skipped": "刚上线，还没有走完的 K 线"}
     df = new.reset_index().rename(columns={"index": "time"})
     write_with_manifest(df, path, f"{ex.id}:ohlcv+mark+index+funding",
                         {"pair": sym, "ticker": row["ticker"], "tf": tf, "listed": row.get("listed") or None,
@@ -371,13 +371,16 @@ def update_perps(exchange: str, tf: str, root: Path = ROOT, tickers: list[str] |
     ex.load_markets()
     out = Path(root) / "perps" / exchange / tf
     out.mkdir(parents=True, exist_ok=True)
-    done, failed, streak = 0, {}, 0
+    done, failed, skipped, streak = 0, {}, {}, 0
     for i, row in enumerate(reg.to_dict("records")):
         if i:
             time.sleep(sleep)
         try:
-            update_perp(ex, row, out, tf)
-            done += 1
+            r = update_perp(ex, row, out, tf)
+            if r.get("skipped"):
+                skipped[row["file"]] = r["skipped"]
+            else:
+                done += 1
             streak = 0
         except Exception as e:  # noqa: BLE001
             failed[row["file"]] = f"{type(e).__name__}: {str(e)[:200]}"
@@ -386,7 +389,7 @@ def update_perps(exchange: str, tf: str, root: Path = ROOT, tickers: list[str] |
             if streak >= 5:
                 failed["_stopped"] = "连续 5 个失败，停止（多半被限频或网络问题；稍后再跑会从断点继续）"
                 break
-    return {"exchange": exchange, "tf": tf, "done": done, "failed": failed, "out": str(out)}
+    return {"exchange": exchange, "tf": tf, "done": done, "skipped": skipped, "failed": failed, "out": str(out)}
 
 
 # ------------------------------------------------------------------ 永续复核（正股历史里没有的东西）

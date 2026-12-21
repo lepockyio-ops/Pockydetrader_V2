@@ -152,6 +152,8 @@ def test_update_perps_streak_and_filter(tmp_path):
     res = UD.update_perps("okx", "1d", tmp_path, tickers=["s1", "S2"], make=lambda n: FakeEx(start, 20, D), sleep=0)
     assert res["done"] == 2 and sorted(p.name for p in (tmp_path / "perps/okx/1d").glob("S*.csv")) == \
         ["S1.csv", "S1.funding.csv", "S2.csv", "S2.funding.csv"]
+    res = UD.update_perps("okx", "1d", tmp_path, tickers=["S3"], make=lambda n: FakeEx(start + 10 * D, 0, D), sleep=0)
+    assert res["done"] == 0 and res["skipped"] == {"S3": "刚上线，还没有走完的 K 线"} and not (tmp_path / "perps/okx/1d/S3.csv").exists()
     with pytest.raises(ValueError, match="只支持"):
         UD.update_perps("okx", "5m", tmp_path)
 
