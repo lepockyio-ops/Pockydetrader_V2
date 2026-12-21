@@ -28,6 +28,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "user_data" / "strategies"))
 import fw_venue as V  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_bounds as AB  # noqa: E402
+
 LEVEL_PATH = os.environ.get("S03_AGENT_LEVEL", "/etc/s03/agent-level")
 PRESETS_PATH = os.environ.get("S03_AGENT_PRESETS", "/etc/s03/agent-presets.json")
 OVERLAY_PATH = os.environ.get("S03_AGENT_OVERLAY", "/var/lib/s03-ft/agent-overlay.json")
@@ -58,9 +61,9 @@ def _ts(s) -> _dt.datetime | None:
 
 
 def read_level(path: str | Path) -> int:
-    """仅开放观察和第一阶段。缺失、不可读、未知或尚未实现的档位均退回观察。"""
+    """0 观察、1 第一步（切换方案）、2 第二步（全权运营，v2.66，包含第一步）。缺失、不可读、未知的档位均退回观察。"""
     try:
-        return int(Path(path).read_text("utf-8").strip() == "1")
+        return {"1": 1, "2": 2}.get(Path(path).read_text("utf-8").strip(), 0)
     except (OSError, UnicodeError):
         return 0
 
@@ -261,7 +264,8 @@ class PolicyService:
     """ft：有 get(path) / post(path) 的 freqtrade API 客户端；journal：有 write / read 的监控日志。"""
 
     def __init__(self, ft, journal, presets_path=None, overlay_path=None, state_path=None, hold_path=None,
-                 kill_path=None, wait_s: float = 90.0, sleep=None, level_path=None):
+                 kill_path=None, wait_s: float = 90.0, sleep=None, level_path=None,
+                 bounds_path=None, bounds_state_path=None, bounds_owner_uid: int = 0, strategies_dir=None):
         import time as _time
         self.ft, self.j = ft, journal
         self.level_path = level_path or LEVEL_PATH
@@ -272,6 +276,9 @@ class PolicyService:
         self.hold_path = hold_path or HOLD_PATH
         self.kill_path = kill_path or os.environ.get("S03_KILL_FILE", "/var/lib/s03-ft/user_data/fw_kill.json")
         self.wait_s, self.sleep = wait_s, sleep or _time.sleep
+        self.bounds_path = bounds_path or AB.BOUNDS_PATH                   # v2.66：第二步边界文件
+        self.bounds_state_path = bounds_state_path or AB.BOUNDS_STATE_PATH
+        self.bounds_owner_uid, self.strategies_dir = bounds_owner_uid, strategies_dir or AB.STRATEGIES_DIR
 
     def _hold(self) -> bool:
         try:
@@ -349,8 +356,8 @@ class PolicyService:
             return "官方模拟盘须以暂停状态启动，且已加载的方案须与本机一致"
         return ""
 
-    def _guard(self, cfg: dict, show: dict, resume: bool = False) -> str:
-        if not cfg["enabled"] or read_level(self.level_path) != 1:
+    def _guard(self, cfg: dict, show: dict, resume: bool = False, levels=(1, 2)) -> str:
+        if not cfg["enabled"] or read_level(self.level_path) not in levels:
             return "当前只允许观察"
         if self._hold() or self._killed():
             return "别动标记或总开关阻止操作"
@@ -451,9 +458,12 @@ class PolicyService:
             return back
         return {"ok": True, "note": why, "state": back.get("state")}
 
-    def _reload(self, prev_state: str, original: dict, expected: dict) -> dict:
+    def _reload(self, prev_state: str, original: dict, expected: dict, loader=None) -> dict:
         """重新加载配置（freqtrade 重载后按 initial_state 起来），然后恢复成切换前的状态：
-        原来在运行 → /start；原来暂停 → /stopentry（不能借切换方案解除暂停）。"""
+        原来在运行 → /start；原来暂停 → /stopentry（不能借切换方案解除暂停）。
+        loader：重新读取授权（第一步为方案清单，第二步为边界文件），授权在重载期间变化时保持暂停。"""
+        loader = loader or (lambda: load_presets(self.presets_path))
+        levels = (2,) if original.get("step") == 2 else (1, 2)
         try:
             self.ft.post("reload_config")
         except Exception as e:                                       # noqa: BLE001
@@ -479,7 +489,7 @@ class PolicyService:
                     self.ft.post("stopentry")
                     return {"ok": False, "paused": True, "error": "官方模拟盘重载后意外运行，已请求暂停入场"}
                 issue = self._environment_issue(original, loaded)
-                if issue or self._overlay() != expected or load_presets(self.presets_path) != original:
+                if issue or self._overlay() != expected or loader() != original:
                     return {"ok": False, "paused": True, "error": issue or "重载期间授权变更，保持暂停"}
             if prev_state == "paused":
                 if state == "running":
@@ -494,16 +504,16 @@ class PolicyService:
                         self.ft.post("stopentry")
                         return {"ok": False, "paused": True, "error": "复查时已运行，已请求暂停入场，请人工核对"}
                     return {"ok": False, "error": "复查时官方模拟盘状态未知"}
-                cfg = load_presets(self.presets_path)
+                cfg = loader()
                 issue = safety_issue(views, records, _now(), cfg["limits"]["resume_clear_min"])
                 last = next((r for r in reversed(records) if r.get("kind") in
-                             ("agent_preset", "gate_pause", "auto_pause", "auto_pause_error")), {})
-                if last.get("kind") != "agent_preset" or show.get("state") != state:
+                             ("agent_preset", "agent_operate_applied", "gate_pause", "auto_pause", "auto_pause_error")), {})
+                if last.get("kind") not in ("agent_preset", "agent_operate_applied") or show.get("state") != state:
                     issue = "重载期间发生暂停或状态变化"
                 # v2.56：切换后回到切换前的运行状态不算“恢复暂停”，不要求 allow_resume（恢复 v2.53 规则）；其余检查照旧。
                 if cfg != original or (original.get("testnet_target") and self._overlay() != expected):
                     issue = "重载期间授权变更"
-                issue = self._guard(cfg, show) or issue
+                issue = self._guard(cfg, show, levels=levels) or issue
                 if issue:
                     if state == "running":
                         self.ft.post("stopentry")
@@ -546,3 +556,114 @@ class PolicyService:
         write_json(self.state_path, st)
         self.j.write("agent_resume", reason=reason, note=why)
         return {"ok": True, "note": why}
+
+    # ------------------------------------------------------------ 第二步（全权运营，v2.66–v2.68）
+    def _bounds(self) -> dict:
+        return AB.load_bounds(self.bounds_path, self.bounds_owner_uid)
+
+    def bounds_status(self) -> dict:
+        """v2.66：只读。边界文件摘要、当前档位、运营状态、最近的变更。"""
+        try:
+            b = self._bounds()
+        except (ValueError, OSError) as e:
+            return {"ok": False, "error": f"边界文件无效：{e}"}
+        try:
+            st, ov = load_state(self.bounds_state_path), self._overlay()
+        except (OSError, ValueError):
+            return {"ok": False, "error": "状态文件不可读"}
+        try:
+            show = self.ft.get("show_config")
+        except Exception:                                            # noqa: BLE001
+            show = {}
+        issue = self._guard(AB.as_policy_cfg(b), show, levels=(2,))
+        return {"ok": True, "agent_level": read_level(self.level_path), "hold": self._hold(),
+                "bounds": AB.summary(b), "blocked_reason": issue,
+                "current": {k: ov.get(k) for k in ("strategy", *AB.PARAM_KEYS) if k in ov} | {"fw_agent": ov.get("fw_agent")},
+                "changes_7d": len([t for t in (AB._ts(x) for x in st.get("changes", []))
+                                   if t is not None and _now() - t < _dt.timedelta(days=7)]),
+                "last_change": st.get("last")}
+
+    def operate(self, action: str, body: dict, now: _dt.datetime | None = None) -> dict:
+        """v2.67 tune / v2.68 strategy 的唯一写入口。与第一步相同：先记请求，完成后按同一 id 记结果。"""
+        reason, confidence = body.get("reason"), body.get("confidence")
+        evidence, wake = body.get("evidence", ""), body.get("wake_id", "")
+        if (action not in ("tune", "strategy")
+                or not isinstance(reason, str) or not reason.strip() or len(reason) > 300
+                or not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 600
+                or not isinstance(wake, str) or not wake.strip() or len(wake) > 64
+                or type(confidence) not in (int, float) or not 0 <= confidence <= 1):
+            return {"ok": False, "error": "运营变更须写明理由、依据、置信度（0–1）和唤醒编号"}
+        allowed = {"tune": {"pairs", "risk_scale", "params"}, "strategy": {"name"}}[action]
+        change = {k: v for k, v in body.items() if k not in ("reason", "confidence", "evidence", "wake_id")}
+        if set(change) - allowed or (action == "strategy" and not isinstance(change.get("name"), str)):
+            return {"ok": False, "error": "变更内容含不允许的字段"}
+        uid = uuid.uuid4().hex
+        with self.lock:
+            try:
+                self.j.write("agent_operate", decision_id=uid, wake_id=wake, action=action,
+                             agent_level=read_level(self.level_path), reason=reason.strip(), evidence=evidence,
+                             confidence=confidence, change=change)
+                result = self._operate(action, change, uid, now)
+            except Exception as exc:                                 # noqa: BLE001
+                result = {"ok": False, "error": f"操作中断，需核对状态：{type(exc).__name__}"}
+            try:
+                self.j.write("agent_operate_result", decision_id=uid, wake_id=wake, ok=result["ok"],
+                             detail=result.get("error") or result.get("note", ""))
+            except (ValueError, OSError):
+                return {"ok": False, "error": "审计日志异常，请核对状态，禁止自动重试"}
+            return {**result, "decision_id": uid}
+
+    def _operate(self, action: str, change: dict, uid: str, now: _dt.datetime | None = None) -> dict:
+        try:
+            b = self._bounds()
+        except (ValueError, OSError) as e:
+            return {"ok": False, "error": f"边界文件无效：{e}"}
+        cfg = AB.as_policy_cfg(b)
+        loader = lambda: AB.as_policy_cfg(self._bounds())            # noqa: E731
+        try:
+            show, trades = self.ft.get("show_config"), self.ft.get("status")
+        except Exception as e:                                       # noqa: BLE001
+            return {"ok": False, "error": f"freqtrade API 不可用：{type(e).__name__}"}
+        prev_state = str(show.get("state") or "").lower()
+        issue = self._guard(cfg, show, levels=(2,))
+        if issue or prev_state not in ("running", "paused"):
+            return {"ok": False, "error": issue or "当前状态不可变更"}
+        views = trade_views(trades)
+        now = now or _now()
+        if prev_state == "running":
+            issue = safety_issue(views, self.j.read(), now, cfg["limits"]["resume_clear_min"])
+            if issue:
+                return {"ok": False, "error": issue}
+        st, cur = load_state(self.bounds_state_path), self._overlay()
+        if action == "tune":
+            ok, why, ov = AB.plan_tune(b, change, st, cur, self._hold(), now)
+        else:
+            ok, why, ov = AB.plan_strategy(b, change["name"], st, cur, len(views), self._hold(), now, self.strategies_dir)
+        if not ok:
+            self.j.write("agent_operate_refused", decision_id=uid, action=action, why=why)
+            return {"ok": False, "error": why}
+        if cfg["testnet_target"]:
+            ov["fw_agent"]["testnet_target"] = cfg["testnet_target"]
+        ov["fw_agent"]["change_id"] = uid
+        current = self.ft.get("show_config")
+        if self._bounds() != b or current.get("state") != prev_state or self._guard(cfg, current, levels=(2,)):
+            return {"ok": False, "error": "权限已变更"}
+        write_json(self.overlay_path, ov)
+        st.setdefault("changes", []).append(now.isoformat(timespec="seconds"))
+        st["changes"] = st["changes"][-200:]
+        st["last"] = {"at": now.isoformat(timespec="seconds"), "action": action, "decision_id": uid, "note": why}
+        st["previous_overlay"] = cur
+        write_json(self.bounds_state_path, st)
+        self.j.write("agent_operate_applied", decision_id=uid, action=action, note=why, prev_state=prev_state)
+        back = self._reload(prev_state, cfg, ov, loader)
+        if not back["ok"] and not back.get("paused"):                # 新配置没能起来：退回上一份叠加配置
+            write_json(self.overlay_path, cur)
+            self.j.write("agent_operate_rollback", decision_id=uid, action=action, error=back["error"])
+            if cfg.get("testnet_target"):
+                return {"ok": False, "error": f"已还原文件，官方模拟盘状态未知，不重复重载，请人工核对：{back['error']}"}
+            rollback = self._reload("paused", cfg, cur, loader)
+            msg = "已退回上一份配置并暂停" if rollback["ok"] else "已还原文件，运行状态未知，需人工核对"
+            return {"ok": False, "error": f"{msg}：{back['error']}"}
+        if not back["ok"]:
+            return back
+        return {"ok": True, "note": why, "state": back.get("state")}

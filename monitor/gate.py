@@ -8,6 +8,10 @@ v2.53（agent 代你交易·第一阶段，用户决定 2026-12-18）：另有�
   POST /maintain、/wake  维持决策与唤醒记录（v2.54）
   POST /preset   {"name", "risk_scale", "reason"}：切换到你写好的方案（风险只能调低，间隔、空仓换策略等规则见 agent_policy）
   POST /resume   {"reason"}：只恢复监控“关键告警自动暂停”，原因消失足够久之后
+v2.66–v2.68（第二步·全权运营，档位 2，边界文件 /etc/s03/agent-bounds.json，monitor/agent_bounds.py）：
+  GET  /bounds   边界摘要、当前运营配置、最近变更
+  POST /tune     {"pairs"?, "risk_scale"?, "params"?, "reason", "evidence", "confidence", "wake_id"}：在边界内选交易对、调风险、换参数
+  POST /strategy {"name", ...}：启用边界清单里上线判定通过、代码哈希一致的策略（须空仓）
 仍然没有下单、平仓、改风险上限、总开关的接口。
 认证：Authorization: Bearer <OPENCLAW_GATE_TOKEN>（与 OpenClaw hooks token 不同，各自专用）。
 摘要里不含账户地址、余额、API 钱包信息。
@@ -51,6 +55,8 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None, plan_s
                 self._send(200, status_fn())
             elif self.path == "/policy" and policy is not None:
                 self._send(200, policy.status())
+            elif self.path == "/bounds" and policy is not None:           # v2.66：第二步边界（只读）
+                self._send(200, policy.bounds_status())
             else:
                 self._send(404, {"error": "not allowed"})
 
@@ -80,6 +86,10 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None, plan_s
                     self._send(400, {"ok": False, "error": "必须写明理由"})
                     return
                 res = policy.decide(self.path[1:], b)
+                self._send(200 if res.get("ok") else 409, res)
+                return
+            if policy is not None and self.path in ("/tune", "/strategy"):   # v2.67 / v2.68：第二步运营变更
+                res = policy.operate(self.path[1:], self._body())
                 self._send(200 if res.get("ok") else 409, res)
                 return
             if self.path != "/pause":

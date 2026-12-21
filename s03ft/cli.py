@@ -92,7 +92,7 @@ def unit_state(unit: str) -> str:
 
 
 def gate_call(action: str, reason: str = "", body: dict | None = None) -> dict:
-    """白名单代理：status / policy（GET），pause / wake / maintain / preset / resume（POST）。"""
+    """白名单代理：status / policy / bounds（GET），pause / wake / maintain / preset / resume / tune / strategy（POST）。"""
     url = "http://127.0.0.1:8775" if action == "plan" else GATE_URL
     token_file = "/etc/s03/agent-plan/gate.token" if action == "plan" else GATE_TOKEN_FILE
     if not url.startswith(("http://127.0.0.1", "http://localhost")):
@@ -103,7 +103,7 @@ def gate_call(action: str, reason: str = "", body: dict | None = None) -> dict:
         token = Path(token_file).read_text("utf-8").strip()
     except OSError as e:
         return {"ok": False, "error": f"读取代理 token 失败：{type(e).__name__}"}
-    if action in ("status", "policy"):
+    if action in ("status", "policy", "bounds"):
         req = urllib.request.Request(url + "/" + action, method="GET")
     else:
         payload = body if action == "plan" else {"reason": reason[:200] or "openclaw", **(body or {})}
@@ -112,7 +112,7 @@ def gate_call(action: str, reason: str = "", body: dict | None = None) -> dict:
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=210 if action == "preset" else 10) as r:
+        with urllib.request.urlopen(req, timeout=210 if action in ("preset", "tune", "strategy") else 10) as r:
             return {"ok": True, **json.loads(r.read().decode() or "{}")}
     except urllib.error.HTTPError as e:
         try:                                                     # v2.53：拒绝切换 / 恢复时代理在正文里写了原因
@@ -383,7 +383,8 @@ def cmd_logs(a) -> int:
 def cmd_gate(a) -> int:
     reason = " ".join(a.reason or [])
     if a.action == "plan":
-        if a.wake_id or a.evidence or a.confidence is not None or a.risk != 1.0:
+        if (a.wake_id or a.evidence or a.confidence is not None or a.risk != 1.0
+                or a.pairs or a.risk_scale is not None or a.param):
             return emit({"ok": False, "error": "计划指令只接受操作和编号"}, True)
         parts = a.reason or []
         if len(parts) == 3 and parts[0] == "submit":
@@ -409,6 +410,28 @@ def cmd_gate(a) -> int:
             return emit({"ok": False, "error": "必须写明暂停原因"}, True)
         return emit(gate_call("pause", reason), True)
     meta = {"wake_id": a.wake_id, "evidence": a.evidence, "confidence": a.confidence}
+    if a.action in ("tune", "strategy"):                           # v2.67 / v2.68：第二步运营变更（档位 2，边界文件内）
+        words = list(a.reason or [])
+        body = dict(meta)
+        if a.action == "strategy":
+            if len(words) < 2 or a.pairs or a.risk_scale is not None or a.param:
+                return emit({"ok": False, "error": "用法：s03ft gate strategy --wake-id W --evidence E --confidence C <策略名> <理由>"}, True)
+            body["name"] = words.pop(0)
+        else:
+            if a.pairs:
+                body["pairs"] = [x.strip() for x in a.pairs.split(",") if x.strip()]
+            if a.risk_scale is not None:
+                body["risk_scale"] = a.risk_scale
+            if a.param:
+                try:
+                    body["params"] = {k: int(v) for k, v in (x.split("=", 1) for x in a.param)}
+                except ValueError:
+                    return emit({"ok": False, "error": "--param 的格式是 键=取值编号，例如 fw_trade_direction=1"}, True)
+            if not {"pairs", "risk_scale", "params"} & set(body):
+                return emit({"ok": False, "error": "tune 至少要有 --pairs、--risk-scale 或 --param 之一"}, True)
+        if not words:
+            return emit({"ok": False, "error": "必须写明理由"}, True)
+        return emit(gate_call(a.action, " ".join(words), body), True)
     if a.action in ("wake", "maintain"):
         if not reason.strip():
             return emit({"ok": False, "error": "必须写明理由"}, True)
@@ -554,12 +577,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", choices=sorted(UNITS))
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_logs)
-    p = sub.add_parser("gate", help="白名单代理：status / pause / policy / wake / maintain / preset / resume / plan")
-    p.add_argument("action", choices=["status", "pause", "policy", "preset", "resume", "maintain", "wake", "plan"])
+    p = sub.add_parser("gate", help="白名单代理：status / pause / policy / wake / maintain / preset / resume / plan / bounds / tune / strategy")
+    p.add_argument("action", choices=["status", "pause", "policy", "preset", "resume", "maintain", "wake", "plan",
+                                      "bounds", "tune", "strategy"])
     p.add_argument("--wake-id", default="", help="交易员唤醒编号")
     p.add_argument("--evidence", default="", help="决策所用数据（不要包含账号或密钥）")
     p.add_argument("--confidence", type=float, help="自评置信度，0 到 1")
     p.add_argument("--risk", type=float, default=1.0, help="preset：风险系数（只能调低，默认 1）")
+    p.add_argument("--pairs", default="", help="tune（v2.67）：交易对，逗号分隔，须在边界候选池内")
+    p.add_argument("--risk-scale", type=float, help="tune（v2.67）：风险系数，须在边界区间内")
+    p.add_argument("--param", action="append", default=[], help="tune（v2.67）：键=取值编号（编号见 s03ft gate bounds），可重复")
     p.add_argument("reason", nargs="*")
     p.set_defaults(fn=cmd_gate)
     p = sub.add_parser("equity-events", help="v2.30：美股财报日历（Nasdaq 公开日历，无需 Key）")

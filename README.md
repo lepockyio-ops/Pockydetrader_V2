@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.65 开发版
+# Pockydetrader_V2 · Learner v2.68 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -171,6 +171,7 @@ python examples/plan_demo.py
 | 机构评分与交易归因 | `s03ft reports score --help`、`s03ft attribution --help` |
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
+| 第二步全权运营（档位 2） | `s03ft gate bounds`；`s03ft gate tune …`、`s03ft gate strategy …`（见 [AGENT_OPERATOR](docs/AGENT_OPERATOR.md#命令给-agent)） |
 
 ## 13. 常见问题
 
@@ -190,7 +191,7 @@ python examples/plan_demo.py
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [模拟盘验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
-| Agent | [操作守则](AGENTS.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) |
+| Agent | [操作守则](AGENTS.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) |
 
 ## 15. Agent 权限
 
@@ -200,12 +201,15 @@ Hermes 通过白名单代理操作。Agent 不接触密钥，不直接下单，�
 |---|---|
 | 观察 | 默认档位 0。允许查询和记录判断，禁止切换方案与恢复交易 |
 | 切换模拟盘方案 | 档位 1 且管理员启用清单后，可在预设方案间切换。风险系数不超过 1，换策略或路由须空仓且无挂单 |
+| 全权运营（v2.66–v2.68） | 档位 2 且你写好并启用边界文件 `/etc/s03/agent-bounds.json` 后，可在候选池内选交易对（框架只在这些交易对上开新仓）、在区间内调风险系数（上限不超过 1 = `fw_limits`）、从你列出的取值里换参数、启用登记过且上线判定通过、代码哈希一致的策略（须空仓）。受变更间隔和每周次数限制。档位 2 包含第一步。见 [全权运营](docs/AGENT_OPERATOR.md) |
 | 官方模拟盘授权 | `testnet_target` 默认空，仅允许本地模拟。绑定交易所和 bot 后仅接受该目标，要求暂停启动、开启交易所止损、关闭强制入场 |
 | 恢复自动暂停 | 另需 `allow_resume=true`，仅处理监控确认的止损缺失和入场部分成交卡住两类自动暂停，并复查告警与持仓 |
 | 独立计划授权 | 独立目录 1.5 档、明确启用且绑定单个测试环境，才允许通过专用代理提交和取消计划。独立令牌可查询状态。旧计划不会自动执行，未知订单不重挂 |
 | 拒绝操作 | 实盘、回测、环境不明、档位无效、监控过期、总开关触发或存在 `agent-hold` 时，禁止切换和恢复 |
 
 代理通过受信任的本地 Freqtrade API 核验环境和方案摘要。摘要不覆盖全部运行参数。官方模拟盘重载后必须先暂停，只有原本运行且复查通过的实例才能继续运行。
+
+启用第二步（全权运营）的步骤见 [docs/AGENT_OPERATOR.md](docs/AGENT_OPERATOR.md#启用第二步由你在服务器上完成)：复制并填写边界文件（root 0644），档位改为 2，重启代理。默认不启用。
 
 ### 启用第一步（切换方案）
 
@@ -258,7 +262,13 @@ flowchart TD
 | v2.63 | 交易归因与机构观点评分 | [离线开发版](docs/ATTRIBUTION.md)，未用实际周报和模拟成交验证 |
 | v2.64 | 多组前向模拟验证 | [离线开发版](docs/FORWARD.md)，唤醒定时器默认不启用，尚未登记实验 |
 | v2.65 | 交易计划闭环：交易员提交、成交后管理、对照周报 | [开发版](docs/AGENT_PLAN.md#定时唤醒v265)，定时器默认不启用，待模拟盘验证 |
-| 之后 | 第二步全权运营、第三步临场下单 | 根据证据由你决定 |
+| v2.66 | 第二步：边界文件、档位 2、`gate bounds` 只读查询 | [开发版](docs/AGENT_OPERATOR.md)，默认不启用，待模拟盘验证 |
+| v2.67 | 第二步：`gate tune` 选交易对、调风险系数、换参数 | 同上 |
+| v2.68 | 第二步：`gate strategy` 启用判定通过、哈希一致的策略 | 同上 |
+| v2.69 | 第二步：多账户风险预算分配 | 计划中 |
+| v2.70 | 第二步：运营角色 `s03-operator`、按评估自动回退 | 计划中 |
+| v2.71 | 第二步：评估与验收手册 | 计划中 |
+| 之后 | 第三步临场下单 | 根据证据由你决定 |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
 
@@ -318,4 +328,5 @@ flowchart TD
 - [ ] 交易计划的建议值：唤醒时间、每天最多新提交 3 份、同时有效最多 5 份、入场区间 ≤ 现价 3%、第一目标盈亏比 ≥ 1.5、有效期 ≤ 7 天
 - [ ] 交易计划能选哪些币：用默认策略同一份交易对列表，还是另给候选池
 - [ ] 评估门槛：至少 8 周且 30 笔已平仓
+- [ ] 第二步（全权运营）的边界数值：候选池、`max_pairs`、风险系数区间、允许的参数取值、变更间隔与每周次数（见 [第二步路线图](https://claude.ai/artifact/VZqQStS9fhGDXHKxn1QJoi) 第 5–8 项；示例文件里的数都是示例值）
 - [ ] 观察模式：快照 K 线根数（现为每周期 20 根）、前向判断和计划导入的时限（现为快照所在 K 线收盘前）

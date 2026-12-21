@@ -193,6 +193,8 @@ def is_stop_exit(reason) -> bool:
 
 
 DIRECTIONS = ("both", "long", "short")
+# v2.53 第一步写 preset / risk_scale / verified；v2.67–v2.68 第二步另写 mode / pairs / change_id / strategy_idea（都由白名单代理写入）
+AGENT_KEYS = frozenset({"preset", "risk_scale", "verified", "applied_at", "testnet_target", "mode", "pairs", "change_id", "strategy_idea"})
 
 
 def direction_allows(direction: str, is_short: bool) -> bool:
@@ -576,7 +578,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             raise ValueError("风险限制设置有问题：" + "；".join(lp))
         rs = self.scaling_settings()                       # v2.24：弹性风险；取值无效时报错
         ag = cfg.get("fw_agent") or {}
-        if ag:                                              # v2.53：agent 按方案切换（叠加配置）；取值无效时报错
+        if ag.get("mode") == "bounds":                      # v2.67：第二步（全权运营）；取值无效时报错
+            logger.warning("agent 全权运营：交易对 %s，风险 × %s（%s 变更）", sorted(self._agent_pairs() or ()),
+                           self._agent_risk_scale(), ag.get("applied_at"))
+        elif ag:                                            # v2.53：agent 按方案切换（叠加配置）；取值无效时报错
             logger.warning("agent 方案：%s%s，风险 × %s（%s 切换）", ag.get("preset"), "" if ag.get("verified") else "（未经验证）",
                            self._agent_risk_scale(), ag.get("applied_at"))
         rg = self.regime_settings()                        # v2.35：行情状态；取值无效时报错
@@ -1414,12 +1419,23 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         """v2.53（agent 代你交易·第一阶段）：配置 fw_agent.risk_scale（由白名单代理按你的方案清单写进叠加配置），
         单笔与总在险风险都乘上它。只能在 (0, 1] 之间：agent 只能调低风险。没写 = 1。无效值报错（拒绝入场）。"""
         ag = (getattr(self, "config", None) or {}).get("fw_agent") or {}
-        if not isinstance(ag, dict) or set(ag) - {"preset", "risk_scale", "verified", "applied_at", "testnet_target"}:
-            raise ValueError("fw_agent 只能含 preset / risk_scale / verified / applied_at / testnet_target（由白名单代理写入）")
+        if not isinstance(ag, dict) or set(ag) - AGENT_KEYS:
+            raise ValueError(f"fw_agent 只能含 {sorted(AGENT_KEYS)}（由白名单代理写入）")
         v = ag.get("risk_scale", 1.0)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < float(v) <= 1:
             raise ValueError(f"fw_agent.risk_scale = {v!r} 无效：必须在 (0, 1] 之间（agent 只能调低风险）")
         return float(v)
+
+    def _agent_pairs(self) -> set | None:
+        """v2.67（第二步·全权运营）：fw_agent.pairs 是 agent 在边界候选池里选的交易对，框架只在这些交易对上开新仓。
+        没写 = 不限制（第一步和默认情况）。已有持仓不受影响。无效值报错（拒绝入场）。"""
+        ag = (getattr(self, "config", None) or {}).get("fw_agent") or {}
+        if not isinstance(ag, dict) or "pairs" not in ag:
+            return None
+        pairs = ag["pairs"]
+        if not isinstance(pairs, list) or not pairs or not all(isinstance(p, str) and p for p in pairs):
+            raise ValueError("fw_agent.pairs 必须是非空的交易对列表（由白名单代理写入）")
+        return set(pairs)
 
     def custom_stake_amount(self, pair, current_time, current_rate, proposed_stake, min_stake, max_stake,
                             leverage, entry_tag, side, **kwargs) -> float:
@@ -1603,6 +1619,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             return False
         if not self.side_allowed(pair, short):
             logger.info("配置不允许%s：拒绝入场：%s", "做空" if short else "做多", pair)
+            return False
+        ap = self._agent_pairs()                            # v2.67：第二步 agent 选定的交易对
+        if ap is not None and pair not in ap:
+            logger.info("不在 agent 选定的交易对内（第二步边界）：拒绝入场：%s", pair)
             return False
         ecfg = self.entry_settings()                       # v2.19：设置无效时抛错 → confirm_trade_entry 按拒绝处理
         plan = decode_plan(entry_tag)

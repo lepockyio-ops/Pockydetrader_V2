@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.65 开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.68 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -173,6 +173,9 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.63.1 开发版 | 只改文档（用户要求 2026-12-20）：新增 [AgentPlan 官方模拟盘验证手册](AGENT_PLAN_TESTNET_VALIDATION.md)，供执行验证的 agent 使用。写明 agent 与用户各自的步骤、准备与离线检查、拒绝路径、正常生命周期、作废 / 到期 / 取消、部分成交与止损缺失、重启断线恢复、行情字段六组用例，以及报告模板和建议通过标准；所有额度与上限为用户设定。交易行为不变 |
 | v2.64 开发版 | 多组前向验证（用户决定 2026-12-20）：`s03ft forward`。登记并冻结实验配置（配置哈希相同或实验名重复则拒绝，计入尝试次数）；每次唤醒从一份行情读数派生 A（行情 + 衍生品）、B（再加新闻事件数，从 EQN 新闻事件文件统计）、C（再加机构周报）三份快照，`s03-hermes-forward` 按随机顺序叫醒观察员并记录耗时和失败；按 15m K 线离线模拟入场、止损、分批止盈、最长持仓，扣手续费、止损滑点和实际资金费，算出每笔净 R；报告按组统计并给出配对差值，确认期和留出期按四项同时满足判定；确认期结束后才计算，留出期只能打开一次；全部记录写进只追加的哈希链，`replay` 重算比对。所有数值由登记配置填写。`s03-wake-forward.timer` 只安装不启用。交易行为不变。见 [多组前向验证](FORWARD.md) |
 | v2.65 开发版 | 交易计划闭环（用户决定 2026-12-20，7 项均按推荐）：新角色 `s03-plan-trader`（无工具，只返回 JSON）审阅观察员的多空判断，决定提交或放弃；`s03-hermes-plan analyze` 先用 `freqtrade download-data` 更新公开行情，再快照 → 观察员 → 交易员 → `gate plan submit`，判断和提交须在同一根 15m 内完成；`check` 每 4 小时对活动计划 hold / cancel / tighten / exit。计划代理新增 `list`、`tighten`、`exit`，执行库新增只追加的请求表；收紧止损只能收紧、离当前价至少 `stop_min_pct`、每次唤醒每份计划最多一次，分批目标按原始计划止损换算不变；请求平仓只平这份计划自己的仓，不可撤回，由 AgentPlan 返回 `ap_agent_exit` 执行，不用 forceexit。未成交挂单仍只尝试一次。`s03ft agent report` 只读统计每笔 R、胜率、回撤、成交率、费用分项、决策与调用成本，并与默认策略同期同交易对对照（无数据不估算）。三个定时器（00:16 UTC 分析、每 4 小时检查、周一 01:00 UTC 周报，均为示例值）只安装不启用。见 [AgentPlan](AGENT_PLAN.md#定时唤醒v265) |
+| v2.66 开发版 | 第二步（全权运营）开始，用户决定 2026-12-21：新增边界文件 `/etc/s03/agent-bounds.json`（root 拥有、组和其他用户不可写，示例 `deploy/agent/agent-bounds.example.json`，`enabled: false`，数值均为示例值，安装不放置）；档位 2 启用第二步且包含第一步；代理新增只读 `GET /bounds`（`s03ft gate bounds`），列出边界摘要、参数编号、当前配置和最近变更。见 [全权运营](AGENT_OPERATOR.md) |
+| v2.67 开发版 | `s03ft gate tune`（`POST /tune`）：在候选池内选交易对（≤ `max_pairs`），框架用 `fw_agent.pairs` 只在这些交易对上开新仓；风险系数在边界区间内（上限 ≤ 1 = `fw_limits`），单次调幅 ≤ `max_risk_step`；`fw_trade_direction`、`fw_regime`、`fw_router`、`fw_selection` 只能从边界列出的取值里按编号选。两次变更最小间隔、7 天最多次数由边界设定；写叠加配置、重载并恢复原运行状态，起不来就退回上一份 |
+| v2.68 开发版 | `s03ft gate strategy`（`POST /strategy`）：只能启用边界 `strategies` 里登记的策略，代理核对上线判定文件哈希、判定为“通过”、想法与策略名一致、已安装策略文件哈希一致（不跟随符号链接）；须空仓无挂单、已选交易对；换策略时清掉路由。仍然没有下单、平仓、改风险上限、`dry_run`、总开关的接口 |
 
 ## 来源
 
