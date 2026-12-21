@@ -710,7 +710,8 @@ class PolicyService:
         st["last"] = {"at": now.isoformat(timespec="seconds"), "action": action, "decision_id": uid, "note": why}
         st["previous_overlay"] = cur
         write_json(self.bounds_state_path, st)
-        self.j.write("agent_operate_applied", decision_id=uid, action=action, note=why, prev_state=prev_state)
+        self.j.write("agent_operate_applied", decision_id=uid, action=action, note=why, prev_state=prev_state,
+                     overlay=ov, overlay_sha=AB.sha(ov), allocation=new_alloc)   # v2.71：评估报告追溯生效配置
         if not reload_needed:                                        # 只改了交易计划的份额：AgentPlan 下一次入场时读取
             return {"ok": True, "note": why, "state": prev_state}
         back = self._reload(prev_state, cfg, ov, loader)
@@ -822,7 +823,8 @@ class PolicyService:
             cur = self._overlay()
         except (OSError, ValueError):
             cur = None
-        self.j.write("agent_rollback", decision_id=uid, reasons=reasons, baseline=bool(base))
+        self.j.write("agent_rollback", decision_id=uid, reasons=reasons, baseline=bool(base), overlay=base,
+                     overlay_sha=AB.sha(base))
         if cur == base:
             return {"ok": True, "rolled_back": True, "reasons": reasons, "reload": "叠加配置已是基准，无需重载"}
         self._write_overlay(base)

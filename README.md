@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.70 开发版
+# Pockydetrader_V2 · Learner v2.71 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -171,7 +171,7 @@ python examples/plan_demo.py
 | 机构评分与交易归因 | `s03ft reports score --help`、`s03ft attribution --help` |
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
-| 第二步全权运营（档位 2） | `s03ft gate bounds`；`s03ft gate tune …`、`s03ft gate strategy …`、`s03ft gate allocate …`、`s03ft gate guard`（见 [AGENT_OPERATOR](docs/AGENT_OPERATOR.md#命令给-agent)） |
+| 第二步全权运营（档位 2） | `s03ft gate bounds`；`s03ft gate tune …`、`s03ft gate strategy …`、`s03ft gate allocate …`、`s03ft gate guard`；评估 `s03ft agent operator-report --min-trades <用户设定>`（见 [AGENT_OPERATOR](docs/AGENT_OPERATOR.md#命令给-agent)） |
 
 ## 13. 常见问题
 
@@ -191,7 +191,7 @@ python examples/plan_demo.py
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [模拟盘验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
-| Agent | [操作守则](AGENTS.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) |
+| Agent | [操作守则](AGENTS.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) |
 
 ## 15. Agent 权限
 
@@ -267,7 +267,7 @@ flowchart TD
 | v2.68 | 第二步：`gate strategy` 启用判定通过、哈希一致的策略 | 同上 |
 | v2.69 | 第二步：`gate allocate` 在默认策略和交易计划之间分风险份额 | [开发版](docs/AGENT_OPERATOR.md#风险分配v269)，默认不启用，待模拟盘验证 |
 | v2.70 | 第二步：运营者 `s03-operator`、自动回退与锁定 | [开发版](docs/AGENT_OPERATOR.md#自动回退v270)，定时器只安装不启用，待模拟盘验证 |
-| v2.71 | 第二步：评估与验收手册 | 计划中 |
+| v2.71 | 第二步：运营评估报告与验收手册 | [开发版](docs/AGENT_OPERATOR.md#评估v271)，[验收手册](docs/AGENT_OPERATOR_VALIDATION.md) |
 | 之后 | 第三步临场下单 | 根据证据由你决定 |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。

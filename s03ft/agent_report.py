@@ -273,7 +273,7 @@ def add_parser(sub, emit):
             msg = str(exc) if type(exc) is ValueError else type(exc).__name__
             return emit({"ok": False, "executable": False, "error": msg}, True)
 
-    p = sub.add_parser("agent", help="v2.65 交易计划周报（只读）")
+    p = sub.add_parser("agent", help="v2.65 交易计划周报 / v2.71 第二步运营评估（只读）")
     acts = p.add_subparsers(dest="action", required=True)
     r = acts.add_parser("report")
     r.add_argument("--since", required=True, help="开始日期（UTC，含）YYYY-MM-DD")
@@ -284,4 +284,6 @@ def add_parser(sub, emit):
     r.add_argument("--decisions", type=Path, default=DECISIONS)
     r.add_argument("--pairs", nargs="+", help="对照组交易对（默认取执行库里出现过的交易对）")
     r.add_argument("--out-dir", type=Path, help="写 JSON 和 Markdown 周报的目录")
-    p.set_defaults(fn=command)
+    r.set_defaults(fn=command)
+    from s03ft import operator_report                                   # v2.71：第二步运营评估
+    operator_report.add_parser(acts, emit)
