@@ -506,6 +506,20 @@ def _ft_data_dir() -> str:
     return f"user_data/data/{name}/futures"
 
 
+def _us_equity_bases() -> list[str]:
+    """配置 fw_asset_classes 里非加密类别（如 us_equity）的交易对基础币，例如 TSLA/USDT:USDT → TSLA。"""
+    cfg = Path(os.environ.get("S03_FT_CONFIG", "user_data/config.json"))
+    try:
+        classes = json.loads(cfg.read_text("utf-8")).get("fw_asset_classes") or {}
+    except (OSError, ValueError):
+        return []
+    out = set()
+    for name, c in classes.items():
+        if isinstance(c, dict) and name != "crypto":
+            out.update(str(p).split("/")[0].upper() for p in c.get("pairs") or [] if "*" not in str(p))
+    return sorted(out)
+
+
 def cmd_lab(a) -> int:
     """研究前端（fwresearch）。agent 经这里调用：不允许以人的身份批准想法（--by human / --approver）。"""
     args = [a.sub, *a.args]
@@ -515,6 +529,10 @@ def cmd_lab(a) -> int:
         return 2
     if a.sub == "factors" and "--source" not in args:
         args += ["--source", "freqtrade", "--data-dir", _ft_data_dir()]
+    if a.sub == "factors" and "--coins" not in args and "--exclude" not in args and "ndx100" not in args:
+        ex = _us_equity_bases()                                # v2.73：加密池不混入配置里的美股永续
+        if ex:
+            args += ["--exclude", ",".join(ex)]
     from fwresearch.__main__ import main as fw_main
 
     return fw_main(args)
@@ -614,7 +632,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_research)
     p = sub.add_parser("lab")
-    p.add_argument("sub", choices=["factors", "stats", "matrix", "idea", "news"])
+    p.add_argument("sub", choices=["factors", "stats", "matrix", "idea", "news", "universe"])
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_lab)
     p = sub.add_parser("metrics")

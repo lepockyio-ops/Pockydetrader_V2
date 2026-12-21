@@ -33,7 +33,8 @@ def factors_md(res: dict[str, Any], top: int = 20) -> str:
         f"- 分类阈值：{res['threshold_label']}",
         *([f"- 截面样本：{res['coverage']['dates_usable']} 个日期（{res['coverage']['usable_from']} 起，≥ {res['coverage']['min_assets']} 个标的同时有数据）；"
            f"各标的首个有效日期：{', '.join(f'{k} {v}' for k, v in res['coverage']['first_valid'].items())}"]
-          if res.get("coverage") else []),
+          if res.get("coverage") and not (res.get("universe") or {}).get("membership") else []),
+        *_universe_lines(res.get("universe")),
         "", "## 按 |IR| 排序的前 %d 个" % top, "",
         _md_table(res["table"][:top], ["id", "theme", "ic_mean", "ir", "ic_positive_ratio", "ic_count", "t", "p_adj_bh",
                                        "category", "fdr_significant"]),
@@ -41,12 +42,31 @@ def factors_md(res: dict[str, Any], top: int = 20) -> str:
         "- alive 且 fdr_significant = True 才算“候选”：它只说明因子与之后收益有统计相关，不说明能赚钱。",
         "- 候选因子要写成想法（idea add），再写成策略插件，用本框架回测（含成本、止损、资金费），最后过统计检验。",
         "- reversed 表示方向相反的相关，同样需要先写出机制再用；dead 的因子不要靠调参数“救活”。",
-        "- 截面口径每个时刻只有 5 个币排序，单期 IC 噪声很大；只有一两年数据时结论很容易不稳定。",
+        "- 截面口径每个时刻参与排序的标的越少，单期 IC 噪声越大；只有一两年数据时结论很容易不稳定。",
         "- 截面 IC 只说明“相对强弱”，所有币同涨同跌的部分被抵消；择时型策略请加 --mode time_series 再看一次。",
     ]
     if res.get("skipped"):
         lines += ["", f"跳过 {len(res['skipped'])} 个因子（缺数据列或计算出错），详见 JSON。"]
     return "\n".join(lines) + "\n"
+
+
+def _universe_lines(u: dict[str, Any] | None) -> list[str]:
+    """v2.73：研究范围说明。"""
+    if not u or u.get("kind") == "list":
+        return []
+    m = u.get("membership") or {}
+    name = {"crypto-top": "加密池（成交额前 N 的永续，每月初按当时数据重选）", "ndx100": "美股池（纳斯达克 100 正股）"}[u["kind"]]
+    out = [f"- 研究范围：{name}；{u.get('label', '')}"]
+    if u["kind"] == "crypto-top":
+        out.append(f"- 参数：前 {u['top_n']} 个，上市满 {u['min_listing_days']} 天，按过去 {u['liquidity_days']} 天成交额；"
+                   f"目录里 {u['found']} 个标的，排除 {len(u.get('dropped') or {})} 个（稳定币或排除名单）")
+    else:
+        out.append(f"- 成分股快照：{', '.join(u.get('snapshots') or [])}；没有数据的成分股 {u.get('n_missing_data', 0)} 个")
+    if m:
+        out.append(f"- 截面样本：{m['days_usable']} 个日期（{m['usable_from']} 起，每天 ≥ {m['min_assets']} 个标的）；"
+                   f"每天 {m['per_day_min']}–{m['per_day_max']} 个；进过池子的标的共 {m['members_ever']} 个")
+    out += [f"- 注意：{n}" for n in u.get("notes") or []]
+    return out
 
 
 def stats_md(res: dict[str, Any], title: str = "统计检验报告") -> str:
