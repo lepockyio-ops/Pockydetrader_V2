@@ -6,6 +6,7 @@
 ## 只能运行这些命令
 - `s03ft research plan|run|verify|aggregate|portfolio|verdict|fingerprint|g0|prevalidate …`
 - `s03ft lab factors|stats|matrix …`、`s03ft lab idea add|list|show|move|attach|trials|holdout …`（不含 approved、--by human、--approver）
+- `s03ft lab usdata perps|perp-data|stocks|fred|cboe|review|show …`（v2.76 美股数据，公开数据、手动运行；`stocks` 的 `--sleep` 不低于 1 秒；不加定时器）
 - `s03ft test`、`s03ft doctor --research`
 - `freqtrade download-data|list-data|backtesting-analysis -c user_data/config.json …`
 

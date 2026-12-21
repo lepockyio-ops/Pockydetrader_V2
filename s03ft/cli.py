@@ -8,7 +8,7 @@
   s03ft logs freqtrade|monitor|gate           最近 200 行日志
   s03ft gate status | gate pause <原因>       白名单代理：查看状态 / 暂停新开仓
   s03ft research plan|run|verify|aggregate|portfolio|portfolio-verify|verdict|g0 [参数…]   研究矩阵与组合回测（freqtrade）
-  s03ft lab factors|stats|matrix|idea [参数…]  研究前端：筛因子、统计检验、想法登记簿（docs/RESEARCH_LAB.md）
+  s03ft lab factors|stats|matrix|idea|usdata [参数…]  研究前端：筛因子、统计检验、想法登记簿、美股数据（docs/RESEARCH_LAB.md）
   s03ft lab news check|blocks|daily|backfill|replay …  新闻（Odaily，可加 EQN）：自检、当前守卫、每日汇总、历史回填、守卫回放
   s03ft metrics [--json]                      读取程序算好的复盘指标
   s03ft market snapshot|observe|review        本地行情观察、模拟判断与核对
@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import shutil
@@ -512,11 +513,18 @@ def _us_equity_bases() -> list[str]:
     try:
         classes = json.loads(cfg.read_text("utf-8")).get("fw_asset_classes") or {}
     except (OSError, ValueError):
-        return []
+        classes = {}
     out = set()
     for name, c in classes.items():
         if isinstance(c, dict) and name != "crypto":
             out.update(str(p).split("/")[0].upper() for p in c.get("pairs") or [] if "*" not in str(p))
+    # v2.76：auto_tradfi 时配置里没有列出美股永续，再加上 usdata perps 登记表里的（交易所实际的美股永续）
+    for reg in sorted(Path(os.environ.get("S03_US_ROOT", "research/data/us")).glob("perps/*.csv")):
+        try:
+            with reg.open(encoding="utf-8") as fh:
+                out.update(str(r["pair"]).split("/")[0].upper() for r in csv.DictReader(fh) if r.get("pair"))
+        except (OSError, KeyError, ValueError):
+            continue
     return sorted(out)
 
 
@@ -527,9 +535,16 @@ def cmd_lab(a) -> int:
         print(json.dumps({"error": "批准想法只能由人在终端用 python -m fwresearch idea move … --by human 执行"},
                          ensure_ascii=False))
         return 2
+    us = next((u for u in ("us-perps-long", "us-perps", "ndx100") if u in args), None)
     if a.sub == "factors" and "--source" not in args:
-        args += ["--source", "freqtrade", "--data-dir", _ft_data_dir()]
-    if a.sub == "factors" and "--coins" not in args and "--exclude" not in args and "ndx100" not in args:
+        if us:                                                 # v2.76：美股池默认读 usdata 下载的数据
+            exch = args[args.index("--exchange") + 1] if "--exchange" in args[:-1] else "okx"
+            tf = args[args.index("--tf") + 1] if "--tf" in args[:-1] else "1d"
+            d = f"research/data/us/perps/{exch}/{tf}" if us == "us-perps" else "research/data/us/stocks"
+            args += ["--source", "csv", "--data-dir", d]
+        else:
+            args += ["--source", "freqtrade", "--data-dir", _ft_data_dir()]
+    if a.sub == "factors" and "--coins" not in args and "--exclude" not in args and not us:
         ex = _us_equity_bases()                                # v2.73：加密池不混入配置里的美股永续
         if ex:
             args += ["--exclude", ",".join(ex)]
@@ -633,7 +648,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_research)
     p = sub.add_parser("lab")
-    p.add_argument("sub", choices=["factors", "stats", "matrix", "idea", "news", "universe"])
+    p.add_argument("sub", choices=["factors", "stats", "matrix", "idea", "news", "universe", "usdata"])
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_lab)
     p = sub.add_parser("metrics")

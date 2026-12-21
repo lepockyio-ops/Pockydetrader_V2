@@ -24,6 +24,8 @@ import pandas as pd
 DEFAULTS = {
     "crypto-top": {"top_n": 30, "min_listing_days": 90, "liquidity_days": 30, "min_assets": 10},
     "ndx100": {"min_assets": 50},
+    "us-perps": {"min_assets": 20, "min_listing_days": 7},     # v2.76：交易所美股永续（永续自己的数据）
+    "us-perps-long": {"min_assets": 30},                       # v2.76：同一批股票的正股长历史
 }
 STABLE = re.compile(r"(USDT|USDC|FDUSD|TUSD|BUSD|DAI|USDE|USDP|PYUSD|USD1|RLUSD|USDS|BFUSD|XUSD|EUR|EURI|AEUR|GBP)",
                     re.IGNORECASE)
@@ -170,6 +172,16 @@ def today() -> str:
 
 
 # ------------------------------------------------------------------ 汇总
+def listing_membership(index: pd.DatetimeIndex, columns: list[str], listed: dict[str, str],
+                       min_listing_days: int) -> pd.DataFrame:
+    """v2.76 us-perps：上线满 min_listing_days 天才进池（避开刚上线的几天）；没有上线时间的用首个有效 K 线。"""
+    out = pd.DataFrame(False, index=index, columns=columns)
+    for c in columns:
+        if listed.get(c):
+            out[c] = index >= pd.Timestamp(listed[c], tz="UTC") + pd.Timedelta(days=min_listing_days)
+    return out
+
+
 def summary(member: pd.DataFrame, min_assets: int) -> dict:
     n = member.sum(axis=1)
     ok = n >= min_assets

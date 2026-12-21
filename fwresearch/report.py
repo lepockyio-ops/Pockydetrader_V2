@@ -76,11 +76,16 @@ def _universe_lines(u: dict[str, Any] | None) -> list[str]:
     if not u or u.get("kind") == "list":
         return []
     m = u.get("membership") or {}
-    name = {"crypto-top": "加密池（成交额前 N 的永续，每月初按当时数据重选）", "ndx100": "美股池（纳斯达克 100 正股）"}[u["kind"]]
+    name = {"crypto-top": "加密池（成交额前 N 的永续，每月初按当时数据重选）", "ndx100": "美股池（纳斯达克 100 正股）",
+            "us-perps": f"美股永续池（{u.get('exchange')} 实际有永续的美股，永续自己的数据，按上线日期进池）",
+            "us-perps-long": f"美股永续股票的正股长历史（{u.get('exchange')} 的永续登记表）"}[u["kind"]]
     out = [f"- 研究范围：{name}；{u.get('label', '')}"]
     if u["kind"] == "crypto-top":
         out.append(f"- 参数：前 {u['top_n']} 个，上市满 {u['min_listing_days']} 天，按过去 {u['liquidity_days']} 天成交额；"
                    f"目录里 {u['found']} 个标的，排除 {len(u.get('dropped') or {})} 个（稳定币或排除名单）")
+    elif u["kind"] in ("us-perps", "us-perps-long"):
+        extra = f"，上线满 {u['min_listing_days']} 天进池" if u["kind"] == "us-perps" else ""
+        out.append(f"- 登记表 {u.get('n_registry')} 只股票{extra}；没有数据的 {u.get('n_missing_data', 0)} 个")
     else:
         out.append(f"- 成分股快照：{', '.join(u.get('snapshots') or [])}；没有数据的成分股 {u.get('n_missing_data', 0)} 个")
     if m:

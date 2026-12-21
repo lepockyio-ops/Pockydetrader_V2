@@ -88,7 +88,9 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
 | 范围 | 怎么选 | 默认值（示例值） |
 |---|---|---|
 | `crypto-top`（默认） | 数据目录里的 USDT 永续，排除稳定币和美股永续（`s03ft lab factors` 自动排除配置 `fw_asset_classes` 里的美股永续，也可以 `--exclude`）。每月初按此前 30 天成交额（close × volume）取前 N 个，只用该月初之前的 K 线；上市（首个有效日期）不满 90 天的不进池，已停止交易的出池 | `--top-n 30`、`--min-listing-days 90`、`--liquidity-days 30`、`--min-assets 10` |
-| `ndx100` | 纳斯达克 100 成分股的**正股**日线（`--source csv`，目录里每只股票一个 `{代码}.csv`）。交易所上的美股永续只有少数几个、历史也短，不适合做截面；在正股上筛出的因子再用永续回测确认（永续 7×24 交易、有资金费，和正股不完全一样） | `--min-assets 50` |
+| `ndx100` | 纳斯达克 100 成分股的**正股**日线（`--source csv`，目录里每只股票一个 `{代码}.csv`）。v2.76 起美股研究主要用下面两个范围（你的美股都在交易所以永续交易），`ndx100` 保留作对照 | `--min-assets 50` |
+| `us-perps`（v2.76） | 交易所**实际有永续的美股**，用永续自己的日线（`usdata perp-data --tf 1d`），按登记表的上线日期进池（上线满 7 天） | `--exchange okx`、`--min-listing-days 7`、`--min-assets 20` |
+| `us-perps-long`（v2.76） | 同一批股票的**正股长历史**（`usdata stocks`）。永续历史不到一年，先在这里找候选因子，再到 `us-perps` 上复核；报告写明选择偏差（股票池是交易所现在挑的热门股） | `--min-assets 30` |
 | `--coins A,B,…` | 你指定的标的，不建成员表（v2.72 及以前的做法） | `--min-assets 5` |
 
 - **每天的标的数可以不同**：截面 IC 只用当天在池子里、同时有因子值和前向收益的标的，少于 `--min-assets` 的日期跳过。
@@ -99,8 +101,44 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
   `research/lab/universe/ndx100-YYYY-MM-DD.json`，同一天不覆盖；也可以 `universe import --file 名单.txt --as-of 日期` 导入。
   某个日期用当时最近的一份快照。**早于第一份快照的日期只能用第一份名单，存在幸存者偏差**，报告里会写明；
   建议从现在开始定期（例如每季度）抓一份，以后的回看就是时间点正确的。
-- 正股日线的下载在 v2.76（美股数据层）加入；在那之前可以用任意来源放进 `{代码}.csv`（列 time/open/high/low/close/volume）。
+- 正股日线用 `usdata stocks` 下载（v2.76，见下一节）；也可以用任意来源放进 `{代码}.csv`（列 time/open/high/low/close/volume）。
 - 少量标的（例如几个美股永续）照常用时间序列 IC（`--coins … --mode time_series`）。
+
+## 美股数据层（v2.76）
+
+用户决定 2026-12-21（按推荐，第二版）：你的美股全部在加密货币交易所以**股票永续**交易，所以数据层以交易所数据为主，
+正股和官方数据为辅。全部是公开数据，不需要 Key，不下单；全部是**手动命令**，不加定时器。数据写到 `research/data/us/`
+（不提交），每份文件旁边有 manifest（来源、下载时间、行数、SHA-256）。
+
+| 命令（`s03ft lab usdata …` 或 `python -m fwresearch usdata …`） | 内容 |
+|---|---|
+| `perps --exchange okx` | 美股永续登记表 `perps/okx.csv`：交易对、正股代码、上线日期。判断方法和实盘相同（`fw_assets`：交易所标成 TradFi，排除商品、外汇、非美股、未上市公司）。合约代码和正股代码不同时用 `--aliases 文件`（每行“合约代码,正股代码”）补映射 |
+| `perp-data --exchange okx --tf 1h`（或 `--tf 1d`） | 每个永续一个文件 `perps/okx/<周期>/<代码>.csv`：K 线、`mark_close`（标记价）、`index_close`（交易所的标的参考价）、`funding`（这根 K 线内结算的资金费之和）。增量更新，可中断续跑；最后一根没走完的 K 线不存 |
+| `stocks`（默认取登记表里的股票；`--universe ndx100` 或 `--tickers` 也可以） | 正股日线（Yahoo 公开图表接口，复权 OHLC + `close_raw` 未复权收盘价），默认从 2015-01-01 起，每只间隔至少 1 秒，连续 5 只失败就停 |
+| `fred` / `cboe` | FRED：CPI、核心 CPI、失业率、非农（BLS），EFFR、SOFR（纽约联储），2 年、10 年国债和利差；每行带 `available_from` = 日期 + 发布延迟（示例值）。CBOE：VIX、VIX3M 日线 |
+| `review --exchange okx` | 永续复核（见下） |
+| `show` | 已下载数据的汇总 |
+
+**研究流程**：`us-perps-long`（正股多年历史）找候选因子 → `us-perps`（永续自己的数据，按上线日期进池）复核 →
+`review` 看正股历史里没有的东西。
+
+**`review` 输出**（`research/lab/usperps-review-<交易所>-*.json|md`，只有描述统计，没有阈值）：
+- 各时段的成交占比：正常时段、盘前盘后、休市（夜间、周末、假日），按 1 小时 K 线的开始时间划分（近似）；
+- 永续相对指数价的溢价（bp）：各时段的中位数、平均绝对值、95% 分位；
+- 资金费：结算次数、非零占比、年化；
+- 休市跳空：每次“收盘 → 下次开盘”，永续在休市期间的涨跌对比正股的实际开盘跳空（未复权），给出相关、方向命中率、β、
+  平均误差；周末与长假单独一行。相关和命中率高，说明休市时永续的走势已经包含开盘信息；低，则休市时段的价格主要是噪声。
+
+**已核验 / 未核验（2026-12-21）**：
+- OKX：已实测。股票永续 `instCategory = 3`，上线时间 `listTime`；最早一批 2026-02-25 上线，按框架规则识别为美股的有 228 个；
+  K 线、标记价、指数价能从上线起取到；资金费历史只能取到最近约 3 个月，更早的靠以后每次更新累积。
+- Binance（上线时间 `onboardDate`）、Bitget（`launchTime`）、Hyperliquid（HIP-3，没有上线时间和指数价历史，取最近 5000 根）：
+  本环境访问不到，字段名来自交易所文档，未实测。第一次在服务器上运行时请看输出。
+- Yahoo、FRED、CBOE：本环境访问不到（限频或网络拦截），解析代码按公开格式写并有测试，未实测。
+
+**时间点**：FRED 的历史值是修订后的最新值（不是当时公布的初值），只能在 `available_from` 之后使用；Yahoo 的复权价会随以后的
+拆股、分红整体改写；永续数据按下载时间记 manifest。SEC 财报数据往后放（季度数据在不到一年的永续样本里只有 2 到 3 个点，
+财报日期已经有 v2.30 接的 Nasdaq 日历）。
 
 ## 预验证关卡（v2.75）
 
@@ -488,8 +526,9 @@ hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑
 | 命令 | 作用 |
 |---|---|
 | `s03ft research prevalidate --idea <id> [--checks mcpt,plateau,walk_forward] [--start 20220101] [--n-perm N]` | v2.75 预验证：MCPT、参数平原、滚动前推（只用开发段）；阈值文件 `user_data/fw_prevalidate.json` 由你设定 |
-| `s03ft lab factors [--universe crypto-top|ndx100] [--coins …] [--mode auto|cross_section|time_series] [--horizon N] [--library core|alpha158|alpha101|haa|all] [--no-dup-check]` | 筛因子（v2.73 默认加密池前 30，跨币种比较；v2.74 默认做换皮检测，`--library` 加入已知因子库），输出 `research/lab/factors-<范围>-*.json|md` |
+| `s03ft lab factors [--universe crypto-top|ndx100|us-perps|us-perps-long] [--coins …] [--mode auto|cross_section|time_series] [--horizon N] [--library core|alpha158|alpha101|haa|all] [--no-dup-check]` | 筛因子（v2.73 默认加密池前 30，跨币种比较；v2.74 默认做换皮检测，`--library` 加入已知因子库），输出 `research/lab/factors-<范围>-*.json|md` |
 | `s03ft lab universe fetch|import|show` | v2.73：纳斯达克 100 成分股快照 |
+| `s03ft lab usdata perps|perp-data|stocks|fred|cboe|review|show` | v2.76：美股数据层（交易所美股永续、正股长样本、FRED、VIX；手动命令） |
 | `s03ft lab stats --trades <csv> --holdout-start <日期>` | 对一份逐笔交易做统计检验（不指定样本外段 → 证据不足） |
 | `s03ft lab matrix --holdout-start <日期> [--stress auto]` | 研究矩阵的多方案检验（含 PBO、压力方案的总判定） |
 | `s03ft lab idea add|list|show|move|attach|trials` | 想法登记簿（`research/ideas.jsonl`，只追加，建议提交到仓库） |
