@@ -248,5 +248,5 @@ def test_export_refuses_tampered_book_and_mismatched_trade(env, capsys):
 def test_cli_routes_sync_and_status_to_gate(monkeypatch, capsys):
     monkeypatch.setenv("S03FT_DRY_RUN", "1")
     for action in ("sync", "status"):
-        assert cli.main(["live-order", action]) == 0
+        assert cli.main(["live-order", action, "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["op"] == action
