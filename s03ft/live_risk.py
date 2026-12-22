@@ -23,8 +23,10 @@ from pathlib import Path
 from s03ft import live as L
 
 STATE_PATH = os.environ.get("S03_LIVE_RISK_STATE", "/var/lib/s03-live-risk/state.json")
-TRADES_DB = os.environ.get("S03_LIVE_TRADES_DB", "")            # AgentLive 的交易库；没有默认值，缺了就拒绝
-KILL_FILE = os.environ.get("S03_LIVE_KILL_FILE", "")            # AgentLive 的总开关状态文件；同上
+# v2.81.1：默认就是模块 A 的独立实例（与 live_order.ROOT、live_preflight 要求的 db_url 相同）；读不到仍然拒绝
+_ROOT = Path(os.environ.get("S03_LIVE_ROOT", "/var/lib/s03-ft-live"))
+TRADES_DB = os.environ.get("S03_LIVE_TRADES_DB", str(_ROOT / "tradesv3.agent-live-testnet.sqlite"))
+KILL_FILE = os.environ.get("S03_LIVE_KILL_FILE", str(_ROOT / "user_data/fw_kill.json"))
 FIELDS = {"enabled", "daily_loss_pct", "loss_streak", "pair_loss_cooldown_h", "max_data_age_min"}
 STREAK_FIELDS = {"count", "cooldown_h"}
 SIDES = ("long", "short")

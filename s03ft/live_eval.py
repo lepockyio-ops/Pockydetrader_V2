@@ -14,9 +14,9 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from s03ft import live
+from s03ft import live, live_order
 
-PROTOCOL = "v2.82/1"
+PROTOCOL = "v2.82/2"
 METRICS = {
     "primary": "mean(net R), max drawdown of cumulative closed R",
     "population": "UTC [start,end), created/opened in window, closed before end",
@@ -25,6 +25,11 @@ METRICS = {
     "freqtrade": "close_profit_abs / fw_init_risk",
     "secondary": "median,win rate,payoff,profit factor,worst,loss streak,fill rate,wakes,rejections",
     "uncertainty": "per group avg R, resample active UTC close days, 2000 draws, seed 282, central 95%",
+    "matching": "accepted decision -> execution id, wake, immutable source -> request, history -> AgentLive id, tag",
+    "paired": "both closed before end, net R delta = agent - shadow, adverse bp = side * (fill / paper - 1) * 1e4",
+    "execution": "filled, expired, cancelled / submitted; partial and protection evidence / filled; management outcomes",
+    "latency": "first observed positive fill time minus decision time, seconds",
+    "evidence": "insufficient when execution missing, unmatched closes, incomplete audit evidence, stop_missing or shadow gaps",
     "decision": "closed >= min_closed, mean >= min_avg_r, drawdown <= max_drawdown_r",
 }
 REGISTRY = "live-eval.sqlite"
@@ -93,7 +98,7 @@ def _snapshot(name):
 def _config(raw, now):
     keys = {"id", "exchange", "pairs", "start", "end", "shadow", "min_closed",
             "min_avg_r", "max_drawdown_r", "max_gap_hours"}
-    _require(isinstance(raw, dict) and keys <= raw.keys() <= keys | {"rule", "agent"}, "登记字段不完整或未知")
+    _require(isinstance(raw, dict) and keys <= raw.keys() <= keys | {"rule", "agent", "execution"}, "登记字段不完整或未知")
     c = dict(raw)
     _require(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", c["id"]), "实验编号无效")
     _require(c["exchange"] in ("okx", "binance", "hyperliquid", "bitget"), "交易所无效")
@@ -109,6 +114,9 @@ def _config(raw, now):
     _number(c["min_avg_r"])
     _require("agent" not in c or "rule" in c, "临场组须同时登记规则组")
     paths = [c["shadow"]]
+    if "execution" in c:
+        _require("agent" in c, "执行库须与临场交易库一同登记")
+        paths.append(c["execution"])
     for group in ("rule", "agent"):
         if group not in c:
             continue
@@ -258,7 +266,7 @@ def _summary(rows, c, problems):
             "criteria": "证据不足" if problems else "达到登记指标" if passed else "未达到登记指标"}
 
 
-def _shadow(c):
+def _shadow(c, paper=None):
     start, end = _time(c["start"]), _time(c["end"])
     pairs = set(c["pairs"])
     wakes, entries, rows = {}, {}, []
@@ -311,6 +319,11 @@ def _shadow(c):
                 status = "pending"
             states[status] += 1
             types[kind][status] += 1
+            if paper is not None:
+                paper[p["decision_id"]] = {"status": status, "pair": p["pair"], "kind": kind,
+                                           "side": p["side"], "at": at, "position_id": p["id"],
+                                           "r": p["realized_r"] if status == "closed" else None,
+                                           "price": p["entry_price"] if status in ("open", "closed") else None}
             if status != "closed":
                 continue
             _require(p["remaining"] == 0 and _number(p["entry_price"]) > 0 and
@@ -337,7 +350,7 @@ def _shadow(c):
             "fill_rate": {k: _ratio(v["open"] + v["closed"], v.total()) for k, v in types.items()}}
 
 
-def _trades(c, group):
+def _trades(c, group, trades=None):
     src = c[group]
     _require(_hash(_file(src["file"])) == src["sha256"], "策略与登记版本不一致")
     start, end = _time(c["start"]), _time(c["end"])
@@ -347,8 +360,9 @@ def _trades(c, group):
         for tid, risk in db.execute("SELECT ft_trade_id,cd_value FROM trade_custom_data WHERE cd_key='fw_init_risk'"):
             risks[tid].append(risk)
         seen = set()
-        for t in db.execute("""SELECT id, strategy, exchange, pair, is_short, open_date, close_date,
-                                      is_open, close_profit_abs FROM trades"""):
+        extra = ", enter_tag, open_rate" if trades is not None else ""
+        for t in db.execute(f"""SELECT id, strategy, exchange, pair, is_short, open_date, close_date,
+                                       is_open, close_profit_abs{extra} FROM trades"""):
             opened = _time(t["open_date"], ft=True)
             if not start <= opened < end or t["pair"] not in c["pairs"]:
                 continue
@@ -358,6 +372,10 @@ def _trades(c, group):
             seen.add(tid)
             _require(t["is_short"] in (0, 1) and t["is_open"] == int(t["close_date"] is None), "交易状态异常")
             closed = _time(t["close_date"], ft=True) if not t["is_open"] else None
+            if trades is not None:
+                trades[tid] = {"pair": t["pair"], "side": -1 if t["is_short"] else 1, "tag": t["enter_tag"],
+                               "opened": opened, "closed": closed if closed and closed < end else None,
+                               "price": t["open_rate"], "r": None}
             if closed is None or closed >= end:
                 unclosed += 1
                 continue
@@ -369,30 +387,269 @@ def _trades(c, group):
             except (ValueError, TypeError, OverflowError):
                 missing.append(tid)
                 continue
+            if trades is not None:
+                trades[tid]["r"] = net
             rows.append({"id": tid, "pair": t["pair"], "side": "short" if t["is_short"] else "long",
                          "r": net, "closed": closed})
     issues = ["初始风险或净盈亏无效"] if missing else []
-    if group == "agent":
-        issues.append("缺少 orders 契约核验，仅描述交易库样本")
+    if group == "agent" and trades is None:
+        issues.append("未登记执行库，仅描述交易库样本")
     return {**_summary(rows, c, issues), "sha256": digest, "unclosed": unclosed, "missing_r_ids": sorted(missing)}
+
+
+# ------------------- v2.79/v2.80 执行证据。只用纯查询和来源核验，绝不调用执行库的写事务。
+def _audit(db, order, end):
+    oid = order["id"]
+    changes = [(_time(at), state) for at, state in db.execute(
+        "SELECT at,state FROM audit WHERE id=? ORDER BY seq", (oid,))]
+    _require(changes and changes[0] == (_time(order["submitted"]), "waiting")
+             and changes[-1] == (_time(order["updated"]), order["state"]), "订单与审计首尾不一致")
+    transitions = {"waiting": {"claimed", "expired", "invalidated", "cancelled"},
+                   "claimed": {"filled", "cancelling", "closed", "cancelled"},
+                   "cancelling": {"filled", "closed", "cancelled"}, "filled": {"closed"}}
+    for (a, old), (b, new) in zip(changes, changes[1:]):
+        _require(a <= b and new in transitions.get(old, ()), "订单审计状态或时间回退")
+    visible = [(at, state) for at, state in changes if at < end]
+    claim = next((at for at, state in visible if state == "claimed"), None)
+    return visible[-1][1], claim
+
+
+def _source(shadow, order, paper):
+    oid = order["id"]
+    current = live.accepted_entry(shadow, oid, order["wake_id"])
+    source = json.loads(order["source"], object_pairs_hook=live._unique)["entry"]
+    _require(isinstance(source, dict) and isinstance(source["paper"], dict), "缺少纸面来源")
+    terms = live_order._read(order)  # 只校验原始来源哈希和从决策推导的下单要素
+    _require(source["decision"] == current["decision"] and source["at"] == current["at"]
+             and terms["stop"] == current["paper"]["stop0"] and terms["risk_scale"] == current["paper"]["risk_scale"]
+             and terms["confidence"] == current["paper"]["confidence"]
+             and terms["pair"] == paper["pair"] and terms["side"] == paper["side"]
+             and terms["order_type"] == paper["kind"] and _time(order["submitted"]) >= paper["at"],
+             "订单与原始开仓决定不一致")
+    # 持仓后来可成交、减仓、收紧及平仓。只比对开仓时即固定的字段。
+    for field in ("id", "decision_id", "pair", "side", "created_at", "order_type", "limit_price", "stop0",
+                  "risk_scale", "confidence", "expected_hold_days"):
+        _require(source["paper"][field] == current["paper"][field], "纸面持仓来源不一致")
+    price = paper["price"] if paper["kind"] == "ioc" else current["paper"]["limit_price"]
+    _require(terms["entry_price"] == price, "原始下单价格与纸面来源不符")
+
+
+def _quantities(detail, side, request):
+    entry = detail["entry"]
+    orders = detail["orders"]
+    _require(isinstance(orders, dict) and entry in orders, "缺少入场单")
+    entry_side = "buy" if side == 1 else "sell"
+    exited = 0.
+    for key, (kind, status, qty, size) in orders.items():
+        _require(kind in ("buy", "sell", "stoploss") and (key == entry) == (kind == entry_side)
+                 and status in live_order.CANCELLED | {"open", "closed"}
+                 and 0 <= _number(qty) <= _number(size) and size > 0, "订单方向、状态或数量异常")
+        if key != entry:
+            exited += qty
+    _, status, filled, amount = orders[entry]
+    _require(math.isclose(amount, request["amount"], rel_tol=1e-9), "入场数量与占用请求不符")
+    phase = detail["phase"]
+    if phase == "closed":
+        _require(filled > 0 and math.isclose(filled, exited, rel_tol=1e-9)
+                 and all(o[1] != "open" for o in orders.values()), "已平仓订单数量未核平")
+    elif phase in ("cancelled", "verify_cancel"):
+        _require(not filled and len(orders) == 1 and status in live_order.CANCELLED, "零成交撤单证据异常")
+    elif phase in ("pending", "partial"):
+        _require(status == "open" and len(orders) == 1 and (filled > 0) == (phase == "partial"), "挂单证据异常")
+    else:
+        _require(phase in ("protected", "reduced", "stop_missing") and status != "open" and filled > exited,
+                 "持仓证据异常")
+        protection = any(o[0] == "stoploss" and o[1] == "open" and o[3] - o[2] >= filled - exited
+                         for o in orders.values())
+        _require(protection == (phase != "stop_missing") and (not protection or (phase == "reduced") == (exited > 0)),
+                 "止损或减仓证据与阶段不一致")
+    return filled
+
+
+def _history_at(db, oid, claim, end, exchange, paper):
+    request = db.execute("SELECT tag,amount,rate FROM entry_request WHERE id=?", (oid,)).fetchone() if claim else None
+    if request:
+        _require(isinstance(request["tag"], str) and request["tag"].endswith("|u=al-" + oid) and _number(request["amount"]) > 0
+                 and _number(request["rate"]) > 0, "占用请求与决定不符")
+    previous = first_fill = None
+    last_at = claim
+    phases = set()
+    for at, phase, raw in db.execute("SELECT at,phase,detail FROM order_history WHERE id=? ORDER BY seq", (oid,)):
+        at = _time(at)
+        if at >= end:
+            continue
+        _require(claim and last_at <= at, "订单证据早于占用或时间回退")
+        if not request:
+            return None, None, phases
+        detail = json.loads(raw, object_pairs_hook=live._unique)
+        _require(detail["phase"] == phase and detail["exchange"] == exchange and detail["tag"] == request["tag"]
+                 and type(detail["trade"]) is int and detail["trade"] > 0, "订单阶段、交易所或标签冲突")
+        filled = _quantities(detail, paper["side"], request)
+        if previous:
+            _require(previous["phase"] not in ("closed", "cancelled") and
+                     all(previous[k] == detail[k] for k in ("trade", "entry")), "订单终态被覆盖或交易被重绑")
+            for k, old in previous["orders"].items():
+                new = detail["orders"].get(k)
+                _require(new and new[0] == old[0] and new[3] == old[3] and new[2] >= old[2]
+                         and (old[1] == "open" or old == new), "订单丢失或已成交数量回退")
+        if filled and first_fill is None:
+            first_fill = at
+        phases.add(phase)
+        previous, last_at = detail, at
+    return previous, first_fill, phases
+
+
+def _management(db, shadow, oid, start, end):
+    items = []
+    for req in live_order._requests(db, oid):
+        at = _time(req["at"])
+        if at >= end:
+            continue
+        m = live.accepted_manage(shadow, req["decision_id"], req["wake_id"])
+        d = m["decision"]
+        _require(m["entry_decision_id"] == oid and start <= _time(m["at"]) <= at
+                 and req["kind"] == d["action"] and req["stop"] == d.get("stop")
+                 and req["fraction"] == d.get("fraction"), "管理请求与影子决策不符")
+        done = _time(req["outcome_at"]) if req["outcome_at"] else None
+        _require(done is None or at <= done, "管理结果早于请求")
+        result = req["outcome"] if done and done < end else "pending"
+        allowed = {"tighten": {"applied", "not_tighter", "too_close_to_price", "not_authorized", "invalid_price"},
+                   "reduce": {"reduce_signalled", "not_reducible"}, "exit": {"exit_signalled"}}
+        if result != "pending" and result not in allowed[req["kind"]]:
+            result = "unknown"
+        items.append({"kind": req["kind"], "decision_id": req["decision_id"], "outcome": result})
+    return items
+
+
+def _match(db, shadow, order, paper, c, end, trades, seen, version):
+    oid = order["id"]
+    _source(shadow, order, paper)
+    state, claim = _audit(db, order, end)
+    detail, first, phases = _history_at(db, oid, claim, end, c["exchange"], paper)
+    item = {"decision_id": oid, "position_id": paper["position_id"], "pair": paper["pair"],
+            "side": paper["side"], "order_type": paper["kind"], "shadow_state": paper["status"],
+            "state": state, "phase": detail["phase"] if detail else None, "filled": None,
+            "management": _management(db, shadow, oid, paper["at"], end) if version == 2 else None}
+    if not detail:
+        if claim:
+            item["issue"] = "missing_execution_evidence"
+        else:
+            item["filled"] = False
+        return item
+    phase, tid = detail["phase"], detail["trade"]
+    _require((state == "closed") == (phase == "closed") and (state == "cancelled") == (phase == "cancelled")
+             and (state == "filled") == (phase in ("protected", "reduced", "stop_missing")), "审计状态与订单阶段冲突")
+    _require(tid not in seen, "同一临场交易不能重复归因")
+    seen.add(tid)
+    _, status, qty, size = detail["orders"][detail["entry"]]
+    item.update(trade_id=tid, filled=bool(qty), partial=0 < qty < size, stop_missing="stop_missing" in phases,
+                protected=bool(phases & {"protected", "reduced"}))
+    if not qty:
+        return item  # 零成交撤单可被 Freqtrade 删除，不能据此造交易
+    item["first_fill_evidence_s"] = (first - paper["at"]).total_seconds()
+    trade = trades.get(tid)
+    if trade is None:
+        item["issue"] = "missing_trade"
+        return item
+    _require(trade["tag"] == detail["tag"] and trade["side"] == paper["side"] and trade["pair"] == paper["pair"]
+             and paper["at"] <= trade["opened"] <= first, "交易与临场决定不匹配")
+    if phase == "closed" and trade["closed"]:
+        _require(trade["closed"] <= _time(order["updated"]), "交易平仓晚于执行库确认")
+    if (phase == "closed") != bool(trade["closed"]):
+        item["issue"] = "incomplete_close_evidence"
+        return item
+    if status != "open" and paper["price"] is not None:
+        _require(_number(trade["price"]) > 0 and _number(paper["price"]) > 0, "成交均价异常")
+        item["adverse_entry_bps"] = _number((trade["price"] / paper["price"] - 1) * paper["side"] * 10000)
+    if phase == "closed" and trade["r"] is not None and paper["r"] is not None:
+        item.update(agent_r=trade["r"], shadow_r=paper["r"], delta_r=trade["r"] - paper["r"])
+    return item
+
+
+def _execution(c, groups, paper, trades):
+    start, end = _time(c["start"]), _time(c["end"])
+    items, seen = {}, set()
+    with _snapshot(c["execution"]) as (db, digest), _snapshot(c["shadow"]) as (shadow, source):
+        _require(source == groups["shadow"]["sha256"] and digest not in {g["sha256"] for g in groups.values()},
+                 "影子快照已改变或执行库与其他组重复")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        _require(version in (1, 2), "未知执行库版本")
+        for order in db.execute("SELECT * FROM orders ORDER BY submitted,id"):
+            if order["pair"] not in c["pairs"] or not start <= _time(order["submitted"]) < end:
+                continue
+            oid = order["id"]
+            if oid not in paper:
+                row = shadow.execute("SELECT at FROM decisions WHERE id=?", (oid,)).fetchone()
+                if row and _time(row["at"]) < start:
+                    continue
+                raise ValueError("临场单没有匹配的影子开仓")
+            _require(oid not in items, "重复临场单")
+            items[oid] = _match(db, shadow, order, paper[oid], c, end, trades, seen, version)
+    rows = list(items.values())
+    closed_ids = {r["trade_id"] for r in rows if r["phase"] == "closed"}
+    unmatched = sorted(tid for tid, trade in trades.items() if trade["closed"] and tid not in closed_ids)
+    issues = []
+    if unmatched:
+        issues.append("临场平仓缺少订单证据")
+    if any("issue" in r for r in rows):
+        issues.append("执行证据不完整")
+    if any(r.get("stop_missing") for r in rows):
+        issues.append("发现缺失止损保护的记录")
+    if not rows or groups["shadow"]["issues"]:
+        issues.append("订单或影子样本不足")
+    if any(r["phase"] == "closed" and r["shadow_state"] == "closed" and "delta_r" not in r for r in rows):
+        issues.append("配对平仓缺少净 R")
+    summary = {}
+    for key in ("delta_r", "adverse_entry_bps", "first_fill_evidence_s"):
+        values = [r[key] for r in rows if key in r]
+        summary[key] = {"n": len(values), "mean": statistics.fmean(values) if values else None}
+    rates = {}
+    for kind in live.ORDER_TYPES:
+        subset = [r for r in rows if r["order_type"] == kind]
+        filled = sum(r["filled"] is True for r in subset)
+        unknown = sum(r["filled"] is None for r in subset)
+        rates[kind] = {"submitted": len(subset), "filled": filled, "unknown": unknown,
+                       "fill_rate": None if unknown else _ratio(filled, len(subset)),
+                       "expired": sum(r["state"] == "expired" for r in subset),
+                       "cancelled": sum(r["state"] == "cancelled" for r in subset),
+                       "partial": sum(bool(r.get("partial")) for r in subset),
+                       "protected": sum(bool(r.get("protected")) for r in subset)}
+        for key in ("expired", "cancelled"):
+            rates[kind][key + "_rate"] = _ratio(rates[kind][key], len(subset))
+        for key in ("partial", "protected"):
+            rates[kind][key + "_rate"] = None if unknown else _ratio(rates[kind][key], filled)
+    management = Counter((r["kind"], r["outcome"]) for row in rows for r in row["management"] or ())
+    summary["management"] = ([{"kind": k, "outcome": o, "n": n} for (k, o), n in sorted(management.items())]
+                             if version == 2 else None)
+    return {"version": version, "sha256": digest, "orders": rows, "by_type": rates, "summary": summary,
+            "shadow_only": sorted(paper.keys() - items.keys()), "unmatched_closed": unmatched, "issues": issues}
 
 
 def _evaluate(c):
     _require(c["protocol"] == PROTOCOL and c["metrics"] == METRICS and c["evaluator_sha256"] == _hash(Path(__file__)),
              "请使用登记时的评估版本")
-    groups = {"shadow": _shadow(c)}
+    paired = "execution" in c
+    paper, trades = {}, {}
+    groups = {"shadow": _shadow(c, paper if paired else None)}
     for group in ("rule", "agent"):
         if group in c:
-            groups[group] = _trades(c, group)
+            groups[group] = _trades(c, group, trades if paired and group == "agent" else None)
     _require(len({g["sha256"] for g in groups.values()}) == len(groups), "不同组不能复用同一快照")
+    extra = {}
+    if paired:
+        evidence = _execution(c, groups, paper, trades)
+        extra["execution"] = evidence
+        if evidence["issues"]:
+            groups["agent"]["issues"].extend(evidence["issues"])
+            groups["agent"]["criteria"] = "证据不足"
     differences = {}
     for left, right in (("shadow", "rule"), ("agent", "rule"), ("agent", "shadow")):
         if left in groups and right in groups:
             a, b = groups[left]["closed"], groups[right]["closed"]
             differences[f"{left}-{right}"] = {
                 k: a[k] - b[k] if a["n"] and b["n"] else None for k in ("avg_r", "max_drawdown_r")}
-    return {"groups": groups, "descriptive_deltas": differences,
-            "notes": ["同池同期独立样本，未逐笔配对。交易库不能单独证明订单来源或官方模拟环境。",
+    return {"groups": groups, "descriptive_deltas": differences, **extra,
+            "notes": ["组间差为独立样本统计，逐笔配对仅见 execution。离线副本不能证明官方模拟环境。",
                       "影子已扣双边费用，未计资金费。回撤仅按已平仓累计 R 计算。",
                       "指标结果不授权交易、切换档位或解除锁定。"]}
 
