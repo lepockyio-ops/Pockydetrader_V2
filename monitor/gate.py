@@ -15,6 +15,7 @@ v2.66–v2.68（第二步·全权运营，档位 2，边界文件 /etc/s03/agent
   POST /allocate {"default", "plan", ...}：v2.69，在默认策略和交易计划之间分风险份额（合计 ≤ 1）
   POST /guard    v2.70，自动回退检查（定时器调用；只会收回权限）
 仍然没有下单、平仓、改风险上限、总开关的接口。
+v2.79 的临场代理（monitor/live_gate.py）是另一个进程：127.0.0.1:8776，只开 POST /live，独立令牌 S03_LIVE_GATE_TOKEN。
 认证：Authorization: Bearer <OPENCLAW_GATE_TOKEN>（与 OpenClaw hooks token 不同，各自专用）。
 摘要里不含账户地址、余额、API 钱包信息。
 """
@@ -28,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 GATE_TOKEN_ENV = "OPENCLAW_GATE_TOKEN"
 
 
-def make_handler(status_fn, pause_fn, token: str, log=print, policy=None, plan_service=None):
+def make_handler(status_fn, pause_fn, token: str, log=print, policy=None, plan_service=None, service_path="/plan"):
     class Handler(BaseHTTPRequestHandler):
         server_version = "s03-gate"
 
@@ -76,7 +77,7 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None, plan_s
             if not self._auth():
                 return
             if plan_service is not None:
-                if self.path != "/plan":
+                if self.path != service_path:
                     self._send(404, {"error": "not allowed"})
                     return
                 result = plan_service.handle(self._body())
@@ -117,10 +118,12 @@ def make_handler(status_fn, pause_fn, token: str, log=print, policy=None, plan_s
     return Handler
 
 
-def serve(status_fn, pause_fn, port: int = 8765, log=print, policy=None, plan_service=None) -> None:
-    name = "S03_PLAN_GATE_TOKEN" if plan_service is not None else GATE_TOKEN_ENV
+def serve(status_fn, pause_fn, port: int = 8765, log=print, policy=None, plan_service=None,
+          service_path: str = "/plan", token_env: str | None = None) -> None:
+    """plan_service：独立服务（v2.61 计划代理 /plan；v2.79 临场代理 /live，令牌 S03_LIVE_GATE_TOKEN），只开一个 POST 路径。"""
+    name = token_env or ("S03_PLAN_GATE_TOKEN" if plan_service is not None else GATE_TOKEN_ENV)
     token = os.environ.get(name)
     if not token or len(token) < 24:
         raise RuntimeError(f"请设置足够长的环境变量 {name}（≥ 24 字符）")
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(status_fn, pause_fn, token, log, policy, plan_service))
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(status_fn, pause_fn, token, log, policy, plan_service, service_path))
     httpd.serve_forever()

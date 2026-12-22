@@ -700,6 +700,11 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         """独立计划策略每轮核对订单，其他策略无操作。"""
         pass
 
+    def entry_risk_scale(self, entry_tag) -> float:
+        """v2.79：这一单的风险系数，乘到单笔风险上（只会更严）。默认 1；临场单（AgentLive）返回交易员给的 risk_scale 与风险份额之积。
+        必须在 (0, 1] 之间，否则不入场。"""
+        return 1.0
+
     def regime_slots(self) -> set:
         """这个策略占用的槽位（v2.40）：普通策略 = {regime_slot}；策略路由 = 挂了子策略的全部槽位。"""
         return {self.regime_slot} - {None}
@@ -1474,8 +1479,12 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
                 return 0                                                   # 没有计划或止损不合规：不入场
             fw = dict(self.fw_for(pair))
             ss = self.session_scale(pair, current_time)                                        # v2.30：标的休市时降低
+            ers = self.entry_risk_scale(entry_tag)
+            if isinstance(ers, bool) or not isinstance(ers, (int, float)) or not 0 < float(ers) <= 1:
+                return 0
             fw["risk_per_trade"] = (float(fw["risk_per_trade"]) * self.risk_scale(current_time)[0] * ss   # v2.24：弹性风险
-                                    * self._regime_risk_scale(entry_tag))                           # v2.36 / v2.46：按开仓时的行情和波动
+                                    * self._regime_risk_scale(entry_tag)                           # v2.36 / v2.46：按开仓时的行情和波动
+                                    * float(ers))                                                    # v2.79：每单的风险系数（临场单）
             dist = self._sizing_dist(pair, stop_distance(current_rate, stop, short), ss)        # v2.31：休市按跳空下限
             stake = stake_for(self.wallets.get_total_stake_amount(), dist, leverage, fw)
             if min_stake and stake < min_stake:

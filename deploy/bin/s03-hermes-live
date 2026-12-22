@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""v2.78（第三阶段准备·影子模式）：临场交易员的唤醒。安装到 /usr/local/lib/s03/s03-hermes-live。**不下单。**
+"""v2.78（第三阶段准备·影子模式）：临场交易员的唤醒。安装到 /usr/local/lib/s03/s03-hermes-live。
+影子模式不下单；v2.79 起边界 mode = testnet 时，已接受的开仓决定的编号另交给本机临场代理（s03ft live-order submit），
+由独立官方模拟盘的 AgentLive 执行。本程序自己不下单。
 
   s03-hermes-live scan     由 s03-wake-live.timer 每 15 分钟触发（只安装不启用）
 
@@ -7,7 +9,7 @@
 为有事件的交易对（定时到期时为整个合约池）各取一份 s03ft market snapshot → 交易员 s03-live-trader（经 s03-hermes-wake，
 只开 delegation，没有命令工具，只返回一个 JSON）→ s03ft live record 按边界核对后记成纸面成交。
 交易员输出不合格也会记一次唤醒（status = trader_invalid），避免每 15 分钟重复唤醒。
-本程序不调用任何代理、不调用 freqtrade 的 forceenter / forceexit，不读令牌，不改配置。每一步追加到 S03_LIVE_LOG（jsonl）。
+除临场代理（只发编号）外不调用任何代理、不调用 freqtrade 的 forceenter / forceexit，不读令牌，不改配置。每一步追加到 S03_LIVE_LOG（jsonl）。
 """
 import json
 import os
@@ -165,6 +167,15 @@ def scan_once(run, env, log, now, clock) -> int:
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         log("record_failed", wake_id=wake, error=str(e)[:200])
         return 1
+    if bounds["mode"] == "testnet":
+        # v2.79：只把已接受的开仓决定的编号交给本机临场代理，由它从影子账本重新读出；价格、数量都不经过这里
+        for r in res.get("results") or []:
+            if r.get("accepted") and str(r.get("action", "")).startswith("enter_") and r.get("decision_id"):
+                try:
+                    got = _cli(run, ["live-order", "submit", r["decision_id"], wake], timeout=30)
+                    log("order_submitted", wake_id=wake, decision_id=r["decision_id"], state=got.get("state"))
+                except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+                    log("order_refused", wake_id=wake, decision_id=r["decision_id"], error=str(e)[:200])
     return 0 if status == "ok" else 1
 
 

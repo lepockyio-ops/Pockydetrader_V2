@@ -28,7 +28,7 @@ LIVE_DIR = os.environ.get("S03_LIVE_DIR", "/etc/s03/agent-live")
 LIVE_DB = os.environ.get("S03_LIVE_DB", "/var/lib/s03-live/shadow.sqlite")
 OWNER_UID = 0                                         # 档位与边界文件必须由 root 拥有
 LEVEL = "3"
-MODES = ("shadow",)                                   # v2.79 起才会有 testnet
+MODES = ("shadow", "testnet")                         # v2.79：testnet = 影子记录照常，合格的开仓另经临场代理交给独立官方模拟盘
 ASSET_CLASSES = ("crypto", "us_equity")
 EVENTS = ("interval", "breakout", "vol_spike", "funding", "us_open", "us_close", "earnings", "news")
 ENTER = {"enter_long": 1, "enter_short": -1}
@@ -113,7 +113,7 @@ def check_bounds(b: dict) -> dict:
     if not isinstance(b["enabled"], bool) or not isinstance(b["us_closed_entry"], bool):
         raise ValueError("enabled、us_closed_entry 须为 true / false")
     if b["mode"] not in MODES:
-        raise ValueError(f"mode 只能是 {MODES}（下单代理 v2.79 才有）")
+        raise ValueError(f"mode 只能是 {MODES}（没有真钱模式）")
     _utc(b["authorized_from"])
     if b["exchange"] not in ("okx", "binance", "hyperliquid", "bitget"):
         raise ValueError("exchange 只能是 okx、binance、hyperliquid、bitget")
@@ -705,6 +705,22 @@ def update(b: dict, con: sqlite3.Connection, now: _dt.datetime, data_dir: str | 
     return out
 
 
+def accepted_entry(con: sqlite3.Connection, decision_id: str, wake_id: str) -> dict:
+    """v2.79：临场代理只按编号从影子账本读一条已接受的开仓决定和它的纸面持仓，请求里不能带价格或数量。"""
+    if not isinstance(decision_id, str) or not re.fullmatch(r"[0-9a-f]{12}", decision_id) \
+            or not isinstance(wake_id, str) or not WAKE_RE.fullmatch(wake_id):
+        raise ValueError("编号格式不对")
+    row = con.execute("select * from decisions where id = ? and wake_id = ?", (decision_id, wake_id)).fetchone()
+    if not row or row["accepted"] != 1 or row["action"] not in ENTER:
+        raise ValueError("不是已接受的开仓决定")
+    pos = con.execute("select * from positions where decision_id = ?", (decision_id,)).fetchone()
+    if not pos:
+        raise ValueError("缺少对应的纸面持仓")
+    d = json.loads(row["payload"])
+    shape(d)
+    return {"decision_id": decision_id, "wake_id": wake_id, "at": row["at"], "decision": d, "paper": dict(pos)}
+
+
 def positions(con: sqlite3.Connection, status: tuple = ("pending", "open")) -> list[dict]:
     q = f"select * from positions where status in ({','.join('?' * len(status))}) order by created_at"
     return [dict(r) for r in con.execute(q, status).fetchall()]
@@ -777,7 +793,7 @@ def add_parser(sub, emit):
             if a.action == "bounds":
                 why = blocked_reason(b, level, now)
                 return emit({"ok": True, "agent_level": level, "bounds": b, "blocked_reason": why, "mode": (b or {}).get("mode"),
-                             "orders": "无：v2.77–v2.78 只有影子模式"}, True)
+                             "orders": "官方模拟盘（经临场代理，v2.79）" if (b or {}).get("mode") == "testnet" else "无：影子模式"}, True)
             if b is None:
                 return emit({"ok": False, "error": "没有边界文件（第三步未启用）"}, True)
             with closing(connect(LIVE_DB)) as con:
