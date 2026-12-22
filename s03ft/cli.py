@@ -662,7 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
     from s03ft import testnet
 
     testnet.add_parser(sub, cmd_testnet)
-    from s03ft import agent_report, attribution, forward, live, market, plans, reports
+    from s03ft import agent_report, attribution, forward, live, live_eval, market, plans, reports
 
     market.add_parser(sub, emit)
     plans.add_parser(sub, emit)
@@ -671,6 +671,7 @@ def build_parser() -> argparse.ArgumentParser:
     forward.add_parser(sub, emit)
     agent_report.add_parser(sub, emit)
     live.add_parser(sub, emit)                                   # v2.77–v2.78：第三阶段准备（不下单）
+    live_eval.add_parser(sub, emit)
     p = sub.add_parser("pairs", help="固定交易对列表：动态列表（全市场 + 流动性过滤）配置用于回测、下载数据、研究")
     p.add_argument("sub", choices=["freeze", "show"])
     p.add_argument("--config-file", default=os.environ.get("S03_FT_CONFIG", "user_data/config.json"))
