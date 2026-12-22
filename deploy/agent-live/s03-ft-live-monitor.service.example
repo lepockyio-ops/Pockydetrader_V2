@@ -1,0 +1,30 @@
+[Unit]
+Description=s03-ft-live-monitor (v2.79 agent live monitor, official demo only, manual activation)
+After=network-online.target
+ConditionPathExists=/etc/s03/agent-live/ft-config.json
+
+[Service]
+Type=simple
+User=s03trader
+Group=s03trader
+WorkingDirectory=/var/lib/s03-ft-live
+StateDirectory=s03-ft-live
+Environment=PYTHONUNBUFFERED=1
+Environment=S03_EQUITY_EVENTS_FILE=/var/lib/s03-events/equity_events.json
+Environment=S03_NEWS_FILE=/var/lib/s03-news/news_blocks.json
+Environment=S03_NEWS_EVENTS_FILE=/var/lib/s03-news/news_events.json
+EnvironmentFile=/etc/s03/agent-live/monitor.env
+ExecStart=/opt/s03/venv/bin/python /opt/s03/ft-s03/monitor/run_monitor.py alerts -c /etc/s03/agent-live/monitor.toml
+Restart=no
+ReadWritePaths=/var/lib/s03-ft-live
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0027

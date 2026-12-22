@@ -109,7 +109,7 @@ def test_example_bounds_parse_and_ship_disabled():
 @pytest.mark.parametrize("change,msg", [
     (lambda b: b.pop("max_open"), "缺"),
     (lambda b: b.update(extra=1), "多"),
-    (lambda b: b.update(mode="testnet"), "mode"),
+    (lambda b: b.update(mode="live"), "mode"),
     (lambda b: b.update(order_types=["market"]), "市价"),
     (lambda b: b.update(max_risk_scale=1.5), "max_risk_scale"),
     (lambda b: b.update(pair_pool={"crypto": ["btc"]}), "交易对格式"),

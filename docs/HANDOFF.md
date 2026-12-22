@@ -60,7 +60,7 @@ python -m pytest -q tests/test_v277_live.py      # 只跑一个文件
 
 | 模块 | 版本 | 负责 | 内容 | 自己的文件（新建） |
 |---|---|---|---|---|
-| **A 下单执行** | v2.79–v2.80 | Claude（本项目原有的开发 agent） | 下单代理：独立实例 `s03-freqtrade-live`、只开放限价单和 IOC、没有止损价一律拒绝、仓位由框架算；持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）。影子账本加 `orders` 表 | `s03ft/live_order.py`、`monitor/live_gate.py`、`user_data/strategies/AgentLive.py`、`deploy/agent-live/live-gate.*`、`tests/test_v279_*.py`、`tests/test_v280_*.py`、`docs/AGENT_LIVE_ORDERS.md` |
+| **A 下单执行** | v2.79–v2.80 | Claude（本项目原有的开发 agent） | 下单代理：独立实例 `s03-freqtrade-live`、只开放限价单和 IOC、没有止损价一律拒绝、仓位由框架算；持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）。独立执行库 `/var/lib/s03-ft-live/execution.sqlite`（v2.79 已完成） | `s03ft/live_order.py`、`monitor/live_gate.py`、`user_data/strategies/AgentLive.py`、`deploy/agent-live/live-gate.*`、`tests/test_v279_*.py`、`tests/test_v280_*.py`、`docs/AGENT_LIVE_ORDERS.md` |
 | **B 风控与回退** | v2.81（含 v2.82 的自动回退部分） | Claude（新接入的另一个平台） | 默认策略、交易计划、临场单三方分风险份额；当日亏损熔断、连续亏损冷却、单合约冷却；自动回退与锁定（沿用 v2.70 的写法）。风控设定放在**单独的** `/etc/s03/agent-live/risk.json`，不往 `bounds.json` 加字段 | `s03ft/live_risk.py`、`monitor/live_guard.py`、`deploy/agent-live/risk.example.json`、`deploy/hermes/systemd/s03-live-guard.*`、`tests/test_v281_*.py`、`docs/AGENT_LIVE_RISK.md` |
 | **C 评估与验收** | v2.82（评估部分）–v2.83 | Codex | 临场单、影子记录、规则策略三方对照归因；评估指标开跑前登记（登记后不能改）；OKX、Binance、Hyperliquid、Bitget 模拟盘验收工具和验收手册。**只读**影子账本和交易数据库 | `s03ft/live_eval.py`、`tests/test_v282_*.py`、`tests/test_v283_*.py`、`docs/AGENT_LIVE_EVAL.md`、`docs/AGENT_LIVE_VALIDATION.md` |
 
@@ -68,9 +68,9 @@ v2.84（真钱试点）不分配，等关卡 3 由用户决定。
 
 各模块的开发顺序和依赖：
 
-- C 现在就能开始。影子账本已经有数据格式，评估代码可以先对影子记录开发，A 的 `orders` 表定下来后再接。
+- C 现在就能开始。影子账本和 v2.79 的执行库（`s03ft/live_order.py` 的 `SCHEMA`）都已有数据格式。
 - B 现在就能开始。熔断、冷却按第 5 节的接口函数 `live_risk.allow_entry(...)` 实现，A 在下单前调用它；三方份额和自动回退的接入要等第二阶段验收（README 路线图已写明）。
-- A 先合并“接口骨架”PR：`orders` 表结构、`allow_entry` 的调用点（B 未合并前用永远放行的桩），然后再做完整功能。
+- A 的 v2.79 已合并执行库与下单代理；`allow_entry` 的调用点在 v2.80 加（B 未合并前用永远放行的桩）。
 
 **默认关闭**：A、B 的功能都要默认关闭，只安装不启用。v2.79、v2.80 和 v2.81 的熔断可以先开发，但启用下单由用户决定。
 
@@ -83,7 +83,9 @@ v2.84（真钱试点）不分配，等关卡 3 由用户决定。
 | 边界文件字段 | `s03ft/live.py` 的 `FIELDS`、`WAKE_FIELDS`、`SHADOW_FIELDS`、`check_bounds` | 字段全部必填。新增字段会让用户现有的边界文件失效，所以尽量不加；B 的风控设定放 `risk.json` |
 | 档位与文件权限 | `read_level`、`load_bounds`、`_protected_text` | 档位文件内容为 3；文件须 root 拥有、组和其他用户不可写 |
 | 决策记录格式 | `DECISION_KEYS`、`shape()` | 开仓 / tighten / reduce / exit / hold / no_trade，每条带 reason、evidence、confidence |
-| 影子账本表结构 | `SCHEMA`（`wakes`、`decisions`、`positions`、`fired`） | C 只读。A 可以加表（`orders`），不改现有列 |
+| 影子账本表结构 | `SCHEMA`（`wakes`、`decisions`、`positions`、`fired`） | C 只读。不改现有列 |
+| 临场单执行库（v2.79） | `s03ft/live_order.py` 的 `SCHEMA`（`orders`、`audit`、`order_history`、`entry_request`），文件 `/var/lib/s03-ft-live/execution.sqlite` | A 维护，C 只读。订单阶段与第 1.5 步相同 |
+| 每单风险钩子（v2.79） | `framework_base.entry_risk_scale(entry_tag)`（默认 1）；AgentLive 返回交易员 `risk_scale` × 分配文件 `live` 份额 | B 的三方份额写分配文件的 `live` 键，A 只读 |
 | 风控接口（B 提供） | `s03ft/live_risk.py`：`allow_entry(pair, side, risk_scale, now) -> list[str]`（返回拒绝原因，空列表放行）、`allow_manage(...)` | A 调用；B 合并前 A 用桩 |
 | 评估输入（C 使用） | 影子账本 + freqtrade 交易数据库（只读）+ `s03ft live report` 的输出 | 不写这两个库 |
 

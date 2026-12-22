@@ -671,6 +671,9 @@ def build_parser() -> argparse.ArgumentParser:
     forward.add_parser(sub, emit)
     agent_report.add_parser(sub, emit)
     live.add_parser(sub, emit)                                   # v2.77–v2.78：第三阶段准备（不下单）
+    from s03ft import live_order
+
+    live_order.add_parser(sub, emit)                             # v2.79：临场单（模块 A，限官方模拟盘）
     from s03ft import live_risk; live_risk.add_parser(sub, emit)   # noqa: E702  v2.81：模块 B 熔断与冷却（只读查询）
     live_eval.add_parser(sub, emit)
     p = sub.add_parser("pairs", help="固定交易对列表：动态列表（全市场 + 流动性过滤）配置用于回测、下载数据、研究")

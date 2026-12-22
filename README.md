@@ -173,6 +173,7 @@ python examples/plan_demo.py
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 美股数据（v2.76，手动） | `s03ft lab usdata perps --exchange okx`、`usdata perp-data --tf 1d`、`usdata stocks`、`usdata fred`、`usdata cboe`、`usdata review --tf 1h` |
 | 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
+| 临场单（v2.79，限独立官方模拟盘） | `s03ft live-order submit|list|show|cancel`（只发编号给本机临场代理），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
 | 临场单熔断与冷却（v2.81，只读查询） | `s03ft live-risk status`、`live-risk check --pair <交易对> --side long`，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md) |
 | 临场评估（v2.82 评估部分） | `s03ft live-eval check/register/list/verify/shadow/compare/report/abort`，仅离线，事前登记后冻结。见[评估协议](docs/AGENT_LIVE_EVAL.md) |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
@@ -196,7 +197,7 @@ python examples/plan_demo.py
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [模拟盘验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
-| Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场单熔断与冷却](docs/AGENT_LIVE_RISK.md) · [临场评估](docs/AGENT_LIVE_EVAL.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
+| Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场单执行](docs/AGENT_LIVE_ORDERS.md) · [临场单熔断与冷却](docs/AGENT_LIVE_RISK.md) · [临场评估](docs/AGENT_LIVE_EVAL.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
 
 ## 15. Agent 权限
 
@@ -280,9 +281,10 @@ flowchart TD
 | v2.76 | 美股数据层：交易所美股永续（K 线、标记价、指数价、资金费、上线日期）为主，正股日线作长样本，FRED 与 VIX；永续复核（休市跳空、溢价、资金费） | [美股数据层](docs/RESEARCH_LAB.md#美股数据层v276)，只有手动命令 |
 | v2.77 | 第三步准备：档位 3、边界文件、`s03ft live bounds`、决策记录格式与按边界逐条核对（不下单） | [临场交易员影子模式](docs/AGENT_LIVE.md) |
 | v2.78 | 第三步准备：定时 + 事件唤醒、临场快照、影子模式（只记纸面成交，不下单）；定时器只安装不启用 | [临场交易员影子模式](docs/AGENT_LIVE.md) |
-| v2.81（熔断与冷却） | 第三步模块 B：当日亏损熔断、连续亏损冷却、单合约亏损冷却，设定放 `risk.json`；没有这个文件就拒绝开仓。模块 A（v2.79–v2.80）合并前没有代码调用它 | [开发版](docs/AGENT_LIVE_RISK.md)，默认关闭 |
+| v2.79 | 第三步模块 A：临场单下单代理（独立官方模拟盘 `s03-freqtrade-live`，限价和近似 IOC，必须带止损，仓位由框架算；影子记录照常） | [临场单执行](docs/AGENT_LIVE_ORDERS.md)，全部手动启用 |
+| v2.81（熔断与冷却） | 第三步模块 B：当日亏损熔断、连续亏损冷却、单合约亏损冷却，设定放 `risk.json`；没有这个文件就拒绝开仓。v2.80 起由 AgentLive 在开仓前调用 | [开发版](docs/AGENT_LIVE_RISK.md)，默认关闭 |
 | v2.82（评估部分） | 事前登记、影子结算与同期交易库统计，临场逐笔归因待订单表接入 | [评估协议](docs/AGENT_LIVE_EVAL.md) |
-| v2.79–v2.84 其余部分 | 第三步临场下单：下单代理、持仓管理、风险整合、评估与回退、模拟盘验收、真钱试点 | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
+| v2.80、v2.82（其余）–v2.84 | 第三步临场下单：持仓管理、自动回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
 
@@ -296,7 +298,7 @@ flowchart TD
 |---|---|---|---|
 | 1 准备（不下单，已完成开发版） | v2.77 | 档位 3（`/etc/s03/agent-live/agent-level`）、边界文件（可交易合约池、方向、风险系数上限、每日次数、冷却、滑点、订单类型、美股休市规则、最长持仓）、只读查询、决策记录格式 | — |
 | | v2.78 | 定时（建议每 4 小时）+ 事件唤醒（突破、波动骤升、资金费异常、美股开收盘、财报、新闻守卫）；临场快照加入美股永续数据；**影子模式**：照常决策、只记纸面成交 | 关卡 1：影子记录满 4 周，你同意后才启用下单 |
-| 2 模拟盘执行 | v2.79 | 下单代理（独立实例 `s03-freqtrade-live`）：只开放限价单和带滑点上限的即时限价单（IOC），没有止损价一律拒绝，仓位由框架算 | |
+| 2 模拟盘执行 | v2.79（开发版已完成） | 下单代理（独立实例 `s03-freqtrade-live`）：只开放限价单和带滑点上限的即时限价单（IOC），没有止损价一律拒绝，仓位由框架算 | |
 | | v2.80 | 持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）；不能放宽止损、不能加仓 | |
 | 3 风险整合与评估 | v2.81 | 默认策略、交易计划、临场单三方分风险份额；当日亏损熔断、连续亏损冷却、单合约冷却（这三项已完成开发版，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md)）；美股休市与财报规则 | |
 | | v2.82 | [评估](docs/AGENT_LIVE_EVAL.md)已支持事前登记、影子结算、规则和临场交易库同期统计。临场逐笔归因待 orders 接入，自动回退与锁定由模块 B 负责 | 关卡 2：第 1.5 步、第二步模拟盘验收通过 |

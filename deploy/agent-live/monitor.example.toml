@@ -1,0 +1,19 @@
+# 管理员需要填写授权的合约。默认不指定交易所、账户或合约。
+venue = "auto"
+pairs = []
+follow_positions = true
+ft_api_url = "http://127.0.0.1:8082"
+require_exchange_stop = true
+journal_path = "/var/lib/s03-ft-live/alerts.jsonl"
+regime_events_file = "/var/lib/s03-ft-live/user_data/logs/fw_regime_events.jsonl"
+webhook_port = 0
+
+[auto_pause]
+enabled = true
+rules = ["stop_missing", "entry_partial_stuck"]
+
+[openclaw]
+enabled = false
+
+[agent_spool]
+enabled = false
