@@ -5,6 +5,8 @@
 
 ## 先读什么（按顺序）
 
+**你是来开发这个框架的 agent（Codex、Claude 等）**：先读 `docs/HANDOFF.md`（多 agent 协作：第三阶段三个模块的分工、分支前缀、共享文件和共享契约怎么改，用户决定 2026-12-22），再按下面的顺序读。
+
 1. `README.md` 第 1、2、5、11 节：运行方式（五层结构）、当前默认设置、交易条件、上线流程。
 2. `docs/FRAMEWORK.md`：框架与策略的边界；`deploy/hermes/README.md`：由 agent 运营（默认 Hermes：主 agent 只调度，4 个角色各由一个子 agent 完成）；`OPENCLAW.md`：OpenClaw 版。
 3. 任务相关的文档：写策略读 `docs/STRATEGY_TEMPLATE.md` 和 `user_data/strategies/framework_base.py`；做研究读 `docs/RESEARCH_LAB.md`；部署读 `deploy/README.md`。
