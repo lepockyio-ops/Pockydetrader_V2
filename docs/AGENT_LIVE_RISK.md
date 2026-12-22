@@ -1,0 +1,70 @@
+# 临场单的熔断与冷却（v2.81，模块 B）
+
+模块 A 的下单代理在每次开仓前问一次 `s03ft/live_risk.py`：现在能不能开仓。这里只回答能或不能，**没有任何下单接口**。
+默认关闭：安装只放示例文件，不创建 `risk.json`。三方风险份额、自动回退与锁定不在这一版，等第二阶段验收后再接。
+
+## 设定文件
+
+`/etc/s03/agent-live/risk.json`，由你写，须为 root 拥有、组和其他用户不可写的普通文件。字段全部必填，代码不预设数值。
+
+| 字段 | 含义 | 示例值 |
+|---|---|---|
+| `enabled` | `true` 才可能放行 | `false` |
+| `daily_loss_pct` | 当日亏损达到账户权益的这个百分比就熔断 | 2.0 |
+| `loss_streak.count` | 连续亏损几笔触发冷却 | 3 |
+| `loss_streak.cooldown_h` | 连续亏损后停止开仓的小时数 | 24 |
+| `pair_loss_cooldown_h` | 某个合约亏损平仓后，这个合约停止开仓的小时数；0 = 不加 | 24 |
+| `max_data_age_min` | 权益数据最多允许多旧（分钟） | 5 |
+
+右边一列全部是**示例值**，不是建议，也没有经过数据验证；实际数值由你设定。
+
+- `daily_loss_pct` 应小于 AgentLive 的 `fw_kill_switch.daily_dd_pct`，否则总开关会先触发并平掉全部持仓。代码看不到那份配置，不会替你检查。
+- `max_data_age_min` 要大于 `fw_kill_switch.write_interval_s`。
+- `bounds.json` 的 `pair_cooldown_h`（平仓后冷却，不分盈亏）、美股休市和财报规则照旧由 `live.check_enter` 核对，这里不重复。两种冷却都要满足。
+
+## 规则
+
+| 规则 | 怎么算 | 何时解除 |
+|---|---|---|
+| 当日亏损熔断 | `(当日起始权益 − 当前权益) ÷ 当日起始权益`，UTC 日，含浮动盈亏 | 下一个 UTC 日。当天权益回升、或你当天解除总开关，都不提前解除 |
+| 连续亏损冷却 | 扣费后亏损的已平仓交易连续达到 `count` 笔；持平或盈利会中断计数 | 最后一笔亏损平仓后 `cooldown_h` 小时。冷却期内又有亏损平仓，从那时重新计时。结束后重新计数 |
+| 单合约冷却 | 这个合约最近一次亏损平仓；之后的盈利不抵消 | `pair_loss_cooldown_h` 小时后 |
+
+触发后只停止开新仓，不平仓，不动交易所止损。
+
+**宁可拒绝**：`risk.json` 缺失、未启用或无效，权益数据过期，交易库读不到，熔断状态读不懂或写不进去，都拒绝开仓。
+
+## 接口（给模块 A）
+
+```python
+allow_entry(pair, side, risk_scale, now) -> list[str]   # side 为 "long" / "short"；now 须含时区；空列表 = 放行
+allow_manage(pair, action, now) -> list[str]            # action 为 tighten / reduce / exit / hold；撤单用 exit
+```
+
+- `allow_entry` 返回全部拒绝原因，不抛异常。它会更新熔断状态，须由 `s03trader` 账号调用。
+- `allow_manage` 不拦任何减少风险的动作，熔断、数据过期时也一样，只拒绝未知动作。
+- 影子模式不调用这两个函数，影子记录的口径不变。
+
+| 环境变量 | 内容 |
+|---|---|
+| `S03_LIVE_TRADES_DB` | AgentLive 的 freqtrade 交易库（只读打开）。没有默认值，由模块 A 的服务设置 |
+| `S03_LIVE_KILL_FILE` | AgentLive 的总开关状态文件（只读）。没有默认值；AgentLive 须开启 `fw_kill_switch` |
+| `S03_LIVE_RISK_STATE` | 熔断状态，默认 `/var/lib/s03-live-risk/state.json` |
+
+熔断状态目录归 `s03trader` 所有，agent 只读。它不能放在 `/var/lib/s03-live`：那个目录归 agent 账号，agent 可以删掉熔断记录。出于同样的原因，这里也不读影子账本。
+
+## 查询
+
+```bash
+s03ft live-risk status                                          # 当日亏损、熔断、冷却
+s03ft live-risk check --pair BTC/USDT:USDT --side long          # 这个合约现在能不能开仓，以及原因
+```
+
+两个命令都只读，不更新熔断状态。须设好上面的环境变量，并以能读 AgentLive 数据目录的账号运行。
+
+## 已知限制
+
+- 熔断只在模块 A 调用 `allow_entry` 时检查。两次调用之间亏损曾超过阈值又回升，不会被记下来。以后的定时检查（自动回退部分）会补上这一点。
+- 起始权益是 AgentLive 当天第一次记录的权益；如果当天中途才启动，就从启动时算起。
+- 存款和取款会被当成盈亏。
+- 目前只有离线测试，没有在模拟盘上验证；模块 A 合并前没有任何代码调用它。
