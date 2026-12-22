@@ -70,6 +70,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(live, "LIVE_DB", str(root / "shadow.sqlite"))
     monkeypatch.setattr(live, "OWNER_UID", os.getuid())
     monkeypatch.setattr(strategy, "_now", lambda: NOW)
+    if hasattr(strategy, "live_risk"):                 # v2.80 起接模块 B 的风控；这里单测执行库，风控另测
+        monkeypatch.setattr(strategy, "live_risk", None)
     clock = Mock()
     clock.now.return_value = NOW
     monkeypatch.setattr(live_gate, "datetime", clock)
@@ -400,7 +402,7 @@ def test_driver_submits_only_accepted_entry_ids_in_testnet_mode(tmp_path):
         f = F({"ok": True, "blocked_reason": None, "bounds": bounds(mode=mode)}, scan,
               lambda body: {"wake_id": body["wake_id"], "decisions": []})
         assert driver.main(["scan"], run=f, env=_env(tmp_path), now=lambda: DECIDED) == 0
-        sent = [c[0] for c in f.calls if len(c[0]) > 1 and c[0][1] == "live-order"]
+        sent = [c[0] for c in f.calls if c[0][1:3] == ["live-order", "submit"]]
         assert len(sent) == n
         if n:
             assert sent[0][1:] == ["live-order", "submit", "0123456789ab", f.recorded["wake_id"]]

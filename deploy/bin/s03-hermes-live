@@ -151,7 +151,13 @@ def scan_once(run, env, log, now, clock) -> int:
     if not snaps or pos is None:
         got, rc, elapsed, status = None, 1, 0.0, "trader_failed"
     else:
-        body = {"mode": "live", "wake_id": wake, "now": now().isoformat(),
+        live_orders = None
+        if bounds["mode"] == "testnet":                  # v2.80：模拟盘上的实际单据，交易员据此判断要不要管理
+            try:
+                live_orders = _cli(run, ["live-order", "list"], timeout=30).get("orders")
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                live_orders = None
+        body = {"mode": "live", "wake_id": wake, "now": now().isoformat(), "live_orders": live_orders,
                 "bounds": {k: bounds[k] for k in BOUND_KEYS}, "events": events, "us_session": sc.get("us_session") or {},
                 "snapshots": {p: {"snapshot_id": v.get("snapshot_id"), "snapshot": v.get("snapshot")} for p, v in snaps.items()},
                 "positions": pos}
@@ -170,10 +176,12 @@ def scan_once(run, env, log, now, clock) -> int:
     if bounds["mode"] == "testnet":
         # v2.79：只把已接受的开仓决定的编号交给本机临场代理，由它从影子账本重新读出；价格、数量都不经过这里
         for r in res.get("results") or []:
-            if r.get("accepted") and str(r.get("action", "")).startswith("enter_") and r.get("decision_id"):
+            action = str(r.get("action", ""))
+            op = "submit" if action.startswith("enter_") else "manage" if action in ("tighten", "reduce", "exit") else None
+            if r.get("accepted") and op and r.get("decision_id"):
                 try:
-                    got = _cli(run, ["live-order", "submit", r["decision_id"], wake], timeout=30)
-                    log("order_submitted", wake_id=wake, decision_id=r["decision_id"], state=got.get("state"))
+                    got = _cli(run, ["live-order", op, r["decision_id"], wake], timeout=30)
+                    log("order_" + op, wake_id=wake, decision_id=r["decision_id"], state=got.get("state"))
                 except (OSError, ValueError, subprocess.TimeoutExpired) as e:
                     log("order_refused", wake_id=wake, decision_id=r["decision_id"], error=str(e)[:200])
     return 0 if status == "ok" else 1

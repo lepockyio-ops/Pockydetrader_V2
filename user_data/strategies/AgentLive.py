@@ -2,7 +2,8 @@
 
 交易员的决定经影子账本核对、临场代理写进执行库（s03ft/live_order.py）后，本策略在下一根 1 分钟 K 线发出入场信号，
 下单前复查授权、最新价和账户风险，占用一次再下限价单。仓位、杠杆、交易所止损、总开关、最长持有仍由框架执行。
-没有止盈目标：离场靠止损、框架强制离场，以及 v2.80 的交易员收紧 / 减仓 / 平仓请求。
+没有止盈目标：离场靠止损、框架强制离场，以及 v2.80 的交易员收紧 / 减仓 / 平仓请求（只管本策略自己开的仓）。
+开仓前还要过模块 B 的风控（s03ft.live_risk.allow_entry：当日亏损熔断、连续亏损冷却、单合约冷却）。
 """
 from __future__ import annotations
 
@@ -19,6 +20,11 @@ from freqtrade.persistence import Trade
 import fw_venue as venue
 from framework_base import FrameworkStrategy, decode_plan, guarded_stop
 from s03ft import live_order as book, market
+
+try:                                     # 模块 B（v2.81）的风控接口；合并前用永远放行的桩（docs/HANDOFF.md 第 4 节）
+    from s03ft import live_risk
+except ImportError:                      # pragma: no cover - 取决于模块 B 是否已合并
+    live_risk = None
 
 log = logging.getLogger(__name__)
 # 第二步的风险分配文件。临场单读其中的 live 份额（三方份额由模块 B 实现）；没有这个键或没有文件 = 1
@@ -185,6 +191,10 @@ class AgentLive(FrameworkStrategy):
                 or guarded_stop(rate, d["stop"], self.fw_for(pair), short) != d["stop"]):
             return False
         held = self._account(pair, now, amount * abs(rate - d["stop"]))
+        blocked = self.risk_gate(pair, "short" if short else "long", d["risk_scale"], now)
+        if blocked:
+            log.warning("AgentLive 风控拒绝开仓 %s：%s", pair, "；".join(blocked)[:300])
+            return False
         now = _now()
         price = book.quote(quote, pair, now)
         return book.inspect(pair, now, b, oid=oid, price=price, claim=True, positions=held,
@@ -253,5 +263,71 @@ class AgentLive(FrameworkStrategy):
             except Exception as exc:
                 log.error("AgentLive 对账未确认，保留占用：%s %s", pair, type(exc).__name__)
 
+    def risk_gate(self, pair, side, risk_scale, now) -> list[str]:
+        """模块 B 的开仓风控；接口还没合并时放行（只在这一处）。"""
+        if live_risk is None:
+            return []
+        return list(live_risk.allow_entry(pair, side, risk_scale, now))
+
     def take_profit_legs(self, trade):
         return []
+
+    # ---------------------------------------------------------- v2.80 持仓管理
+    def _pending(self, trade, kind):
+        if getattr(trade, "strategy", book.STRATEGY) != book.STRATEGY:      # 只管本策略自己开的仓
+            return None
+        reqs = [r for r in book.pending_manage(_oid(trade.enter_tag)) if r["kind"] == kind]
+        return reqs[-1] if reqs else None
+
+    def _manage_allowed(self, trade, kind) -> bool:
+        if live_risk is None:
+            return True
+        return not live_risk.allow_manage(trade.pair, kind, _now())
+
+    def manage_plan_stop(self, trade, current_rate, current_time):
+        """收紧止损：撤权后不再执行新请求，已生效的止损保留。"""
+        req = self._pending(trade, "tighten")
+        if req is None:
+            return
+        try:
+            self._authorization(trade.pair, _now())
+            reason = self.tighten_stop(trade, req["stop"], current_rate) if self._manage_allowed(trade, "tighten") \
+                else "risk_refused"
+        except ValueError:
+            reason = "not_authorized"
+        book.record_outcome(req["seq"], reason or "applied", _now())
+
+    def adjust_trade_position(self, trade, current_time, current_rate, current_profit, min_stake, max_stake,
+                              current_entry_rate, current_exit_rate, current_entry_profit, current_exit_profit, **kwargs):
+        """减仓：按剩余仓位的比例下一笔离场单，每个请求只下一次（之后以订单证据为准）。减少风险，撤权后也执行。"""
+        try:
+            req = self._pending(trade, "reduce")
+        except Exception:
+            log.exception("AgentLive 读不到减仓请求")
+            req = None
+        if req is not None and not getattr(trade, "has_open_orders", False):
+            if self._bind_stop(trade) is None or not self._manage_allowed(trade, "reduce"):
+                book.record_outcome(req["seq"], "not_reducible", _now())
+                return None
+            book.record_outcome(req["seq"], "reduce_signalled", _now())
+            return -float(trade.stake_amount) * float(req["fraction"]), "al_reduce"
+        return super().adjust_trade_position(trade, current_time, current_rate, current_profit, min_stake, max_stake,
+                                             current_entry_rate, current_exit_rate, current_entry_profit,
+                                             current_exit_profit, **kwargs)
+
+    def _agent_exit(self, trade) -> bool:
+        req = self._pending(trade, "exit")
+        if req is None:
+            return trade.get_custom_data("al_agent_exit") is not None
+        trade.set_custom_data("al_agent_exit", req["seq"])
+        book.record_outcome(req["seq"], "exit_signalled", _now())
+        return True
+
+    def strategy_exit(self, pair, trade, current_time, current_rate, last_row):
+        """平仓：交易员请求后按框架的离场流程平掉这份临场单（减少风险，撤权后也执行）。"""
+        try:
+            if self._agent_exit(trade):
+                return "al_agent_exit"
+        except Exception:
+            log.exception("AgentLive 平仓请求核对失败，保持止损保护")
+        return None
