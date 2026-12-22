@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from s03ft import live, live_eval as ev
+from s03ft import live, live_eval as ev, live_order, market
 
 PAIR = "BTC/USDT:USDT"
 START = "2027-01-01T00:00:00Z"
@@ -302,3 +302,273 @@ class Evaluation(unittest.TestCase):
         receipt = self.register()
         with patch.object(ev, "_now", return_value=BEFORE.replace(year=2025)), self.assertRaisesRegex(ValueError, "本机时间"):
             ev.run(self.directory, "abort", "test", receipt)
+
+    def setup_book(self, version=2):
+        self.ft("rule")
+        self.agent = self.ft("agent", "3", "AgentLive")
+        self.sql("ALTER TABLE trades ADD COLUMN enter_tag TEXT", path=self.agent)
+        self.sql("ALTER TABLE trades ADD COLUMN open_rate REAL", path=self.agent)
+        self.book = self.root / "execution.sqlite"
+        self.config["execution"] = str(self.book)
+        with closing(sqlite3.connect(self.book)) as db:
+            db.executescript(live_order.SCHEMA)
+            if version == 2:
+                db.executescript(live_order.MANAGE_SCHEMA)
+            db.execute(f"PRAGMA user_version={version}")
+
+    def execution(self, oid="abcdef123456", side=-1, kind="limit", state="closed", qty=1., exit_qty=None,
+                  history_at=EXIT, first=False, bad_hash=False, protect=True):
+        self.position(oid, side=side)
+        d = dict(action="enter_short" if side == -1 else "enter_long", pair=PAIR, reason="fixture",
+                 evidence=["bar"], confidence=.8, stop=100 - side * 10, risk_scale=1, order_type=kind,
+                 invalidation="stop", expected_hold_days=1)
+        if kind == "limit":
+            d["limit_price"] = 100
+        else:
+            self.sql("UPDATE positions SET order_type='ioc',limit_price=NULL WHERE id=?", (oid,))
+        self.sql("UPDATE decisions SET payload=? WHERE id=?", (json.dumps(d), oid))
+        with closing(sqlite3.connect(self.shadow)) as con:
+            con.row_factory = sqlite3.Row
+            entry = live.accepted_entry(con, oid, "wake")
+        src = {"entry": entry, "entry_hash": "bad" if bad_hash else market._hash(entry), "order": live_order._order(entry)}
+        self.sql("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?)",
+                 (oid, "wake", PAIR, json.dumps(src), "fixture", START, END, state, START if state == "claimed" else history_at), self.book)
+        self.sql("INSERT INTO audit(id,at,state) VALUES (?,?,'waiting')", (oid, START), self.book)
+        if state != "expired":
+            self.sql("INSERT INTO audit(id,at,state) VALUES (?,?,'claimed')", (oid, START), self.book)
+        if state != "claimed":
+            self.sql("INSERT INTO audit(id,at,state) VALUES (?,?,?)", (oid, history_at, state), self.book)
+        if state == "expired":
+            return
+        tag = "plan|u=al-" + oid
+        self.sql("INSERT INTO entry_request VALUES (?,?,1,100)", (oid, tag), self.book)
+        self.sql("UPDATE trades SET enter_tag=?,open_rate=99,is_short=?", (tag, int(side == -1)), self.agent)
+        if state == "claimed":
+            return
+        buy, sell = ("buy", "sell") if side == 1 else ("sell", "buy")
+        detail = dict(trade=1, entry="in", tag=tag, exchange="okx")
+        orders = {"in": [buy, "closed" if qty == 1 else "canceled", qty, 1.]}
+
+        def event(phase, at):
+            self.sql("INSERT INTO order_history(id,at,phase,detail) VALUES (?,?,?,?)",
+                     (oid, at, phase, json.dumps(dict(detail, orders=orders, phase=phase))), self.book)
+        if first:
+            if protect:
+                orders["sl"] = ["stoploss", "open", 0, qty]
+            event("protected" if protect else "stop_missing", "2027-01-01T00:01:00Z")
+            if protect:
+                orders["sl"][1] = "canceled"
+        if state == "closed":
+            orders["out"] = [sell, "closed", qty if exit_qty is None else exit_qty, qty]
+        event(state, history_at)
+
+    def manage(self, outcome_at=EXIT):
+        did, oid = "111111111111", "abcdef123456"
+        d = dict(pair=PAIR, position_id=oid, action="reduce", fraction=.25, reason="fixture",
+                 evidence=["bar"], confidence=.8)
+        self.sql("INSERT INTO decisions VALUES (?, 'wake', ?, ?, 'reduce', 1, '[]',?,'[]')",
+                 (did, START, PAIR, json.dumps(d)))
+        self.sql("INSERT INTO manage_request VALUES (1,?,?,'reduce','wake',?,NULL,.25)", (oid, START, did), self.book)
+        self.sql("INSERT INTO manage_outcome VALUES (1,?,'reduce_signalled')", (outcome_at,), self.book)
+
+    def compare(self):
+        return self.settle(self.register(), "compare")
+
+    def test_execution_requires_both_sources_and_separate_paths(self):
+        self.config["execution"] = str(self.shadow)
+        with self.assertRaisesRegex(ValueError, "临场交易库"):
+            self.register()
+        self.setup_book()
+        self.config["execution"] = str(self.agent)
+        with self.assertRaisesRegex(ValueError, "单独"):
+            self.register()
+
+    def test_paired_short_with_management_is_read_only(self):
+        self.setup_book()
+        self.execution(first=True)
+        self.manage()
+        sources = (self.shadow, self.agent, self.book, Path(self.config["rule"]["db"]))
+        before = [p.read_bytes() for p in sources]
+        with patch.object(live_order, "_write", side_effect=AssertionError), patch.object(live, "connect", side_effect=AssertionError):
+            result = self.compare()
+        self.assertEqual(before, [p.read_bytes() for p in sources])
+        self.assertEqual(result["groups"]["agent"]["criteria"], "达到登记指标")
+        evidence = result["execution"]
+        self.assertEqual(evidence["issues"], [])
+        row, = evidence["orders"]
+        self.assertEqual(row["delta_r"], -1)
+        self.assertEqual(row["first_fill_evidence_s"], 60)
+        self.assertAlmostEqual(row["adverse_entry_bps"], 100)
+        self.assertTrue(row["protected"])
+        self.assertEqual(row["management"][0]["outcome"], "reduce_signalled")
+        self.assertEqual(evidence["summary"]["delta_r"], {"n": 1, "mean": -1})
+        self.assertNotIn("fixture", json.dumps(result))
+
+    def test_long_ioc_partial_fill_v1(self):
+        self.setup_book(version=1)
+        self.execution(side=1, kind="ioc", qty=.5)
+        result = self.compare()["execution"]
+        self.assertAlmostEqual(result["orders"][0]["adverse_entry_bps"], -100)
+        self.assertIsNone(result["orders"][0]["management"])
+        self.assertEqual(result["by_type"]["ioc"]["partial"], 1)
+        self.assertEqual(result["by_type"]["ioc"]["fill_rate"], 1)
+        self.assertIsNone(result["by_type"]["limit"]["fill_rate"])
+
+    def test_mismatched_tag(self):
+        self.setup_book()
+        self.execution()
+        self.sql("UPDATE trades SET enter_tag='unrelated'", path=self.agent)
+        with self.assertRaisesRegex(ValueError, "交易与临场"):
+            self.compare()
+
+    def test_bad_source_hash(self):
+        self.setup_book()
+        self.execution(bad_hash=True)
+        with self.assertRaisesRegex(ValueError, "执行记录损坏"):
+            self.compare()
+
+    def test_mismatched_audit(self):
+        self.setup_book()
+        self.execution()
+        self.sql("UPDATE orders SET state='waiting'", path=self.book)
+        with self.assertRaisesRegex(ValueError, "审计"):
+            self.compare()
+
+    def test_missing_evidence_does_not_become_a_loss(self):
+        self.setup_book()
+        self.execution(state="claimed")
+        result = self.compare()
+        info = result["execution"]
+        self.assertEqual(info["unmatched_closed"], [1])
+        self.assertIsNone(info["by_type"]["limit"]["fill_rate"])
+        self.assertIsNone(info["summary"]["delta_r"]["mean"])
+        self.assertEqual(result["groups"]["agent"]["criteria"], "证据不足")
+
+    def test_missing_trade(self):
+        self.setup_book()
+        self.execution()
+        self.sql("DELETE FROM trades", path=self.agent)
+        self.assertEqual(self.compare()["execution"]["orders"][0]["issue"], "missing_trade")
+
+    def test_no_guess_by_pair_or_time(self):
+        self.setup_book()
+        self.position()
+        info = self.compare()["execution"]
+        self.assertEqual(info["shadow_only"], ["p"])
+        self.assertEqual(info["unmatched_closed"], [1])
+        self.assertEqual(info["orders"], [])
+
+    def test_rebinding_trade_rejected(self):
+        self.setup_book()
+        self.execution()
+        self.execution(oid="aaaaaaaaaaaa")
+        with self.assertRaisesRegex(ValueError, "重复归因"):
+            self.compare()
+
+    def test_cutoff_filters_management_result(self):
+        self.setup_book()
+        self.execution(first=True)
+        self.manage(outcome_at=END)
+        row = self.compare()["execution"]["orders"][0]
+        self.assertEqual(row["management"][0]["outcome"], "pending")
+
+    def test_no_future_execution_leak(self):
+        self.setup_book()
+        self.execution(history_at=END)
+        self.sql("UPDATE trades SET close_date=?", (END,), self.agent)
+        info = self.compare()["execution"]
+        self.assertEqual(info["orders"][0]["state"], "claimed")
+        self.assertNotIn("delta_r", info["orders"][0])
+        self.assertIsNone(info["orders"][0]["phase"])
+
+    def test_stop_missing_flag_survives_close(self):
+        self.setup_book()
+        self.execution(first=True, protect=False)
+        result = self.compare()
+        self.assertTrue(result["execution"]["orders"][0]["stop_missing"])
+        self.assertEqual(result["groups"]["agent"]["criteria"], "证据不足")
+
+    def test_missing_r_never_part_of_paired_mean(self):
+        self.setup_book()
+        self.execution()
+        self.sql("DELETE FROM trade_custom_data", path=self.agent)
+        result = self.compare()
+        self.assertEqual(result["execution"]["summary"]["delta_r"]["n"], 0)
+        self.assertEqual(result["groups"]["agent"]["criteria"], "证据不足")
+
+    def test_order_quantity_mismatch(self):
+        self.setup_book()
+        self.execution(exit_qty=.4)
+        with self.assertRaisesRegex(ValueError, "未核平"):
+            self.compare()
+
+    def test_expired_and_zero_fill(self):
+        self.setup_book()
+        self.execution(state="expired")
+        self.execution(oid="aaaaaaaaaaaa", state="cancelled", qty=0)
+        self.sql("DELETE FROM trades", path=self.agent)
+        result = self.compare()["execution"]
+        self.assertEqual(result["by_type"]["limit"]["fill_rate"], 0)
+        self.assertEqual(result["by_type"]["limit"]["expired"], 1)
+        self.assertEqual(result["by_type"]["limit"]["cancelled"], 1)
+        self.assertEqual(result["summary"]["delta_r"]["n"], 0)
+
+    def test_execution_rates_and_managed_outcome(self):
+        self.setup_book()
+        self.execution(first=True, qty=.5)
+        self.manage()
+        result = self.compare()["execution"]
+        rates = result["by_type"]["limit"]
+        self.assertEqual(rates["protected_rate"], 1)
+        self.assertEqual(rates["partial_rate"], 1)
+        self.assertEqual(rates["expired_rate"], 0)
+        self.assertEqual(result["summary"]["management"], [{"kind": "reduce", "outcome": "reduce_signalled", "n": 1}])
+
+    def test_management_link_mismatch(self):
+        self.setup_book()
+        self.execution(first=True)
+        self.manage()
+        self.sql("UPDATE decisions SET payload=replace(payload, '0.25','0.5') WHERE action='reduce'")
+        with self.assertRaisesRegex(ValueError, "管理请求"):
+            self.compare()
+
+    def test_execution_source_pin_and_retry(self):
+        self.setup_book()
+        self.execution()
+        receipt = self.register()
+        self.config["execution"] = str(self.root / "other.sqlite")
+        self.sql("PRAGMA user_version=7", path=self.book)
+        with self.assertRaisesRegex(ValueError, "执行库版本"):
+            self.settle(receipt, "compare")
+        self.sql("PRAGMA user_version=2", path=self.book)
+        self.assertEqual(self.settle(receipt, "compare")["execution"]["version"], 2)
+
+    def test_source_decision_change_detected(self):
+        self.setup_book()
+        self.execution()
+        self.sql("UPDATE decisions SET payload=replace(payload,'fixture','changed')")
+        with self.assertRaisesRegex(ValueError, "原始开仓"):
+            self.compare()
+
+    def test_execution_sidecar_not_opened(self):
+        self.setup_book()
+        self.execution()
+        Path(str(self.book) + "-shm").touch()
+        with self.assertRaisesRegex(ValueError, "离线备份"):
+            self.compare()
+
+    def test_trade_timeline_contradiction(self):
+        self.setup_book()
+        self.execution(first=True)
+        self.sql("UPDATE trades SET open_date='2027-01-01 01:00:00'", path=self.agent)
+        with self.assertRaisesRegex(ValueError, "交易与临场"):
+            self.compare()
+
+    def test_paper_and_live_not_both_closed(self):
+        self.setup_book()
+        self.execution(first=True)
+        self.sql("UPDATE positions SET closed_at=?", (END,))
+        evidence = self.compare()["execution"]
+        self.assertEqual(evidence["orders"][0]["shadow_state"], "open")
+        self.assertEqual(evidence["summary"]["delta_r"]["n"], 0)
+        self.assertEqual(evidence["summary"]["adverse_entry_bps"]["n"], 1)
