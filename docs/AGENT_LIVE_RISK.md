@@ -1,4 +1,4 @@
-# 临场单的熔断与冷却（v2.81–v2.81.1，模块 B）
+# 临场单的熔断与冷却（v2.81–v2.81.2，模块 B）
 
 模块 A 的下单代理在每次开仓前问一次 `s03ft/live_risk.py`：现在能不能开仓。这里只回答能或不能，**没有任何下单接口**。
 默认关闭：安装只放示例文件，不创建 `risk.json`。三方风险份额、自动回退与锁定不在这一版，等第二阶段验收后再接。
@@ -20,7 +20,7 @@
 
 - `daily_loss_pct` 应小于 AgentLive 的 `fw_kill_switch.daily_dd_pct`，否则总开关会先触发并平掉全部持仓。代码看不到那份配置，不会替你检查。
 - `max_data_age_min` 要大于 `fw_kill_switch.write_interval_s`。
-- `bounds.json` 的 `pair_cooldown_h`（平仓后冷却，不分盈亏）、美股休市和财报规则照旧由 `live.check_enter` 核对，这里不重复。两种冷却都要满足。
+- `bounds.json` 的 `pair_cooldown_h`（平仓后冷却，不分盈亏）由 `live.check_enter` 核对，这里不重复。两种冷却都要满足。
 
 ## 推荐值的依据（v2.81.1）
 
@@ -61,7 +61,20 @@ sudo -u s03trader /usr/local/bin/s03ft live-risk status          # errors 应为
 
 触发后只停止开新仓，不平仓，不动交易所止损。
 
-**宁可拒绝**：`risk.json` 缺失、未启用或无效，权益数据过期，交易库读不到，熔断状态读不懂或写不进去，都拒绝开仓。
+### 美股休市与财报（v2.81.2）
+
+影子记录时 `live.check_enter` 已经查过一次，但从决定到下单可能隔了一段时间。所以下单前再按 `bounds.json` 查一次，只针对 `pair_pool.us_equity` 里的合约：
+
+| 规则 | 字段 | 怎么算 |
+|---|---|---|
+| 休市 | `us_closed_entry` | `false` 时，纽交所正常交易时段以外不开仓，含周末、节假日和提前收盘 |
+| 财报 | `earnings_block_h` | 这只股票财报前后这么多小时内不开仓；0 = 不限制 |
+| 财报数据 | — | 文件未配置、不存在、损坏，或生成时间超过 3 天（框架 `events_max_age_days` 默认值），就不开美股仓。`earnings_block_h = 0` 时不要求 |
+
+财报文件由 `s03-equity-events` 每天生成，路径读环境变量 `S03_EQUITY_EVENTS_FILE`（AgentLive 的服务模板已设好）。
+框架自己的时段规则照常生效，两边都放行才会开仓：模拟盘配置允许休市开仓（风险 × 0.5），所以休市能不能开由这里的 `us_closed_entry` 决定。
+
+**宁可拒绝**：`risk.json` 或边界文件缺失、未启用或无效，权益数据过期，交易库读不到，熔断状态读不懂或写不进去，都拒绝开仓。
 
 ## 接口（给模块 A）
 
@@ -96,4 +109,6 @@ s03ft live-risk check --pair BTC/USDT:USDT --side long          # 这个合约�
 - 熔断只在模块 A 调用 `allow_entry` 时检查。两次调用之间亏损曾超过阈值又回升，不会被记下来。以后的定时检查（自动回退部分）会补上这一点。
 - 起始权益是 AgentLive 当天第一次记录的权益；如果当天中途才启动，就从启动时算起。
 - 存款和取款会被当成盈亏。
+- 休市和财报只在下单那一刻查。盘中挂出的限价单，收盘后到 `limit_valid_min` 到期前仍可能成交。
+- Nasdaq 财报日历可能漏掉或改期，文件新鲜不代表内容完整。
 - 目前只有离线测试，没有在模拟盘上验证。v2.80 起由 AgentLive 在开仓前调用。
