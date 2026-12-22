@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.85 开发版
+# Pockydetrader_V2 · Learner v2.86 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -286,6 +286,7 @@ flowchart TD
 | v2.81（熔断与冷却） | 第三步模块 B：当日亏损熔断、连续亏损冷却、单合约亏损冷却，设定放 `risk.json`；没有这个文件就拒绝开仓。v2.80 起由 AgentLive 在开仓前调用；v2.81.1 修正与 AgentLive 的接线，并给出推荐起点（示例值） | [开发版](docs/AGENT_LIVE_RISK.md)，默认关闭 |
 | v2.82（评估部分） | 事前登记、影子结算、同期规则对照，按独立执行库核对临场订单与管理回报 | [评估协议](docs/AGENT_LIVE_EVAL.md) |
 | v2.85 | 第三步模块 A 改进：影子平仓后临场单跟着撤单或平仓、`live-order status` 汇总与对账、执行库异常告警、`live-order export` 逐笔导出 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#运维改进v285) |
+| v2.86 | 第三步模块 A 加固：交易员看到单据能否管理和异常、`live-order status` 中文摘要、重启与部分成交的测试补齐 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#加固v286) |
 | v2.82（其余）–v2.84 | 第三步临场下单：自动回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。

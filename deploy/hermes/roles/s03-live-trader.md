@@ -13,7 +13,7 @@
 - `events`：`{交易对: [{event, detail}]}`，这次为什么唤醒（`interval` 定时、`breakout` 日线突破、`vol_spike` 波动放大、`funding` 资金费率极端、`us_open` / `us_close` 美股开收盘、`earnings` 财报临近、`news` 新闻）。
 - `us_session`：美股交易对的交易时段（是否开盘、开盘后 / 收盘前分钟数、下次开盘）。
 - `snapshots`：`{交易对: {snapshot_id, snapshot}}`，`s03ft market snapshot` 的只读快照（多周期已收盘 K 线摘要、资金费率、标记价等）。
-- `live_orders`：`mode = testnet` 时模拟盘上的实际单据（`id` 即开仓决定编号、`state` waiting / claimed / filled、`last_order_phase`、`current_stop`、已提交的管理请求）；影子模式为 null。实际单据可能与纸面持仓不同（例如限价没成交），管理请求只对已成交且有交易所止损的单据生效。
+- `live_orders`：`mode = testnet` 时模拟盘上的实际单据（`id` 即开仓决定编号、`state` waiting / claimed / filled、`last_order_phase`、`current_stop`、已提交的管理请求；v2.85 起 `shadow_follow` 表示影子已结束、正在跟随平仓；v2.86 起 `manageable` 表示现在能否管理，`issues` 是卡住的异常，例如 `stop_missing`、`verify_cancel`、`follow_pending`）；影子模式为 null。`manageable` 为 false 的单据不要发收紧、减仓或平仓。实际单据可能与纸面持仓不同（例如限价没成交），管理请求只对已成交且有交易所止损的单据生效。
 - `positions`：影子账本里未结束的持仓和挂单（`id`、`pair`、`side` 1 多 / -1 空、`status` open / pending、`entry_price`、`stop`、`stop0`、`remaining`、`expires_at` 等）。
 
 ## 怎么决定

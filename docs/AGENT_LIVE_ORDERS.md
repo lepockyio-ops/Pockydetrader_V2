@@ -61,6 +61,15 @@ v2.79 让交易员 agent 的临场决定在**独立官方模拟盘**上真正下
 | 异常告警 | 独立监控（`s03-ft-live-monitor`）配置 `live_book` 后每轮只读执行库。缺止损、撤单待核对（本地交易消失，等交易所零成交证明）、已占用但没有订单证据、撤单中挂单还在、管理请求没人执行，持续超过 `live_book_grace_s`（120 秒，示例值）发 `live_book_stuck`（critical）。模板把它加进 `[auto_pause]`，触发时暂停新开仓 |
 | 逐笔导出 | `s03ft live-order export [--book --shadow --trades]`（离线只读，不经过代理）：每份交给模拟盘的决定 ↔ 影子持仓 ↔ freqtrade 交易，含实际开仓价相对影子纸面开仓价的滑点（`slippage_bp_vs_shadow`，正数 = 比影子差）、临场 R（`close_profit_abs / fw_init_risk`）、管理请求和跟随记录。执行库记录被改动或交易方向不符时拒绝导出。供模块 C 逐笔配对，接不接由 C 决定 |
 
+## 加固（v2.86）
+
+用户决定 2026-12-22（按推荐）：
+
+- 交易员输入的 `live_orders` 每份单据多了 `manageable`（已成交、有交易所止损、没有平仓请求、没有在跟随影子平仓时才为 true）和 `issues`（已持续超过宽限期的异常，同监控的 `live_book_stuck`）。`manageable` 为 false 时不要再发收紧、减仓或平仓。
+- `s03ft live-order status` 不加 `--json` 时输出中文摘要：开仓是否被拦及原因、每份活动单的方向、状态、订单阶段、止损、跟随和异常、未执行请求、对账结果。
+- 补了重启和部分成交的测试：已占用时重启（挂单继续跟踪；本地交易被删且交易所证明零成交才释放；交易所显示有成交则保留；完全没有证据时保留并报 `unverified`）、重启时交易已平仓、限价单部分成交后撤剩余（已成交部分有止损则为 filled，没有则报 `stop_missing`）。现有代码全部通过，没有改逻辑。
+- 不改为交易所原生 IOC：freqtrade 的挂单有效方式按实例统一设定，改了会让限价单也立即撤销，保留近似 IOC。
+
 ## 命令
 
 ```
@@ -70,7 +79,7 @@ s03ft live-order list                           # 活动单（只读）
 s03ft live-order show <单据编号>
 s03ft live-order cancel <单据编号>              # 撤未成交的单；已成交不能用它平仓
 s03ft live-order sync                           # v2.85：跟随影子（通常由 s03-hermes-live 调用）
-s03ft live-order status                         # v2.85：只读汇总与对账
+s03ft live-order status [--json]                # v2.85：只读汇总与对账；v2.86 起默认中文摘要
 s03ft live-order export                         # v2.85：逐笔导出（离线只读）
 ```
 

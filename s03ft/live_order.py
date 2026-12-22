@@ -275,15 +275,24 @@ def show(oid: str, now: datetime, cancel: bool = False) -> dict:
 
 
 def list_orders(now: datetime) -> list[dict]:
+    """活动单。v2.86 起每份带 manageable（交易员现在能不能管理它）和 issues（已持续超过宽限期的异常）。"""
     with _write(now) as (db, _):
         out = []
         for row in db.execute("SELECT * FROM orders WHERE state IN ('waiting','claimed','cancelling','filled') ORDER BY submitted"):
             ev = _latest(db, row["id"])
-            d, reqs = _read(row), _requests(db, row["id"])
+            d, reqs, follow = _read(row), _requests(db, row["id"]), _follow(db, row["id"])
+            phase = ev["phase"] if ev else None
             out.append({"id": row["id"], "pair": row["pair"], "state": row["state"], **d, "expires": row["expires"],
-                        "last_order_phase": ev["phase"] if ev else None, "current_stop": current_stop(d, reqs),
-                        "requests": reqs, "shadow_follow": _follow(db, row["id"])})
-        return out
+                        "last_order_phase": phase, "current_stop": current_stop(d, reqs),
+                        "requests": reqs, "shadow_follow": follow,
+                        "manageable": (row["state"] == "filled" and phase in ("protected", "reduced") and follow is None
+                                       and not any(r["kind"] == "exit" for r in reqs))})
+    found = {}
+    for i in issues(now):
+        found.setdefault(i["id"], []).append(i["kind"])
+    for o in out:
+        o["issues"] = found.get(o["id"], [])
+    return out
 
 
 def inspect(pair, now, b, *, oid=None, price=None, claim=False, pending=False, positions=(), request=None):
@@ -709,6 +718,48 @@ def gate_call(body: dict) -> dict:
         return {"ok": False, "error": f"临场代理不可用：{type(e).__name__}"}
 
 
+PHASE_TEXT = {"pending": "挂单中", "partial": "部分成交", "verify_cancel": "撤单待核对", "protected": "有止损",
+              "reduced": "已减仓", "stop_missing": "缺止损", "closed": "已平仓", "cancelled": "已撤销", None: "未取证"}
+
+
+def status_text(r: dict) -> str:
+    """v2.86：live-order status 的中文摘要（手机上看）。完整内容用 --json。"""
+    if not r.get("ok"):
+        return f"临场单状态读取失败：{r.get('error')} {r.get('detail', '')}".strip()
+    risk = r.get("risk") or {}
+    blocked = [r["entry_blocked"]] if r.get("entry_blocked") else []
+    blocked += list(risk.get("entry_blocked") or []) + list(risk.get("errors") or [])
+    if risk.get("error"):
+        blocked.append(risk["error"])
+    if risk.get("halt"):
+        blocked.append("当日亏损熔断中")
+    if risk.get("streak_until"):
+        blocked.append(f"连续亏损冷却到 {risk['streak_until']}")
+    lines = ["开仓：" + ("被拦 — " + "；".join(blocked) if blocked else "允许")]
+    orders = r.get("orders") or []
+    lines.append(f"活动单 {len(orders)} 份" + ("：" if orders else ""))
+    for o in orders:
+        side = "多" if o["side"] > 0 else "空"
+        extra = []
+        if o.get("shadow_follow"):
+            extra.append("跟随影子平仓")
+        if o.get("issues"):
+            extra.append("异常 " + "、".join(o["issues"]))
+        lines.append(f"- {o['pair']} {side} {o['state']}（{PHASE_TEXT.get(o.get('last_order_phase'), o.get('last_order_phase'))}）"
+                     f" 止损 {o['current_stop']:g}" + (" · " + "；".join(extra) if extra else ""))
+    if r.get("pending_requests"):
+        lines.append(f"未执行的管理请求 {len(r['pending_requests'])} 条")
+    if r.get("issues"):
+        lines.append("异常：" + "；".join(f"{i['pair']} {i['kind']} {int(i['age_s'])} 秒" for i in r["issues"]))
+    if r.get("mismatches") is None:
+        lines.append("对账：" + (r.get("freqtrade") or "freqtrade 不可用"))
+    elif r["mismatches"]:
+        lines.append("对账不一致：" + "；".join(f"{m['kind']} {m['pair']}" for m in r["mismatches"]))
+    else:
+        lines.append("对账：一致")
+    return "\n".join(lines)
+
+
 def add_parser(sub, emit):
     p = sub.add_parser("live-order", help="v2.79 临场单（第三阶段模块 A）：只把编号交给本机临场代理，限独立官方模拟盘")
     p.add_argument("action", choices=["submit", "manage", "show", "cancel", "list", "sync", "status", "export"])
@@ -734,6 +785,9 @@ def add_parser(sub, emit):
             body = {"op": a.action}
         else:
             body = {"op": a.action, "order_id": a.ids[0]}
-        return emit(gate_call(body), True)
+        got = gate_call(body)
+        if a.action == "status" and not a.json:
+            return emit(got, False, status_text(got))
+        return emit(got, True)
 
     p.set_defaults(fn=command)
