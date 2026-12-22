@@ -6,6 +6,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,8 +22,8 @@ H = lambda x: dt.timedelta(hours=x)                                         # no
 
 
 def risk(**kw):
-    r = json.loads((ROOT / "deploy/agent-live/risk.example.json").read_text("utf-8"))
-    return {**r, "enabled": True, **kw}
+    r = {"daily_loss_pct": 2.0, "loss_streak": {"count": 3, "cooldown_h": 24}, "pair_loss_cooldown_h": 24, "max_data_age_min": 5}
+    return {**r, "enabled": True, **kw}                                     # 测试自己的数值，不跟着示例文件变
 
 
 class Env:
@@ -319,6 +320,27 @@ def test_install_only_places_example(tmp_path):
     assert (fr / "etc/s03/agent-live/risk.example.json").exists() and not (fr / "etc/s03/agent-live/risk.json").exists()
     assert (fr / "var/lib/s03-live-risk").is_dir() and not list((fr / "var/lib/s03-live-risk").iterdir())
     assert 'own "s03trader:$OC_GROUP" "$R/var/lib/s03-live-risk"' in (ROOT / "deploy/install.sh").read_text("utf-8")
+
+
+def test_defaults_match_module_a_instance():
+    """v2.81.1：不设环境变量时，读的就是 AgentLive 的交易库和总开关文件。"""
+    out = subprocess.run([sys.executable, "-c", "from s03ft import live_order as o, live_risk as r;"
+                          "print(o.ROOT == r._ROOT, r.TRADES_DB, r.KILL_FILE, r.STATE_PATH)"], cwd=ROOT, capture_output=True, text=True,
+                         env={k: v for k, v in os.environ.items() if not k.startswith("S03_LIVE")})
+    assert out.stdout.split() == ["True", "/var/lib/s03-ft-live/tradesv3.agent-live-testnet.sqlite",
+                                  "/var/lib/s03-ft-live/user_data/fw_kill.json", "/var/lib/s03-live-risk/state.json"], out.stderr
+    for p in ("s03ft/live_preflight.py", "user_data/strategies/AgentLive.py"):
+        assert "tradesv3.agent-live-testnet.sqlite" in (ROOT / p).read_text("utf-8")
+
+
+def test_service_can_write_halt_state():
+    """v2.81.1：模块 A 的单元是 ProtectSystem=strict，状态目录必须由单元或附加配置放开。"""
+    d = ROOT / "deploy/agent-live"
+    unit = (d / "s03-freqtrade-live.service.example").read_text("utf-8")
+    drop = (d / "s03-freqtrade-live.service.d/risk.conf.example").read_text("utf-8")
+    assert "User=s03trader" in unit and "ProtectSystem=strict" in unit
+    paths = " ".join(re.findall(r"^ReadWritePaths=(.*)$", unit + "\n" + drop, re.M)).split()
+    assert str(Path("/var/lib/s03-live-risk/state.json").parent) in paths
 
 
 def test_no_order_interface():
