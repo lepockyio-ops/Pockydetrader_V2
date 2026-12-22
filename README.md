@@ -194,7 +194,7 @@ python examples/plan_demo.py
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [模拟盘验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
-| Agent | [操作守则](AGENTS.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
+| Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
 
 ## 15. Agent 权限
 
