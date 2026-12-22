@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.82 评估开发版
+# Pockydetrader_V2 · Learner v2.82 评估开发版（含逐笔归因）
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -175,7 +175,7 @@ python examples/plan_demo.py
 | 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
 | 临场单（v2.79–v2.80，限独立官方模拟盘） | `s03ft live-order submit|manage|list|show|cancel`（只发编号给本机临场代理），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
 | 临场单熔断与冷却（v2.81，只读查询） | `s03ft live-risk status`、`live-risk check --pair <交易对> --side long`，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md) |
-| 临场评估（v2.82 评估部分） | `s03ft live-eval check/register/list/verify/shadow/compare/report/abort`，仅离线，事前登记后冻结。见[评估协议](docs/AGENT_LIVE_EVAL.md) |
+| 临场评估（v2.82 评估部分） | `s03ft live-eval check/register/list/verify/shadow/compare/report/abort`，仅离线。事前登记独立执行库后，`compare` 同时输出逐笔归因。见[评估协议](docs/AGENT_LIVE_EVAL.md) |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
 | 第二步全权运营（档位 2） | `s03ft gate bounds`；`s03ft gate tune …`、`s03ft gate strategy …`、`s03ft gate allocate …`、`s03ft gate guard`；评估 `s03ft agent operator-report --min-trades <用户设定>`（见 [AGENT_OPERATOR](docs/AGENT_OPERATOR.md#命令给-agent)） |
 
@@ -197,7 +197,7 @@ python examples/plan_demo.py
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [模拟盘验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
-| Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场单执行](docs/AGENT_LIVE_ORDERS.md) · [临场单熔断与冷却](docs/AGENT_LIVE_RISK.md) · [临场评估](docs/AGENT_LIVE_EVAL.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
+| Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场单执行](docs/AGENT_LIVE_ORDERS.md) · [临场单熔断与冷却](docs/AGENT_LIVE_RISK.md) · [临场评估与逐笔归因](docs/AGENT_LIVE_EVAL.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
 
 ## 15. Agent 权限
 
@@ -284,7 +284,7 @@ flowchart TD
 | v2.79 | 第三步模块 A：临场单下单代理（独立官方模拟盘 `s03-freqtrade-live`，限价和近似 IOC，必须带止损，仓位由框架算；影子记录照常） | [临场单执行](docs/AGENT_LIVE_ORDERS.md)，全部手动启用 |
 | v2.80 | 第三步模块 A：临场单持仓管理（收紧止损、减仓、平仓，只管 agent 自己开的仓）；开仓前接模块 B 的风控 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#持仓管理v280) |
 | v2.81（熔断与冷却） | 第三步模块 B：当日亏损熔断、连续亏损冷却、单合约亏损冷却，设定放 `risk.json`；没有这个文件就拒绝开仓。v2.80 起由 AgentLive 在开仓前调用；v2.81.1 修正与 AgentLive 的接线，并给出推荐起点（示例值） | [开发版](docs/AGENT_LIVE_RISK.md)，默认关闭 |
-| v2.82（评估部分） | 事前登记、影子结算与同期交易库统计，临场逐笔归因待订单表接入 | [评估协议](docs/AGENT_LIVE_EVAL.md) |
+| v2.82（评估部分） | 事前登记、影子结算、同期规则对照，按独立执行库核对临场订单与管理回报 | [评估协议](docs/AGENT_LIVE_EVAL.md) |
 | v2.82（其余）–v2.84 | 第三步临场下单：自动回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
@@ -302,7 +302,7 @@ flowchart TD
 | 2 模拟盘执行 | v2.79（开发版已完成） | 下单代理（独立实例 `s03-freqtrade-live`）：只开放限价单和带滑点上限的即时限价单（IOC），没有止损价一律拒绝，仓位由框架算 | |
 | | v2.80（开发版已完成） | 持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）；不能放宽止损、不能加仓 | |
 | 3 风险整合与评估 | v2.81 | 默认策略、交易计划、临场单三方分风险份额；当日亏损熔断、连续亏损冷却、单合约冷却（这三项已完成开发版，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md)）；美股休市与财报规则 | |
-| | v2.82 | [评估](docs/AGENT_LIVE_EVAL.md)已支持事前登记、影子结算、规则和临场交易库同期统计。临场逐笔归因待 orders 接入，自动回退与锁定由模块 B 负责 | 关卡 2：第 1.5 步、第二步模拟盘验收通过 |
+| | v2.82 | [评估](docs/AGENT_LIVE_EVAL.md)已支持事前登记、影子结算、规则和临场交易库同期统计。已接入临场逐笔归因。自动回退与锁定由模块 B 负责 | 关卡 2：第 1.5 步、第二步模拟盘验收通过 |
 | 4 模拟盘验收 | v2.83 | OKX、Binance、Hyperliquid、Bitget 逐家实测与验收报告 | 关卡 3：验收通过，由你决定是否用真钱 |
 | 5 真钱试点 | v2.84 | 小额、独立配置；先半自动（每单你确认），再由你决定是否全自动 | — |
 
