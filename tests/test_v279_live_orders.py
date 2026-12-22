@@ -400,7 +400,7 @@ def test_driver_submits_only_accepted_entry_ids_in_testnet_mode(tmp_path):
         f = F({"ok": True, "blocked_reason": None, "bounds": bounds(mode=mode)}, scan,
               lambda body: {"wake_id": body["wake_id"], "decisions": []})
         assert driver.main(["scan"], run=f, env=_env(tmp_path), now=lambda: DECIDED) == 0
-        sent = [c[0] for c in f.calls if len(c[0]) > 1 and c[0][1] == "live-order"]
+        sent = [c[0] for c in f.calls if c[0][1:3] == ["live-order", "submit"]]
         assert len(sent) == n
         if n:
             assert sent[0][1:] == ["live-order", "submit", "0123456789ab", f.recorded["wake_id"]]

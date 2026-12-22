@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.79 开发版
+# Pockydetrader_V2 · Learner v2.80 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -173,7 +173,7 @@ python examples/plan_demo.py
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 美股数据（v2.76，手动） | `s03ft lab usdata perps --exchange okx`、`usdata perp-data --tf 1d`、`usdata stocks`、`usdata fred`、`usdata cboe`、`usdata review --tf 1h` |
 | 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
-| 临场单（v2.79，限独立官方模拟盘） | `s03ft live-order submit|list|show|cancel`（只发编号给本机临场代理），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
+| 临场单（v2.79–v2.80，限独立官方模拟盘） | `s03ft live-order submit|manage|list|show|cancel`（只发编号给本机临场代理），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
 | 第二步全权运营（档位 2） | `s03ft gate bounds`；`s03ft gate tune …`、`s03ft gate strategy …`、`s03ft gate allocate …`、`s03ft gate guard`；评估 `s03ft agent operator-report --min-trades <用户设定>`（见 [AGENT_OPERATOR](docs/AGENT_OPERATOR.md#命令给-agent)） |
 
@@ -280,7 +280,8 @@ flowchart TD
 | v2.77 | 第三步准备：档位 3、边界文件、`s03ft live bounds`、决策记录格式与按边界逐条核对（不下单） | [临场交易员影子模式](docs/AGENT_LIVE.md) |
 | v2.78 | 第三步准备：定时 + 事件唤醒、临场快照、影子模式（只记纸面成交，不下单）；定时器只安装不启用 | [临场交易员影子模式](docs/AGENT_LIVE.md) |
 | v2.79 | 第三步模块 A：临场单下单代理（独立官方模拟盘 `s03-freqtrade-live`，限价和近似 IOC，必须带止损，仓位由框架算；影子记录照常） | [临场单执行](docs/AGENT_LIVE_ORDERS.md)，全部手动启用 |
-| v2.80–v2.84 | 第三步临场下单：持仓管理、风险整合、评估与回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
+| v2.80 | 第三步模块 A：临场单持仓管理（收紧止损、减仓、平仓，只管 agent 自己开的仓）；开仓前接模块 B 的风控 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#持仓管理v280) |
+| v2.81–v2.84 | 第三步临场下单：风险整合、评估与回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
 
@@ -295,7 +296,7 @@ flowchart TD
 | 1 准备（不下单，已完成开发版） | v2.77 | 档位 3（`/etc/s03/agent-live/agent-level`）、边界文件（可交易合约池、方向、风险系数上限、每日次数、冷却、滑点、订单类型、美股休市规则、最长持仓）、只读查询、决策记录格式 | — |
 | | v2.78 | 定时（建议每 4 小时）+ 事件唤醒（突破、波动骤升、资金费异常、美股开收盘、财报、新闻守卫）；临场快照加入美股永续数据；**影子模式**：照常决策、只记纸面成交 | 关卡 1：影子记录满 4 周，你同意后才启用下单 |
 | 2 模拟盘执行 | v2.79（开发版已完成） | 下单代理（独立实例 `s03-freqtrade-live`）：只开放限价单和带滑点上限的即时限价单（IOC），没有止损价一律拒绝，仓位由框架算 | |
-| | v2.80 | 持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）；不能放宽止损、不能加仓 | |
+| | v2.80（开发版已完成） | 持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）；不能放宽止损、不能加仓 | |
 | 3 风险整合与评估 | v2.81 | 默认策略、交易计划、临场单三方分风险份额；当日亏损熔断、连续亏损冷却、单合约冷却；美股休市与财报规则 | |
 | | v2.82 | 临场单 vs 影子记录 vs 规则策略对照归因；自动回退与锁定（沿用 v2.70）；评估指标开跑前登记 | 关卡 2：第 1.5 步、第二步模拟盘验收通过 |
 | 4 模拟盘验收 | v2.83 | OKX、Binance、Hyperliquid、Bitget 逐家实测与验收报告 | 关卡 3：验收通过，由你决定是否用真钱 |

@@ -107,7 +107,19 @@ CREATE TRIGGER audit_fixed BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, '审
 CREATE TRIGGER audit_kept BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, '审计只能追加'); END;
 CREATE TRIGGER history_fixed BEFORE UPDATE ON order_history BEGIN SELECT RAISE(ABORT, '订单证据只能追加'); END;
 CREATE TRIGGER history_kept BEFORE DELETE ON order_history BEGIN SELECT RAISE(ABORT, '订单证据只能追加'); END;
-PRAGMA user_version=1;
+"""
+# v2.80：交易员的收紧止损、减仓、平仓请求与 AgentLive 的执行结果，只追加
+MANAGE_KINDS = ("tighten", "reduce", "exit")
+MANAGE_SCHEMA = """
+CREATE TABLE manage_request(
+  seq INTEGER PRIMARY KEY, id TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('tighten','reduce','exit')),
+  wake_id TEXT NOT NULL, decision_id TEXT NOT NULL UNIQUE, stop REAL, fraction REAL);
+CREATE UNIQUE INDEX one_exit ON manage_request(id) WHERE kind='exit';
+CREATE TABLE manage_outcome(seq INTEGER PRIMARY KEY REFERENCES manage_request(seq), at TEXT NOT NULL, outcome TEXT NOT NULL);
+CREATE TRIGGER manage_request_fixed BEFORE UPDATE ON manage_request BEGIN SELECT RAISE(ABORT, '请求只能追加'); END;
+CREATE TRIGGER manage_request_kept BEFORE DELETE ON manage_request BEGIN SELECT RAISE(ABORT, '请求只能追加'); END;
+CREATE TRIGGER manage_outcome_fixed BEFORE UPDATE ON manage_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END;
+CREATE TRIGGER manage_outcome_kept BEFORE DELETE ON manage_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END;
 """
 
 
@@ -116,7 +128,7 @@ def init_book() -> None:
     path = ROOT / "execution.sqlite"
     path.touch(mode=0o600, exist_ok=False)
     with closing(sqlite3.connect(path)) as db, db:
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + MANAGE_SCHEMA + "PRAGMA user_version=2;")
 
 
 @contextmanager
@@ -125,7 +137,12 @@ def _write(now):
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
-        if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 1:                                   # v2.79 建的库：首次写事务时加 v2.80 的管理表
+            for stmt in (x.strip() for x in MANAGE_SCHEMA.split(";\n") if x.strip()):
+                db.execute(stmt if stmt.endswith("END") or not stmt.endswith(";") else stmt[:-1])
+            db.execute("PRAGMA user_version=2")
+        elif version != 2:
             raise ValueError("未知执行库版本")
         at = _stamp(now)
         last = db.execute("""SELECT max(at) FROM (
@@ -229,6 +246,8 @@ def show(oid: str, now: datetime, cancel: bool = False) -> dict:
             out.update(last_order_phase=ev["phase"], last_order_change=ev["at"])
         elif state in ("claimed", "cancelling", "filled"):
             out["last_order_phase"] = "unverified"
+        out["requests"] = _requests(db, oid)
+        out["current_stop"] = current_stop(d, out["requests"])
         return out
 
 
@@ -237,8 +256,10 @@ def list_orders(now: datetime) -> list[dict]:
         out = []
         for row in db.execute("SELECT * FROM orders WHERE state IN ('waiting','claimed','cancelling','filled') ORDER BY submitted"):
             ev = _latest(db, row["id"])
-            out.append({"id": row["id"], "pair": row["pair"], "state": row["state"], **_read(row),
-                        "expires": row["expires"], "last_order_phase": ev["phase"] if ev else None})
+            d, reqs = _read(row), _requests(db, row["id"])
+            out.append({"id": row["id"], "pair": row["pair"], "state": row["state"], **d, "expires": row["expires"],
+                        "last_order_phase": ev["phase"] if ev else None, "current_stop": current_stop(d, reqs),
+                        "requests": reqs})
         return out
 
 
@@ -288,6 +309,83 @@ def order_for(oid: str, pair: str) -> dict:
         if not row:
             raise ValueError("缺少已占用的临场单")
         return _read(row)
+
+
+# ------------------------------------------------------------------ v2.80 持仓管理
+def _requests(db, oid):
+    return [dict(r) for r in db.execute(
+        """SELECT r.seq,r.at,r.kind,r.wake_id,r.decision_id,r.stop,r.fraction,o.outcome,o.at AS outcome_at
+           FROM manage_request r LEFT JOIN manage_outcome o ON o.seq=r.seq WHERE r.id=? ORDER BY r.seq""", (oid,))]
+
+
+def current_stop(d, requests) -> float:
+    applied = [r["stop"] for r in requests if r["kind"] == "tighten" and r["outcome"] == "applied"]
+    return applied[-1] if applied else d["stop"]
+
+
+def request_manage(decision_id: str, wake_id: str, now: datetime, b: dict) -> dict:
+    """按编号从影子账本读一条已接受的管理决定，记成对这份临场单的请求，由 AgentLive 在自己的循环里执行。
+    只管 agent 自己开、已成交且有交易所止损的仓；止损只能收紧；平仓请求之后不再接受其他请求。"""
+    with closing(sqlite3.connect(Path(shadow_db()).as_uri() + "?mode=ro", uri=True)) as con:
+        con.row_factory = sqlite3.Row
+        m = live.accepted_manage(con, decision_id, wake_id)
+    if not 0 <= (now - live._utc(m["at"])).total_seconds() <= b["max_price_age_min"] * 60:
+        raise ValueError("决定已过时")
+    d, oid = m["decision"], m["entry_decision_id"]
+    kind = d["action"]
+    with _write(now) as (db, at):
+        if b != policy(now):
+            raise ValueError("授权已变更")
+        old = db.execute("SELECT * FROM manage_request WHERE decision_id=?", (decision_id,)).fetchone()
+        if old:
+            return {"id": old["id"], "kind": old["kind"], "seq": old["seq"], "duplicate": True}
+        row = db.execute("SELECT * FROM orders WHERE id=? AND pair=?", (oid, d["pair"])).fetchone()
+        if not row:
+            raise ValueError("这份纸面持仓没有对应的临场单")
+        order = _read(row)
+        ev = _latest(db, oid)
+        if row["state"] != "filled" or not ev or ev["phase"] not in ("protected", "reduced"):
+            raise ValueError("只有已成交且有交易所止损的临场单可以管理")
+        reqs = _requests(db, oid)
+        if any(r["kind"] == "exit" for r in reqs):
+            raise ValueError("已请求平仓，不再接受其他请求")
+        if any(r["kind"] == kind and r["outcome"] is None for r in reqs):
+            raise ValueError("上一次同类请求还没执行")
+        stop = fraction = None
+        if kind == "tighten":
+            stop = market._number(d["stop"])
+            ref = current_stop(order, reqs)
+            if stop <= 0 or (stop <= ref if order["side"] > 0 else stop >= ref):
+                raise ValueError("止损只能收紧，不能放宽或不变")
+        elif kind == "reduce":
+            fraction = market._number(d["fraction"])
+            if not 0 < fraction < 1:
+                raise ValueError("减仓比例须在 0 和 1 之间")
+        cur = db.execute("INSERT INTO manage_request(id,at,kind,wake_id,decision_id,stop,fraction) VALUES(?,?,?,?,?,?,?)",
+                         (oid, at, kind, wake_id, decision_id, stop, fraction))
+        return {"id": oid, "kind": kind, "seq": cur.lastrowid, "stop": stop, "fraction": fraction, "duplicate": False}
+
+
+def pending_manage(oid: str) -> list[dict]:
+    """AgentLive 读尚未执行的请求。只读连接。"""
+    path = ROOT / "execution.sqlite"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+            return []
+        return [r for r in _requests(db, oid) if r["outcome"] is None]
+
+
+def record_outcome(seq: int, outcome: str, now: datetime) -> bool:
+    if not isinstance(outcome, str) or not outcome or len(outcome) > 80:
+        raise ValueError("结果说明无效")
+    with _write(now) as (db, at):
+        if not db.execute("SELECT 1 FROM manage_request WHERE seq=?", (seq,)).fetchone():
+            raise ValueError("未知管理请求")
+        if db.execute("SELECT 1 FROM manage_outcome WHERE seq=?", (seq,)).fetchone():
+            return False
+        db.execute("INSERT INTO manage_outcome VALUES(?,?,?)", (seq, at, outcome))
+        return True
 
 
 # ------------------------------------------------------------------ 订单证据（与 s03ft/plan_sync.py 同一套规则）
@@ -407,16 +505,16 @@ def gate_call(body: dict) -> dict:
 
 def add_parser(sub, emit):
     p = sub.add_parser("live-order", help="v2.79 临场单（第三阶段模块 A）：只把编号交给本机临场代理，限独立官方模拟盘")
-    p.add_argument("action", choices=["submit", "show", "cancel", "list"])
-    p.add_argument("ids", nargs="*", help="submit：决定编号 唤醒编号；show / cancel：单据编号")
+    p.add_argument("action", choices=["submit", "manage", "show", "cancel", "list"])
+    p.add_argument("ids", nargs="*", help="submit / manage：决定编号 唤醒编号；show / cancel：单据编号")
     p.add_argument("--json", action="store_true")
 
     def command(a):
-        need = {"submit": 2, "show": 1, "cancel": 1, "list": 0}[a.action]
+        need = {"submit": 2, "manage": 2, "show": 1, "cancel": 1, "list": 0}[a.action]
         if len(a.ids) != need:
-            return emit({"ok": False, "error": "用法：live-order submit 决定编号 唤醒编号 / show|cancel 单据编号 / list"}, True)
-        if a.action == "submit":
-            body = {"op": "submit", "decision_id": a.ids[0], "wake_id": a.ids[1]}
+            return emit({"ok": False, "error": "用法：live-order submit|manage 决定编号 唤醒编号 / show|cancel 单据编号 / list"}, True)
+        if a.action in ("submit", "manage"):
+            body = {"op": a.action, "decision_id": a.ids[0], "wake_id": a.ids[1]}
         elif a.action == "list":
             body = {"op": "list"}
         else:

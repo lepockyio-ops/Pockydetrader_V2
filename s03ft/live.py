@@ -721,6 +721,23 @@ def accepted_entry(con: sqlite3.Connection, decision_id: str, wake_id: str) -> d
     return {"decision_id": decision_id, "wake_id": wake_id, "at": row["at"], "decision": d, "paper": dict(pos)}
 
 
+def accepted_manage(con: sqlite3.Connection, decision_id: str, wake_id: str) -> dict:
+    """v2.80：临场代理按编号读一条已接受的管理决定（tighten / reduce / exit），以及它指向的纸面持仓来自哪份开仓决定。"""
+    if not isinstance(decision_id, str) or not re.fullmatch(r"[0-9a-f]{12}", decision_id) \
+            or not isinstance(wake_id, str) or not WAKE_RE.fullmatch(wake_id):
+        raise ValueError("编号格式不对")
+    row = con.execute("select * from decisions where id = ? and wake_id = ?", (decision_id, wake_id)).fetchone()
+    if not row or row["accepted"] != 1 or row["action"] not in ("tighten", "reduce", "exit"):
+        raise ValueError("不是已接受的收紧、减仓或平仓决定")
+    d = json.loads(row["payload"])
+    shape(d)
+    pos = con.execute("select * from positions where id = ?", (d["position_id"],)).fetchone()
+    if not pos or pos["pair"] != d["pair"]:
+        raise ValueError("找不到对应的纸面持仓")
+    return {"decision_id": decision_id, "wake_id": wake_id, "at": row["at"], "decision": d,
+            "entry_decision_id": pos["decision_id"]}
+
+
 def positions(con: sqlite3.Connection, status: tuple = ("pending", "open")) -> list[dict]:
     q = f"select * from positions where status in ({','.join('?' * len(status))}) order by created_at"
     return [dict(r) for r in con.execute(q, status).fetchall()]

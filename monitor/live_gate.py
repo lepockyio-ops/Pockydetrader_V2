@@ -1,6 +1,6 @@
 """v2.79（第三阶段模块 A）：临场代理。只监听 127.0.0.1:8776，只接受独立令牌认证的 POST /live。
 请求只能带编号：submit 按编号从影子账本读一条已接受的开仓决定，写进独立官方模拟盘的执行库，由 AgentLive 执行。
-调用者不能指定价格、数量、杠杆、交易所或配置路径。没有平仓以外的离场接口，也没有真钱路径。"""
+调用者不能指定价格、数量、杠杆、交易所或配置路径。v2.80 的 manage 同样只带编号（收紧止损、减仓、平仓），没有真钱路径。"""
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +11,7 @@ from s03ft import live_order as book  # noqa: E402
 
 FIELDS = {
     "submit": {"op", "decision_id", "wake_id"},
+    "manage": {"op", "decision_id", "wake_id"},          # v2.80：收紧止损、减仓、平仓（按编号读影子账本里已接受的决定）
     "show": {"op", "order_id"},
     "cancel": {"op", "order_id"},
     "list": {"op"},
@@ -46,6 +47,11 @@ class LiveGate:
                 b = book.policy(now)
                 if not self._target_ok(b):
                     raise ValueError("目标不是获准运行的独立官方模拟盘")
+                if op == "manage":
+                    got = book.request_manage(body["decision_id"], body["wake_id"], now, b)
+                    self.journal.write("agent_live_manage", order_id=got["id"], kind=got["kind"], seq=got.get("seq"),
+                                       duplicate=got["duplicate"])
+                    return {"ok": True, "state": "filled", **got}
                 result = book.submit(body["decision_id"], body["wake_id"], now, b)
             self.journal.write("agent_live_" + op, order_id=result["id"], state=result["state"])
             return {"ok": True, **result}
