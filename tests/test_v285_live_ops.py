@@ -220,8 +220,9 @@ def test_export_pairs_decision_shadow_and_trade(env, capsys):
               [(1, BTC, 0, 100.15, 101.0, 0, 1.7, "2026-01-01", "2026-01-02", "al_agent_exit")],
               [(1, "fw_init_risk", "1.65")])
     shadow_exit(env, pid)
-    rows = book.export()
-    first, second = rows
+    rows = {r["decision_id"]: r for r in book.export()}                  # 同一时刻提交时按编号排序，这里按编号取
+    assert set(rows) == {oid, other}
+    first, second = rows[oid], rows[other]
     ref = 100 * (1 + env.b["max_slippage_bp"] / 1e4)
     assert first["decision_id"] == oid and first["side"] == "long" and first["order_type"] == "ioc"
     assert first["shadow"]["status"] == "closed" and first["shadow"]["entry_price"] == pytest.approx(ref)
