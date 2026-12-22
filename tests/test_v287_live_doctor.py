@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from s03ft import cli, live, live_doctor as doc
+from s03ft import cli, live, live_doctor as doc  # noqa: F401
 from test_v277_live import BTC, ETH, NOW, NVDA, bounds, write_bars
 
 AGENT = 54321                                       # 一个不存在的 uid：按“其他用户”的权限位判断
@@ -19,8 +19,9 @@ def agent(gids=()):
 
 
 @pytest.fixture
-def server(tmp_path):
-    """一套全部就绪的影子模式布局。"""
+def server(tmp_path, monkeypatch):
+    """一套全部就绪的影子模式布局。文件都归运行测试的账号（CI 上不是 root），agent 按“其他用户”判断。"""
+    monkeypatch.setattr(live, "OWNER_UID", os.getuid())
     r = tmp_path
     os.chmod(r, 0o755)
     live_dir = r / "etc/s03/agent-live"
@@ -56,8 +57,7 @@ def server(tmp_path):
         for f in files:
             os.chmod(Path(d) / f, 0o644)
     os.chmod(script, 0o755)
-    os.chown(r / "var/lib/s03-live", AGENT, 0)
-    os.chmod(r / "var/lib/s03-live", 0o750)
+    os.chmod(r / "var/lib/s03-live", 0o777)                          # agent 可写（真实部署是 agent 拥有、0750）
     return r
 
 
@@ -88,7 +88,7 @@ def test_unreadable_earnings_file_is_caught(server):
     assert not r["ok"]
     bad = next(c for c in r["checks"] if c["item"] == "agent 账号能读财报文件")
     assert bad["status"] == "fail" and "UMask=0022" in bad["fix"]
-    assert run(server, agent(gids={0}))["ok"]                         # 在属组里就能读
+    assert run(server, agent(gids={f.stat().st_gid}))["ok"]           # 在属组里就能读
 
 
 def test_earnings_required_only_when_bounds_use_it(server):
@@ -156,7 +156,7 @@ def test_stale_market_data_warns_with_download_fails_without(server):
 
 
 def test_ledger_dir_must_be_writable(server):
-    os.chown(server / "var/lib/s03-live", 0, 0)
+    os.chmod(server / "var/lib/s03-live", 0o755)
     assert status(run(server))["影子账本目录"] == "fail"
 
 
