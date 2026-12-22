@@ -114,7 +114,7 @@ v2.86 起，已有的 `live-order status --json` 输出适合归档核对。审�
 
 按 [v2.82/2 评估协议](AGENT_LIVE_EVAL.md) 在运行前分别登记三组与执行库。冻结指标、
 时间、交易对、最少样本和阈值。已有实验不得追加来源、改变阈值或延长窗口。
-升级会改变评估器文件哈希，旧实验应保留原提交的评估器完成结算。验收工具只读已结算结果，不重算收益、不写登记库。
+未结算的旧实验先用 `verify` 查看 `evaluator_compatible`，详见[协议兼容性](AGENT_LIVE_EVAL.md)。验收工具只读已结算结果，不重算收益、不写登记库。
 
 将清单的 `study` 改为含以下三个字段的对象，三个值均取自独立保存的原始凭证。
 
@@ -136,7 +136,56 @@ v2.85 的跟随摘要只覆盖登记窗口内纳入评估的订单。分别列�
 其他原因平仓和窗口内未平仓。旧库没有跟随表时为 null。持续运行期间没有触发跟随事件时，
 仍须提供独立实机功能证据。不会把发出信号当作成交，也不会把所有离场都归为跟随平仓。
 
-## 6. 结论与复核
+## 6. 从本地归档自动采集（可选）
+
+已有第 3 节清单和第 5 节结算材料时，可以用 `collect` 减少手填。仅处理同一批次的离线副本。
+不要为采集启动服务、连接账户或运行状态命令。下表指已授权流程留存的脱敏输出。
+旧版手工目录可以继续使用。只要出现下列任一文件或 `collection.json`，必须通过完整采集核验。
+
+| 固定文件 | payload 来源 | 交叉检查 |
+|---|---|---|
+| `order-status.json` | `live-order status --json` | 活动单、管理请求、跟随、持续异常、与未平仓交易双向对账。mismatches 为 null 表示无法对账 |
+| `order-export.json` | `live-order export` | 整份执行库的决定编号、唤醒、方向、阶段、管理和跟随，对照影子持仓及 AgentLive 交易编号、标签、价格、时间、盈亏金额和离场原因 |
+| `risk-status.json` | `live-risk status` | 只保留 ok、risk.enabled、account 的 errors/killed/halt/streak_until、closed_trades、pair_cooldowns。核对状态摘要、熔断日期和已平仓数。不要放风控配置 |
+| `ci.json` | GitHub Actions 运行元数据和该次 pytest 摘要 | 仓库、提交、运行完成且成功、全量测试、失败与错误数、验收测试实跑和跳过数 |
+
+四份文件均用 UTF-8 JSON，最外层只含下面六项。示例为合成的 CI 记录，实际凭证取自登记时保存的 receipt。
+`instance` 使用同一批次的随机别名（1–64 位英文字母、数字、下划线或短横线），禁止使用账号。
+`at` 为带时区的原始观察时间，不能在未来。三份模拟盘材料须在窗口截止至结算之间采集，来自与结算快照一致的静止状态。
+CI 可早于窗口，应将对应运行和测试报告绑定到该批归档。各来源本身不包含完整批次信息，需由归档方提供外层字段。
+
+```json
+{
+  "exchange": "okx",
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "instance": "batch-01",
+  "receipt": "<登记凭证>",
+  "at": "2026-12-20T00:00:00Z",
+  "payload": {
+    "repository": {"full_name": "lepockyio-ops/Pockydetrader_V2"},
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "id": 123,
+    "status": "completed",
+    "conclusion": "success",
+    "pytest": {
+      "full_suite": true, "passed": 100, "failures": 0, "errors": 0,
+      "validation_passed": 10, "validation_skipped": 0
+    }
+  }
+}
+```
+
+`pytest` 是由同一次测试记录整理的字段。应独立保存可核对的原始运行链接、套件范围、验收测试明细和跳过原因。
+仅有总通过数时不能推算验收测试通过数。其他三个 payload 须保留布尔值 `ok` 和相关原始输出结构。
+未脱敏材料、缺少独立来源证明的材料不能用于验收。
+
+1. 先准备清单、结算材料、四份输入和其余手工用例。运行 `s03ft live-eval collect --exchange okx --bundle /offline/validation/okx`。
+2. 该命令只输出 JSON，`ok=true` 仅表示成功生成摘要。核对后把原样输出单独存为同目录的 `collection.json`，保留外部摘要。不要覆盖旧归档或 `evidence.json`。
+3. 按第 2 节运行 `validate` 和 `validation-report`。工具重读原件、核对清单和来源 SHA-256、重建采集结果。混用实例、提交、登记凭证，或缺件、摘要冲突都阻止通过。
+4. 可省略清单中由采集提供的 `tests`、`reconcile`。有窗口内实际跟随平仓时还可省略 `follow`。已有手工项仍要核验，任一来源明确失败即不通过。无跟随成交须另交实机证据。
+5. 风控摘要只表示采集时的熔断、总开关与冷却状态。仍须提供 `risk.txt` 等实测证据。自动采集无法验证手工标注、真实部署、账户归属或 CI 原件真伪，须由验收人复核。
+
+## 7. 结论与复核
 
 - `通过` 仅表示所提供的离线证据满足本手册检查条件。实机真实性与持续运行仍须人工确认。
 - `不通过` 表示实测字段与要求冲突或未达到已登记的核心指标。保留原结果，按新实验复验。
