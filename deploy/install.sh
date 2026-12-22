@@ -287,6 +287,10 @@ else
   install -d -m 0750 "$R/var/lib/s03-live"; own "$OC_USER:$OC_GROUP" "$R/var/lib/s03-live"
   if newfile "$E/live.env"; then install -m 0644 "$SRC/deploy/agent-live/live.env.example" "$E/live.env"; fi
   sub "$H/systemd/s03-wake-live.service" "$SD/s03-wake-live.service"; install -m 0644 "$H/systemd/s03-wake-live.timer" "$SD/"
+  # v2.81：临场单的熔断与冷却（模块 B）。只放示例，不创建 risk.json（由你写，root 拥有）；没有它就拒绝开仓。
+  # 熔断状态目录归 s03trader，agent 只读，不能放在 agent 可写的 /var/lib/s03-live
+  install -m 0644 "$SRC/deploy/agent-live/risk.example.json" "$R/etc/s03/agent-live/risk.example.json"
+  install -d -m 2750 "$R/var/lib/s03-live-risk"; own "s03trader:$OC_GROUP" "$R/var/lib/s03-live-risk"
   fake || systemctl daemon-reload
 fi
 
