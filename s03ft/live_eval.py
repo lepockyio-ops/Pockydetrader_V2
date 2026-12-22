@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -32,6 +33,21 @@ METRICS = {
     "evidence": "insufficient when execution missing, unmatched closes, incomplete audit evidence, stop_missing or shadow gaps",
     "decision": "closed >= min_closed, mean >= min_avg_r, drawdown <= max_drawdown_r",
 }
+_SCOPE = "evaluation-core/1"
+# 已发布文件的逐字节 SHA-256（Git LF / Windows CRLF），只用于识别没有 scope 的旧凭证。
+_LEGACY = {
+    "v2.82/1": {
+        "65b31450032f3cadcd8a4fd02e5b87e29286979d9b29416c0d1974d97574c985",  # #30
+        "6aff94800c3d2ca44991f09a8e49af106f3cdf4f08ad8e933d0caa16611868fb",
+    },
+    "v2.82/2": {
+        "bcb43103a00f5bf74c9fd02f58fabe1a6e9a4410f27d3b1ff8aa171c16e51c23",  # #34
+        "764daa43f17f2f7b962a78e335b29c573feb03b701151ca507b7c3401b811c81",
+        "d25163a3af3edc99ca1db84b07175ac8e5c703f7e7133a8169e98f5f8ea4d649",  # #40
+        "84c117926f0799ea7d7bdaba39f9a51ed1043f367a117dc94acbcc4adc56d1ab",
+    },
+}
+_LEGACY_CORE = "707b199a2e7acebf9a2efcc1d0cabaf59a53370700df2c466c82630edc2ad742"
 REGISTRY = "live-eval.sqlite"
 SCHEMA = """
 CREATE TABLE journal(seq INTEGER PRIMARY KEY, event TEXT NOT NULL, digest TEXT UNIQUE NOT NULL);
@@ -129,7 +145,8 @@ def _config(raw, now):
         paths.append(src["db"])
     _require(all(Path(p).is_absolute() and Path(p).name != REGISTRY and Path(p).resolve() == Path(p)
                  for p in paths) and len(set(paths)) == len(paths), "各组须单独指定快照绝对路径")
-    return {**c, "protocol": PROTOCOL, "metrics": METRICS, "evaluator_sha256": _hash(Path(__file__))}
+    return {**c, "protocol": PROTOCOL, "metrics": METRICS, "fingerprint_scope": _SCOPE,
+            "evaluator_sha256": _engine_digest()}
 
 
 def _link(previous, seq, event):
@@ -186,7 +203,7 @@ def _append(db, head, key, kind, data, now):
 
 
 def _without_id(config):
-    return {k: v for k, v in config.items() if k != "id"}
+    return {k: v for k, v in config.items() if k not in ("id", "fingerprint_scope", "evaluator_sha256")}
 
 
 def register(directory, raw):
@@ -393,7 +410,8 @@ def _trades(c, group, trades=None):
                          "r": net, "closed": closed})
     issues = ["初始风险或净盈亏无效"] if missing else []
     if group == "agent" and trades is None:
-        issues.append("未登记执行库，仅描述交易库样本")
+        issues.append("缺少 orders 契约核验，仅描述交易库样本" if c["protocol"] == "v2.82/1"
+                      else "未登记执行库，仅描述交易库样本")
     return {**_summary(rows, c, issues), "sha256": digest, "unclosed": unclosed, "missing_r_ids": sorted(missing)}
 
 
@@ -625,9 +643,38 @@ def _execution(c, groups, paper, trades):
             "shadow_only": sorted(paper.keys() - items.keys()), "unmatched_closed": unmatched, "issues": issues}
 
 
+def _engine_digest():
+    """固定计算、取样和来源校验的源码与常量。维护计算依赖时同步维护此清单。"""
+    functions = (_dump, _hash, _require, _time, _number, _file, _snapshot, _ratio, _stats, _day_interval,
+                 _summary, _shadow, _trades, _audit, _source, _quantities, _history_at, _management,
+                 _match, _execution, _evaluate, live.accepted_entry, live.accepted_manage, live.shape,
+                 live._num, live._text, live._unique, live_order._read, live_order._order, live_order._requests,
+                 live_order.market._hash, live_order.market._json)
+    constants = (STATES, live.ENTER, live.MANAGE, live.ACTIONS, live.ORDER_TYPES, live.EVENTS,
+                 live.MAX_REASON, live.MAX_EVIDENCE, live.MAX_EVIDENCE_ITEM, sorted(live_order.CANCELLED),
+                 {k: sorted(v) for k, v in live.DECISION_KEYS.items()},
+                 [(p.pattern, p.flags) for p in (live.WAKE_RE, live.PAIR_RE)])
+    sources = [inspect.getsource(f).replace("\r\n", "\n") for f in functions]
+    return hashlib.sha256(_dump([constants, sources]).encode()).hexdigest()
+
+
+def _compatible(c):
+    protocol = c["protocol"]
+    metrics = METRICS
+    if protocol == "v2.82/1":
+        if "execution" in c:
+            return False
+        metrics = {k: METRICS[k] for k in ("primary", "population", "order", "shadow", "freqtrade",
+                                           "secondary", "uncertainty", "decision")}
+    if c["metrics"] != metrics:
+        return False
+    if "fingerprint_scope" in c:
+        return (protocol == PROTOCOL and c["fingerprint_scope"] == _SCOPE
+                and c["evaluator_sha256"] == _engine_digest())
+    return c["evaluator_sha256"] in _LEGACY.get(protocol, ()) and _engine_digest() == _LEGACY_CORE
+
+
 def _evaluate(c):
-    _require(c["protocol"] == PROTOCOL and c["metrics"] == METRICS and c["evaluator_sha256"] == _hash(Path(__file__)),
-             "请使用登记时的评估版本")
     paired = "execution" in c
     paper, trades = {}, {}
     groups = {"shadow": _shadow(c, paper if paired else None)}
@@ -649,7 +696,8 @@ def _evaluate(c):
             differences[f"{left}-{right}"] = {
                 k: a[k] - b[k] if a["n"] and b["n"] else None for k in ("avg_r", "max_drawdown_r")}
     return {"groups": groups, "descriptive_deltas": differences, **extra,
-            "notes": ["组间差为独立样本统计，逐笔配对仅见 execution。离线副本不能证明官方模拟环境。",
+            "notes": ["同池同期独立样本，未逐笔配对。交易库不能单独证明订单来源或官方模拟环境。"
+                      if c["protocol"] == "v2.82/1" else "组间差为独立样本统计，逐笔配对仅见 execution。离线副本不能证明官方模拟环境。",
                       "影子已扣双边费用，未计资金费。回撤仅按已平仓累计 R 计算。",
                       "指标结果不授权交易、切换档位或解除锁定。"]}
 
@@ -664,16 +712,19 @@ def run(directory, action, key=None, receipt=None):
         item = history[key]
         _require(item["receipt"] == receipt, "登记凭证不匹配")
         _require(_now() >= _time(item["registration"]["at"]), "本机时间早于登记时间")
+        c = item["registration"]["data"]
+        if action == "verify" and "final" not in item:
+            return {"head": head, **item, "evaluator_compatible": _compatible(c)}
         if action in ("verify", "report"):
             return {"head": head, **item}
         _require(write and "final" not in item, "实验已结束或命令无效")
-        c = item["registration"]["data"]
         now = _now()
         if action == "abort":
             result, kind = {}, "abort"
         else:
             _require(action == ("compare" if "rule" in c else "shadow"), "必须按登记组别结算")
             _require(now >= _time(c["end"]), "评估尚未结束")
+            _require(_compatible(c), "请使用登记时的评估版本")
             result, kind = _evaluate(c), "result"
         digest = _append(db, head, key, kind, result, now)
         return {"id": key, "state": kind, "receipt": receipt, "head": digest, **result}

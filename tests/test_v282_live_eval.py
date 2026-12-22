@@ -255,8 +255,74 @@ class Evaluation(unittest.TestCase):
 
     def test_evaluator_must_match(self):
         receipt = self.register()
-        with patch.object(ev, "_hash", return_value="different"), self.assertRaisesRegex(ValueError, "评估版本"):
+        with patch.object(ev, "_engine_digest", return_value="different"), self.assertRaisesRegex(ValueError, "评估版本"):
             self.settle(receipt)
+
+    def legacy(self, version, digest):
+        c = ev._config(self.config, BEFORE)
+        del c["fingerprint_scope"]
+        c.update(protocol=version, evaluator_sha256=digest)
+        if version == "v2.82/1":
+            c["metrics"] = {k: v for k, v in c["metrics"].items()
+                            if k not in ("matching", "paired", "execution", "latency", "evidence")}
+        with ev._registry(self.directory, write=True, create=True) as (db, _, head):
+            return ev._append(db, head, "test", "register", c, BEFORE)
+
+    def test_legacy_v1_preserves_unpaired_report_and_receipt(self):
+        self.position()
+        self.ft("rule")
+        self.ft("agent", "3", "AgentLive")
+        receipt = self.legacy("v2.82/1", "65b31450032f3cadcd8a4fd02e5b87e29286979d9b29416c0d1974d97574c985")
+        before = self.settle(receipt, "verify")
+        self.assertTrue(before["evaluator_compatible"])
+        self.assertFalse(ev._compatible(dict(before["registration"]["data"], execution="added")))
+        result = self.settle(receipt, "compare")
+        self.assertNotIn("execution", result)
+        self.assertIn("缺少 orders 契约核验，仅描述交易库样本", result["groups"]["agent"]["issues"])
+        self.assertEqual(self.settle(receipt, "report")["registration"], before["registration"])
+
+    def test_legacy_v2_execution_and_duplicate(self):
+        self.setup_book()
+        self.execution(first=True)
+        receipt = self.legacy(ev.PROTOCOL, "bcb43103a00f5bf74c9fd02f58fabe1a6e9a4410f27d3b1ff8aa171c16e51c23")
+        with patch.object(ev, "_now", return_value=BEFORE), self.assertRaisesRegex(ValueError, "重复登记"):
+            ev.register(self.directory, dict(self.config, id="copy"))
+        with patch.object(ev, "_engine_digest", return_value="changed"), self.assertRaisesRegex(ValueError, "评估版本"):
+            self.settle(receipt, "compare")
+        self.assertEqual(self.settle(receipt, "compare")["execution"]["summary"]["delta_r"]["n"], 1)
+
+    def test_known_file_hashes_are_protocol_specific(self):
+        c = ev._config(self.config, BEFORE)
+        self.assertEqual(c["fingerprint_scope"], "evaluation-core/1")
+        self.assertEqual(c["evaluator_sha256"], ev._LEGACY_CORE)
+        for change in (dict(fingerprint_scope=None), dict(protocol="unknown"), dict(metrics={}),
+                       dict(fingerprint_scope="unknown")):
+            self.assertFalse(ev._compatible(dict(c, **change)))
+        del c["fingerprint_scope"]
+        self.assertFalse(ev._compatible(c))
+        for digest in ev._LEGACY[ev.PROTOCOL]:
+            self.assertTrue(ev._compatible(dict(c, evaluator_sha256=digest)))
+        for digest in ev._LEGACY["v2.82/1"]:
+            self.assertFalse(ev._compatible(dict(c, evaluator_sha256=digest)))
+
+    def test_unknown_file_cannot_settle_or_mutate_journal(self):
+        receipt = self.legacy(ev.PROTOCOL, "0" * 64)
+        original = self.db.read_bytes()
+        self.assertFalse(self.settle(receipt, "verify")["evaluator_compatible"])
+        with self.assertRaisesRegex(ValueError, "评估版本"):
+            self.settle(receipt)
+        self.assertEqual(self.db.read_bytes(), original)
+        self.assertEqual(self.settle(receipt, "abort")["state"], "abort")
+
+    def test_auxiliary_changes_do_not_change_new_receipts(self):
+        receipt = self.register()
+        with patch.object(ev, "_cases", side_effect=AssertionError), patch.object(ev, "add_parser", None):
+            self.assertTrue(self.settle(receipt, "verify")["evaluator_compatible"])
+        with patch.object(live, "ORDER_TYPES", ("changed",)):
+            self.assertFalse(self.settle(receipt, "verify")["evaluator_compatible"])
+        self.settle(receipt)
+        with patch.object(ev, "_engine_digest", side_effect=AssertionError):
+            self.assertEqual(self.settle(receipt, "verify")["final"]["kind"], "result")
 
     def test_window_start_offset_and_future_entry(self):
         self.position("late", r=99)
