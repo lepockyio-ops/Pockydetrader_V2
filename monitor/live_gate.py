@@ -56,6 +56,7 @@ class LiveGate:
         orders = book.list_orders(now)
         out["orders"] = orders
         out["pending_requests"] = [{"id": o["id"], **r} for o in orders for r in o["requests"] if r["outcome"] is None]
+        out["pending_follow"] = [o["id"] for o in orders if o.get("shadow_follow") and o["shadow_follow"]["outcome"] is None]
         out["issues"] = book.issues(now)
         try:
             out["mismatches"] = book.reconcile(orders, self.ft.get("status"))

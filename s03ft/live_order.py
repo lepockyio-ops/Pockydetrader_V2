@@ -121,6 +121,25 @@ CREATE TRIGGER manage_request_kept BEFORE DELETE ON manage_request BEGIN SELECT 
 CREATE TRIGGER manage_outcome_fixed BEFORE UPDATE ON manage_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END;
 CREATE TRIGGER manage_outcome_kept BEFORE DELETE ON manage_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END;
 """
+# v2.85：跟随影子平仓的记录与执行结果，只追加。放在单独的表里，不混进交易员的 manage_request
+#（模块 C 按影子决定逐条核对 manage_request）。库版本仍为 2：首次写事务时按需建表，读的一方表不存在时当作没有记录。
+FOLLOW_SCHEMA = """
+CREATE TABLE shadow_follow(id TEXT PRIMARY KEY, at TEXT NOT NULL, shadow_status TEXT NOT NULL, shadow_reason TEXT);
+CREATE TABLE follow_outcome(id TEXT PRIMARY KEY REFERENCES shadow_follow(id), at TEXT NOT NULL, outcome TEXT NOT NULL);
+CREATE TRIGGER shadow_follow_fixed BEFORE UPDATE ON shadow_follow BEGIN SELECT RAISE(ABORT, '跟随记录只能追加'); END;
+CREATE TRIGGER shadow_follow_kept BEFORE DELETE ON shadow_follow BEGIN SELECT RAISE(ABORT, '跟随记录只能追加'); END;
+CREATE TRIGGER follow_outcome_fixed BEFORE UPDATE ON follow_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END;
+CREATE TRIGGER follow_outcome_kept BEFORE DELETE ON follow_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END;
+"""
+
+
+def _statements(script):
+    for stmt in (x.strip() for x in script.split(";\n") if x.strip()):
+        yield stmt if stmt.endswith("END") or not stmt.endswith(";") else stmt[:-1]
+
+
+def _has_follow(db) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shadow_follow'").fetchone() is not None
 
 
 def init_book() -> None:
@@ -128,7 +147,7 @@ def init_book() -> None:
     path = ROOT / "execution.sqlite"
     path.touch(mode=0o600, exist_ok=False)
     with closing(sqlite3.connect(path)) as db, db:
-        db.executescript(SCHEMA + MANAGE_SCHEMA + "PRAGMA user_version=2;")
+        db.executescript(SCHEMA + MANAGE_SCHEMA + FOLLOW_SCHEMA + "PRAGMA user_version=2;")
 
 
 @contextmanager
@@ -139,11 +158,14 @@ def _write(now):
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 1:                                   # v2.79 建的库：首次写事务时加 v2.80 的管理表
-            for stmt in (x.strip() for x in MANAGE_SCHEMA.split(";\n") if x.strip()):
-                db.execute(stmt if stmt.endswith("END") or not stmt.endswith(";") else stmt[:-1])
+            for stmt in _statements(MANAGE_SCHEMA):
+                db.execute(stmt)
             db.execute("PRAGMA user_version=2")
         elif version != 2:
             raise ValueError("未知执行库版本")
+        if not _has_follow(db):                            # v2.85 之前建的库：按需加跟随表
+            for stmt in _statements(FOLLOW_SCHEMA):
+                db.execute(stmt)
         at = _stamp(now)
         last = db.execute("""SELECT max(at) FROM (
             SELECT at FROM audit WHERE seq=(SELECT max(seq) FROM audit)
@@ -248,6 +270,7 @@ def show(oid: str, now: datetime, cancel: bool = False) -> dict:
             out["last_order_phase"] = "unverified"
         out["requests"] = _requests(db, oid)
         out["current_stop"] = current_stop(d, out["requests"])
+        out["shadow_follow"] = _follow(db, oid)
         return out
 
 
@@ -259,7 +282,7 @@ def list_orders(now: datetime) -> list[dict]:
             d, reqs = _read(row), _requests(db, row["id"])
             out.append({"id": row["id"], "pair": row["pair"], "state": row["state"], **d, "expires": row["expires"],
                         "last_order_phase": ev["phase"] if ev else None, "current_stop": current_stop(d, reqs),
-                        "requests": reqs})
+                        "requests": reqs, "shadow_follow": _follow(db, row["id"])})
         return out
 
 
@@ -347,7 +370,7 @@ def request_manage(decision_id: str, wake_id: str, now: datetime, b: dict) -> di
         if row["state"] != "filled" or not ev or ev["phase"] not in ("protected", "reduced"):
             raise ValueError("只有已成交且有交易所止损的临场单可以管理")
         reqs = _requests(db, oid)
-        if any(r["kind"] == "exit" for r in reqs):
+        if any(r["kind"] == "exit" for r in reqs) or _follow(db, oid):
             raise ValueError("已请求平仓，不再接受其他请求")
         if any(r["kind"] == kind and r["outcome"] is None for r in reqs):
             raise ValueError("上一次同类请求还没执行")
@@ -390,7 +413,6 @@ def record_outcome(seq: int, outcome: str, now: datetime) -> bool:
 
 # ------------------------------------------------------------------ v2.85 运维：跟随影子、异常、对账、逐笔导出
 STUCK_S = 120                 # 示例值：订单停在缺止损、撤单待核对、未取证，或管理请求没人执行，超过这么久算异常
-SHADOW_WAKE = "shadow-close"  # 跟随影子平仓时写进请求的唤醒编号（不是交易员的决定）
 SHADOW_ENDED = ("closed", "expired", "cancelled")
 
 
@@ -412,9 +434,37 @@ def _shadow_positions(oids, path=None) -> dict:
         return {r["decision_id"]: dict(r) for r in con.execute(q, oids)}
 
 
+def _follow(db, oid) -> dict | None:
+    if not _has_follow(db):
+        return None
+    row = db.execute("""SELECT f.id,f.at,f.shadow_status,f.shadow_reason,o.outcome,o.at AS outcome_at
+                        FROM shadow_follow f LEFT JOIN follow_outcome o ON o.id=f.id WHERE f.id=?""", (oid,)).fetchone()
+    return dict(row) if row else None
+
+
+def follow_pending(oid: str) -> bool:
+    """AgentLive 读：影子已结束、还没发出平仓的跟随记录。只读连接。"""
+    with _ro() as db:
+        f = _follow(db, oid)
+        return bool(f) and f["outcome"] is None
+
+
+def record_follow(oid: str, outcome: str, now: datetime) -> bool:
+    if not isinstance(outcome, str) or not outcome or len(outcome) > 80:
+        raise ValueError("结果说明无效")
+    with _write(now) as (db, at):
+        f = _follow(db, oid)
+        if not f:
+            raise ValueError("没有跟随记录")
+        if f["outcome"] is not None:
+            return False
+        db.execute("INSERT INTO follow_outcome VALUES(?,?,?)", (oid, at, outcome))
+        return True
+
+
 def sync_shadow(now: datetime) -> list[dict]:
     """影子持仓已结束（平仓、到期、撤销）时跟着处理对应的临场单，只减少风险，撤权后也执行：
-    已成交 → 记一笔平仓请求（由 AgentLive 平仓）；等待 → 撤销；已占用 → 撤单中（AgentLive 撤掉挂单）。"""
+    已成交 → 记一条跟随记录（shadow_follow，由 AgentLive 以 al_shadow_exit 平仓）；等待 → 撤销；已占用 → 撤单中（AgentLive 撤掉挂单）。"""
     with _ro() as db:
         ids = [r[0] for r in db.execute("SELECT id FROM orders WHERE state IN ('waiting','claimed','filled')")]
     ended = {k: v for k, v in _shadow_positions(ids).items() if v["status"] in SHADOW_ENDED}
@@ -434,16 +484,15 @@ def sync_shadow(now: datetime) -> list[dict]:
             elif row["state"] == "claimed":
                 _move(db, oid, "cancelling", at)
                 done.append({**base, "action": "cancelling"})
-            elif not any(r["kind"] == "exit" for r in _requests(db, oid)):
-                cur = db.execute("INSERT INTO manage_request(id,at,kind,wake_id,decision_id,stop,fraction) "
-                                 "VALUES(?,?,'exit',?,?,NULL,NULL)", (oid, at, SHADOW_WAKE, "shadow-" + oid))
-                done.append({**base, "action": "exit_requested", "seq": cur.lastrowid})
+            elif not any(r["kind"] == "exit" for r in _requests(db, oid)) and not _follow(db, oid):
+                db.execute("INSERT INTO shadow_follow VALUES(?,?,?,?)", (oid, at, pos["status"], pos["close_reason"]))
+                done.append({**base, "action": "exit_requested"})
     return done
 
 
 def issues(now: datetime, grace_s: float = STUCK_S, path=None) -> list[dict]:
     """只读：持续超过 grace_s 的异常。缺止损、撤单待核对（本地交易消失，等交易所零成交证明）、
-    已占用但没有订单证据、撤单中挂单还在、管理请求没人执行。"""
+    已占用但没有订单证据、撤单中挂单还在、管理请求或跟随平仓没人执行。"""
     out = []
     with _ro(path) as db:
         managed = db.execute("PRAGMA user_version").fetchone()[0] >= 2
@@ -458,6 +507,9 @@ def issues(now: datetime, grace_s: float = STUCK_S, path=None) -> list[dict]:
             found = [(kind, since)] if kind else []
             if managed:
                 found += [("manage_pending", r["at"]) for r in _requests(db, row["id"]) if r["outcome"] is None]
+            f = _follow(db, row["id"])
+            if f and f["outcome"] is None:
+                found.append(("follow_pending", f["at"]))
             for k, t in found:
                 age = (now - market._utc(t)).total_seconds()
                 if age >= grace_s:
@@ -495,7 +547,8 @@ def export(book=None, shadow=None, trades=None) -> list[dict]:
         orders = []
         for row in db.execute("SELECT * FROM orders ORDER BY submitted,id"):
             d = _read(row)
-            orders.append((dict(row), d, _detail(db, row["id"]), _requests(db, row["id"]) if managed else []))
+            orders.append((dict(row), d, _detail(db, row["id"]), _requests(db, row["id"]) if managed else [],
+                           _follow(db, row["id"])))
     pos = _shadow_positions([o[0]["id"] for o in orders], shadow)
     tids = [o[2]["trade"] for o in orders if o[2]]
     ft, risks = {}, {}
@@ -509,7 +562,7 @@ def export(book=None, shadow=None, trades=None) -> list[dict]:
                                       f"WHERE cd_key='fw_init_risk' AND ft_trade_id IN ({q})", tids):
                 risks.setdefault(tid, []).append(v)
     out = []
-    for row, d, detail, reqs in orders:
+    for row, d, detail, reqs, follow in orders:
         p = pos.get(row["id"])
         shadow_view = None if p is None else {k: p[k] for k in ("status", "entry_price", "realized_r", "close_reason", "closed_at")}
         t = ft.get(detail["trade"]) if detail else None
@@ -535,8 +588,9 @@ def export(book=None, shadow=None, trades=None) -> list[dict]:
                     "submitted": row["submitted"], "state": row["state"],
                     "last_order_phase": detail["phase"] if detail else None,
                     "shadow": shadow_view, "live": live_view, "slippage_bp_vs_shadow": slip,
-                    "manage": [{"kind": q["kind"], "source": "shadow" if q["wake_id"] == SHADOW_WAKE else "trader",
-                                "outcome": q["outcome"]} for q in reqs]})
+                    "manage": [{"kind": q["kind"], "decision_id": q["decision_id"], "outcome": q["outcome"]} for q in reqs],
+                    "shadow_follow": None if follow is None else {k: follow[k] for k in
+                                                                  ("at", "shadow_status", "shadow_reason", "outcome")}})
     return out
 
 

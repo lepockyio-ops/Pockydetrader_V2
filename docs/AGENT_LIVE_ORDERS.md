@@ -56,10 +56,10 @@ v2.79 让交易员 agent 的临场决定在**独立官方模拟盘**上真正下
 
 | 项 | 说明 |
 |---|---|
-| 跟随影子 | 影子持仓已结束（纸面止损、交易员平仓、到期、撤销）而临场单还在时，`s03ft live-order sync` 跟着处理：已成交的记一笔平仓请求（唤醒编号 `shadow-close`，由 AgentLive 平仓），等待中的撤销，已占用的改为撤单中。只减少风险，撤权后也执行。`s03-hermes-live` 在每次唤醒转交完交易员的决定后调用一次，所以交易员自己的平仓请求优先 |
+| 跟随影子 | 影子持仓已结束（纸面止损、交易员平仓、到期、撤销）而临场单还在时，`s03ft live-order sync` 跟着处理：已成交的记一条跟随记录（新表 `shadow_follow` / `follow_outcome`，只追加；AgentLive 以离场原因 `al_shadow_exit` 平仓，之后不再接受交易员的管理请求），等待中的撤销，已占用的改为撤单中。只减少风险，撤权后也执行。`s03-hermes-live` 在每次唤醒转交完交易员的决定后调用一次，所以交易员自己的平仓请求优先 |
 | 状态与对账 | `s03ft live-order status`（只读）：开仓为何被拦（边界、暂停、监控、总开关）、模块 B 风控状态、活动单、未执行的管理请求、持续异常，以及执行库和 freqtrade 未平仓交易的两种不一致（`trade_without_order` 交易库有仓但执行库没有对应单；`order_without_trade` 执行库显示持仓但交易库没有）。只列出，不改任何东西 |
 | 异常告警 | 独立监控（`s03-ft-live-monitor`）配置 `live_book` 后每轮只读执行库。缺止损、撤单待核对（本地交易消失，等交易所零成交证明）、已占用但没有订单证据、撤单中挂单还在、管理请求没人执行，持续超过 `live_book_grace_s`（120 秒，示例值）发 `live_book_stuck`（critical）。模板把它加进 `[auto_pause]`，触发时暂停新开仓 |
-| 逐笔导出 | `s03ft live-order export [--book --shadow --trades]`（离线只读，不经过代理）：每份交给模拟盘的决定 ↔ 影子持仓 ↔ freqtrade 交易，含实际开仓价相对影子纸面开仓价的滑点（`slippage_bp_vs_shadow`，正数 = 比影子差）、临场 R（`close_profit_abs / fw_init_risk`）、管理请求及来源。执行库记录被改动或交易方向不符时拒绝导出。供模块 C 逐笔配对，接不接由 C 决定 |
+| 逐笔导出 | `s03ft live-order export [--book --shadow --trades]`（离线只读，不经过代理）：每份交给模拟盘的决定 ↔ 影子持仓 ↔ freqtrade 交易，含实际开仓价相对影子纸面开仓价的滑点（`slippage_bp_vs_shadow`，正数 = 比影子差）、临场 R（`close_profit_abs / fw_init_risk`）、管理请求和跟随记录。执行库记录被改动或交易方向不符时拒绝导出。供模块 C 逐笔配对，接不接由 C 决定 |
 
 ## 命令
 
@@ -97,6 +97,7 @@ s03ft live-order export                         # v2.85：逐笔导出（离线�
 ## 给其他模块
 
 - 执行库表结构见 `s03ft/live_order.py` 的 `SCHEMA`（`orders`、`audit`、`order_history`、`entry_request`），模块 C 只读。
+- v2.85：跟随记录单独放在 `shadow_follow` / `follow_outcome`，不写进 `manage_request`（模块 C 按影子决定逐条核对那张表），库版本仍为 2，旧库首次写入时补表。
 - v2.85：`s03ft live-order export`（或 `live_order.export(book, shadow, trades)`）给出逐笔配对的 JSON，字段见上面“运维改进”。
 - 框架新增钩子 `entry_risk_scale(entry_tag)`（默认 1），AgentLive 用它乘上交易员的 `risk_scale` 和风险份额。
 - 风险份额读分配文件的 `live` 键；三方份额（`default` / `plan` / `live`）的写入和熔断接口由模块 B 提供，接好前 AgentLive 只读这个键。

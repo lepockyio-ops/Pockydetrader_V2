@@ -84,7 +84,7 @@ v2.84（真钱试点）不分配，等关卡 3 由用户决定。
 | 档位与文件权限 | `read_level`、`load_bounds`、`_protected_text` | 档位文件内容为 3；文件须 root 拥有、组和其他用户不可写 |
 | 决策记录格式 | `DECISION_KEYS`、`shape()` | 开仓 / tighten / reduce / exit / hold / no_trade，每条带 reason、evidence、confidence |
 | 影子账本表结构 | `SCHEMA`（`wakes`、`decisions`、`positions`、`fired`） | C 只读。不改现有列 |
-| 临场单执行库（v2.79） | `s03ft/live_order.py` 的 `SCHEMA`（`orders`、`audit`、`order_history`、`entry_request`），文件 `/var/lib/s03-ft-live/execution.sqlite` | A 维护，C 只读。订单阶段与第 1.5 步相同。v2.85 起 `s03ft live-order export` 给出逐笔配对 JSON（决定 ↔ 影子 ↔ 交易、滑点、临场 R） |
+| 临场单执行库（v2.79） | `s03ft/live_order.py` 的 `SCHEMA`（`orders`、`audit`、`order_history`、`entry_request`），文件 `/var/lib/s03-ft-live/execution.sqlite` | A 维护，C 只读。订单阶段与第 1.5 步相同。v2.85 起新增只追加的 `shadow_follow` / `follow_outcome`（影子结束后的跟随平仓，库版本仍为 2，不写进 `manage_request`），`s03ft live-order export` 给出逐笔配对 JSON（决定 ↔ 影子 ↔ 交易、滑点、临场 R） |
 | 每单风险钩子（v2.79） | `framework_base.entry_risk_scale(entry_tag)`（默认 1）；AgentLive 返回交易员 `risk_scale` × 分配文件 `live` 份额 | B 的三方份额写分配文件的 `live` 键，A 只读 |
 | 风控接口（B 提供） | `s03ft/live_risk.py`：`allow_entry(pair, side, risk_scale, now) -> list[str]`（返回拒绝原因，空列表放行）、`allow_manage(...)` | A 调用；B 合并前 A 用桩 |
 | 评估输入（C 使用） | 影子账本 + freqtrade 交易数据库（只读）+ `s03ft live report` 的输出 | 不写这两个库 |

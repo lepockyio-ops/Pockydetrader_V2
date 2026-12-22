@@ -40,9 +40,13 @@ def test_shadow_close_requests_live_exit_once(env):
     got = env.service.handle({"op": "sync"})
     assert got["ok"] and [(d["id"], d["action"], d["shadow"]) for d in got["synced"]] == [(oid, "exit_requested", "closed")]
     assert env.service.handle({"op": "sync"})["synced"] == []          # 只记一次
-    assert env.s.strategy_exit(BTC, t, NOW, 100.6, None) == "al_agent_exit"
-    req, = book.show(oid, NOW)["requests"]
-    assert req["kind"] == "exit" and req["wake_id"] == book.SHADOW_WAKE and req["outcome"] == "exit_signalled"
+    assert book.show(oid, NOW)["requests"] == []                       # 不混进交易员的请求（模块 C 逐条核对那张表）
+    assert env.s.strategy_exit(BTC, t, NOW, 100.6, None) == "al_shadow_exit"
+    assert env.s.strategy_exit(BTC, t, NOW, 100.6, None) == "al_shadow_exit"         # 发出后保持
+    f = book.show(oid, NOW)["shadow_follow"]
+    assert f["shadow_status"] == "closed" and f["outcome"] == "exit_signalled"
+    did, = ask(env, "m9", manage("tighten", pid, stop=99.0)) or [None]
+    assert did is None                                                  # 影子已平仓，交易员也不能再管理
 
 
 def test_trader_exit_forwarded_first_then_sync_skips(env):
@@ -95,6 +99,34 @@ def test_issues_unverified_claim(env):
     assert confirm(env, signal(env))                                    # 已占用，还没有订单证据
     assert [i["kind"] for i in book.issues(LATER)] == ["unverified"]
     assert book.issues(NOW) == []
+
+
+def test_issues_follow_pending(env):
+    oid, pid, t = filled(env)
+    shadow_exit(env, pid)
+    env.service.handle({"op": "sync"})
+    assert [i["kind"] for i in book.issues(LATER)] == ["follow_pending"]
+    env.rpc.get.side_effect = lambda ep: []
+    assert env.service.handle({"op": "status"})["pending_follow"] == [oid]
+    env.s.strategy_exit(BTC, t, NOW, 100.6, None)
+    assert book.issues(LATER) == []
+
+
+def test_follow_table_added_to_existing_v2_book(env):
+    path = book.ROOT / "execution.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        for name in ("follow_outcome", "shadow_follow"):
+            for trig in ("fixed", "kept"):
+                db.execute(f"DROP TRIGGER {name}_{trig}")
+            db.execute(f"DROP TABLE {name}")
+    assert book.issues(NOW) == []                                       # 读的一方：表不存在当作没有记录
+    oid, pid, t = filled(env)                                          # 首次写事务时补上
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='shadow_follow'").fetchone()
+        db.execute("INSERT INTO shadow_follow VALUES('x','t','closed',NULL)")
+        with pytest.raises(sqlite3.DatabaseError):                     # 只追加
+            db.execute("DELETE FROM shadow_follow")
 
 
 def test_issues_manage_pending(env):
@@ -193,6 +225,7 @@ def test_export_pairs_decision_shadow_and_trade(env, capsys):
     ref = 100 * (1 + env.b["max_slippage_bp"] / 1e4)
     assert first["decision_id"] == oid and first["side"] == "long" and first["order_type"] == "ioc"
     assert first["shadow"]["status"] == "closed" and first["shadow"]["entry_price"] == pytest.approx(ref)
+    assert first["shadow_follow"] is None and first["manage"] == []
     assert first["live"]["trade_id"] == 1 and first["live"]["r"] == pytest.approx(1.7 / 1.65)
     assert first["slippage_bp_vs_shadow"] == pytest.approx(round((100.15 - ref) / ref * 1e4, 2))
     assert second["decision_id"] == other and second["live"] is None and second["state"] == "waiting"

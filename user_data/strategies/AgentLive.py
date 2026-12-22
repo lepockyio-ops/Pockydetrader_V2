@@ -315,19 +315,28 @@ class AgentLive(FrameworkStrategy):
                                              current_entry_rate, current_exit_rate, current_entry_profit,
                                              current_exit_profit, **kwargs)
 
-    def _agent_exit(self, trade) -> bool:
+    def _agent_exit(self, trade) -> str | None:
+        """交易员的平仓请求（al_agent_exit），或 v2.85 跟随影子平仓（al_shadow_exit）。发出后保持。"""
         req = self._pending(trade, "exit")
-        if req is None:
-            return trade.get_custom_data("al_agent_exit") is not None
-        trade.set_custom_data("al_agent_exit", req["seq"])
-        book.record_outcome(req["seq"], "exit_signalled", _now())
-        return True
+        if req is not None:
+            trade.set_custom_data("al_agent_exit", req["seq"])
+            book.record_outcome(req["seq"], "exit_signalled", _now())
+            return "al_agent_exit"
+        if getattr(trade, "strategy", book.STRATEGY) == book.STRATEGY:
+            oid = _oid(trade.enter_tag)
+            if book.follow_pending(oid):
+                trade.set_custom_data("al_shadow_exit", 1)
+                book.record_follow(oid, "exit_signalled", _now())
+                return "al_shadow_exit"
+        for key in ("al_agent_exit", "al_shadow_exit"):
+            if trade.get_custom_data(key) is not None:
+                return key
+        return None
 
     def strategy_exit(self, pair, trade, current_time, current_rate, last_row):
-        """平仓：交易员请求后按框架的离场流程平掉这份临场单（减少风险，撤权后也执行）。"""
+        """平仓：交易员请求或影子已结束后，按框架的离场流程平掉这份临场单（减少风险，撤权后也执行）。"""
         try:
-            if self._agent_exit(trade):
-                return "al_agent_exit"
+            return self._agent_exit(trade)
         except Exception:
             log.exception("AgentLive 平仓请求核对失败，保持止损保护")
         return None

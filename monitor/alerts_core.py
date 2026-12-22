@@ -291,7 +291,8 @@ class AlertEngine:
 
     LIVE_BOOK_TEXT = {"stop_missing": "已成交但交易所上没有止损", "verify_cancel": "本地交易消失，等交易所零成交证明",
                       "unverified": "已占用但没有订单证据", "cancel_pending": "撤单中但挂单还在",
-                      "manage_pending": "交易员的管理请求没人执行"}
+                      "manage_pending": "交易员的管理请求没人执行",
+                      "follow_pending": "影子已结束但跟随平仓没人执行"}
 
     def check_live_book(self, issues: list[dict], now: float | None = None) -> list[Alert]:
         """v2.85：临场单执行库（s03ft.live_order.issues）里已持续超过宽限期的异常 → critical。计时以执行库记录为准。"""
