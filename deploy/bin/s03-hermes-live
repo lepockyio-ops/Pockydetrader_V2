@@ -184,6 +184,12 @@ def scan_once(run, env, log, now, clock) -> int:
                     log("order_" + op, wake_id=wake, decision_id=r["decision_id"], state=got.get("state"))
                 except (OSError, ValueError, subprocess.TimeoutExpired) as e:
                     log("order_refused", wake_id=wake, decision_id=r["decision_id"], error=str(e)[:200])
+        # v2.85：影子持仓已结束（止损、到期、撤销）的，临场单跟着撤单或请求平仓；放在交易员请求之后
+        try:
+            got = _cli(run, ["live-order", "sync"], timeout=30)
+            log("order_sync", wake_id=wake, synced=got.get("synced"))
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            log("order_sync_failed", wake_id=wake, error=str(e)[:200])
     return 0 if status == "ok" else 1
 
 

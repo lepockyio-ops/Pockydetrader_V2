@@ -173,7 +173,7 @@ def test_driver_forwards_manage_and_shows_live_orders(tmp_path):
     assert driver.main(["scan"], run=f, env=_env(tmp_path), now=lambda: DECIDED) == 0
     assert seen["live_orders"] == [{"id": "x"}]
     sent = [c[0] for c in f.calls if len(c[0]) > 1 and c[0][1] == "live-order"]
-    assert sent[-1][1:3] == ["live-order", "manage"]
+    assert sent[-2][1:3] == ["live-order", "manage"] and sent[-1][1:3] == ["live-order", "sync"]   # v2.85：最后跟随影子
 
 
 def test_real_risk_module_blocks_entry_without_risk_file(env):

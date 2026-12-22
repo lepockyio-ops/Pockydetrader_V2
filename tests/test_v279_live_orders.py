@@ -406,3 +406,7 @@ def test_driver_submits_only_accepted_entry_ids_in_testnet_mode(tmp_path):
         assert len(sent) == n
         if n:
             assert sent[0][1:] == ["live-order", "submit", "0123456789ab", f.recorded["wake_id"]]
+        synced = [c[0] for c in f.calls if c[0][1:3] == ["live-order", "sync"]]     # v2.85：转交之后跟随影子
+        assert len(synced) == n
+        if n:
+            assert f.calls[-1][0][1:3] == ["live-order", "sync"]

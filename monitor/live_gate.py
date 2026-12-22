@@ -9,12 +9,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "user_data" / "stra
 import fw_venue as venue  # noqa: E402
 from s03ft import live_order as book  # noqa: E402
 
+try:                                                     # 模块 B（v2.81）的风控状态，只读
+    from s03ft import live_risk  # noqa: E402
+except ImportError:                                      # pragma: no cover
+    live_risk = None
+
 FIELDS = {
     "submit": {"op", "decision_id", "wake_id"},
     "manage": {"op", "decision_id", "wake_id"},          # v2.80：收紧止损、减仓、平仓（按编号读影子账本里已接受的决定）
     "show": {"op", "order_id"},
     "cancel": {"op", "order_id"},
     "list": {"op"},
+    "sync": {"op"},                                      # v2.85：影子持仓结束后跟着撤单或请求平仓（只减少风险）
+    "status": {"op"},                                    # v2.85：只读汇总与对账
 }
 
 
@@ -30,6 +37,34 @@ class LiveGate:
                 and show.get("strategy_version") == venue.testnet_version(target, {}, paused=True)
                 and show.get("force_entry_enable") is False and show.get("stoploss_on_exchange") is True)
 
+    def status(self, now) -> dict:
+        """只读：开仓为何被拦、活动单、待执行请求、持续异常、执行库与 freqtrade 未平仓交易的差异。"""
+        out = {"entry_blocked": None}
+        try:
+            book.policy(now)
+        except (ValueError, OSError, KeyError) as e:
+            out["entry_blocked"] = str(e)[:200] if isinstance(e, ValueError) else f"无法读取：{type(e).__name__}"
+        if live_risk is not None:
+            try:
+                r = live_risk.status(now)
+                acc = r.get("account") or {}
+                out["risk"] = {"set": r.get("risk") is not None, "entry_blocked": r.get("entry_blocked", []),
+                               **{k: acc.get(k) for k in ("loss_pct", "killed", "halt", "streak_until", "errors")},
+                               "pair_cooldowns": r.get("pair_cooldowns", {})}
+            except Exception as e:                       # noqa: BLE001 - 只读汇总，不影响其他部分
+                out["risk"] = {"error": f"风控状态不可读：{type(e).__name__}"}
+        orders = book.list_orders(now)
+        out["orders"] = orders
+        out["pending_requests"] = [{"id": o["id"], **r} for o in orders for r in o["requests"] if r["outcome"] is None]
+        out["pending_follow"] = [o["id"] for o in orders if o.get("shadow_follow") and o["shadow_follow"]["outcome"] is None]
+        out["issues"] = book.issues(now)
+        try:
+            out["mismatches"] = book.reconcile(orders, self.ft.get("status"))
+        except Exception as e:                           # noqa: BLE001
+            out["mismatches"] = None
+            out["freqtrade"] = f"不可用：{type(e).__name__}"
+        return out
+
     def handle(self, body):
         try:
             op = body.get("op") if isinstance(body, dict) else None
@@ -41,6 +76,13 @@ class LiveGate:
                 return {"ok": True, **book.show(body["order_id"], now)}
             if op == "list":
                 return {"ok": True, "orders": book.list_orders(now)}
+            if op == "status":
+                return {"ok": True, **self.status(now)}
+            if op == "sync":
+                done = book.sync_shadow(now)
+                for d in done:
+                    self.journal.write("agent_live_shadow_sync", order_id=d["id"], action=d["action"], shadow=d["shadow"])
+                return {"ok": True, "synced": done}
             if op == "cancel":
                 result = book.show(body["order_id"], now, cancel=True)
             else:

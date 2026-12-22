@@ -61,6 +61,7 @@ class MonitorConfig:
     openclaw: OpenClawConfig = field(default_factory=lambda: OpenClawConfig(venue="Binance USDⓈ-M"))
     agent_spool: SpoolConfig = field(default_factory=SpoolConfig)    # v2.42：Hermes 版用文件队列，与 openclaw 二选一
     auto_pause: AutoPauseConfig = field(default_factory=AutoPauseConfig)   # v2.46（A13）：关键告警直接暂停新开仓
+    live_book: str = ""                       # v2.85：临场单执行库（/var/lib/s03-ft-live/execution.sqlite）；空 = 不检查
     regime_events_file: str = ""              # v2.46（A11）：框架写的行情状态切换事件（user_data/logs/fw_regime_events.jsonl）；空 = 不读
 
 
@@ -265,6 +266,18 @@ class BinanceMonitor:
         return True
 
     # ------------------------------------------------------------------ 告警出口
+    def live_book_issues(self, now: float) -> list[dict]:
+        """v2.85：只读临场单执行库。读不到时写错误日志、不告警（不当作没有异常，也不阻塞其他检查）。"""
+        from datetime import datetime, timezone
+
+        from s03ft import live_order
+        try:
+            return live_order.issues(datetime.fromtimestamp(now, timezone.utc), self.engine.cfg.live_book_grace_s,
+                                     self.cfg.live_book)
+        except Exception as e:                                   # noqa: BLE001
+            self.journal.write("error", where="live_book", error=type(e).__name__)
+            return []
+
     def auto_pause(self, a: Alert) -> bool:
         """v2.46（A13）：告警类型在 [auto_pause] rules 里 → 调 freqtrade stopentry 暂停新开仓。返回是否已暂停。
         同一类告警 cooldown_s 内只调用一次；调用失败写日志，不影响告警本身。"""
@@ -554,6 +567,9 @@ class BinanceMonitor:
                     if ft_ok:
                         self.handle(self.engine.check_positions(pos, now))
                         self.handle(self.engine.check_partial_entries(partial, now))
+                    if self.cfg.live_book:
+                        self.handle(self.engine.check_live_book(self.live_book_issues(now), now))
+                    if ft_ok:
                         if state is not None:
                             n_open = sum(1 for t in trades if t.get("is_open"))
                             self.handle(self.engine.check_bot_state(state, n_open, now))

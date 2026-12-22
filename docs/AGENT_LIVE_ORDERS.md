@@ -50,6 +50,17 @@ v2.79 让交易员 agent 的临场决定在**独立官方模拟盘**上真正下
 交易员在 testnet 模式下的输入多了 `live_orders`（模拟盘上的实际单据）。纸面持仓和实际单据可能不同（例如限价没成交、成交价不同），
 管理请求以实际单据为准；两者的差别由模块 C 的评估统计。
 
+## 运维改进（v2.85）
+
+用户决定 2026-12-22：下面 4 项都做，版本号 v2.85。
+
+| 项 | 说明 |
+|---|---|
+| 跟随影子 | 影子持仓已结束（纸面止损、交易员平仓、到期、撤销）而临场单还在时，`s03ft live-order sync` 跟着处理：已成交的记一条跟随记录（新表 `shadow_follow` / `follow_outcome`，只追加；AgentLive 以离场原因 `al_shadow_exit` 平仓，之后不再接受交易员的管理请求），等待中的撤销，已占用的改为撤单中。只减少风险，撤权后也执行。`s03-hermes-live` 在每次唤醒转交完交易员的决定后调用一次，所以交易员自己的平仓请求优先 |
+| 状态与对账 | `s03ft live-order status`（只读）：开仓为何被拦（边界、暂停、监控、总开关）、模块 B 风控状态、活动单、未执行的管理请求、持续异常，以及执行库和 freqtrade 未平仓交易的两种不一致（`trade_without_order` 交易库有仓但执行库没有对应单；`order_without_trade` 执行库显示持仓但交易库没有）。只列出，不改任何东西 |
+| 异常告警 | 独立监控（`s03-ft-live-monitor`）配置 `live_book` 后每轮只读执行库。缺止损、撤单待核对（本地交易消失，等交易所零成交证明）、已占用但没有订单证据、撤单中挂单还在、管理请求没人执行，持续超过 `live_book_grace_s`（120 秒，示例值）发 `live_book_stuck`（critical）。模板把它加进 `[auto_pause]`，触发时暂停新开仓 |
+| 逐笔导出 | `s03ft live-order export [--book --shadow --trades]`（离线只读，不经过代理）：每份交给模拟盘的决定 ↔ 影子持仓 ↔ freqtrade 交易，含实际开仓价相对影子纸面开仓价的滑点（`slippage_bp_vs_shadow`，正数 = 比影子差）、临场 R（`close_profit_abs / fw_init_risk`）、管理请求和跟随记录。执行库记录被改动或交易方向不符时拒绝导出。供模块 C 逐笔配对，接不接由 C 决定 |
+
 ## 命令
 
 ```
@@ -58,6 +69,9 @@ s03ft live-order manage <决定编号> <唤醒编号>   # v2.80：收紧 / 减�
 s03ft live-order list                           # 活动单（只读）
 s03ft live-order show <单据编号>
 s03ft live-order cancel <单据编号>              # 撤未成交的单；已成交不能用它平仓
+s03ft live-order sync                           # v2.85：跟随影子（通常由 s03-hermes-live 调用）
+s03ft live-order status                         # v2.85：只读汇总与对账
+s03ft live-order export                         # v2.85：逐笔导出（离线只读）
 ```
 
 ## 启用步骤（你在服务器上操作，全部手动）
@@ -75,7 +89,7 @@ s03ft live-order cancel <单据编号>              # 撤未成交的单；已�
    `sudo -u s03trader /opt/s03/venv/bin/python -c "from s03ft import live_order; live_order.init_book()"`（先 `sudo install -d -o s03trader -g s03trader -m 0750 /var/lib/s03-ft-live/user_data`）。
 5. 令牌：生成一个 ≥ 24 字符的随机串，写进 `/etc/s03/agent-live/gate.env`（`S03_LIVE_GATE_TOKEN=...`，只给代理）和 `/etc/s03/agent-live/gate.token`（只给 agent 账号读）。
 6. 让代理只读影子账本：`sudo setfacl -m u:s03trader:rx /var/lib/s03-live && sudo setfacl -m u:s03trader:r /var/lib/s03-live/shadow.sqlite`。
-7. 复制 `monitor.example.toml` 为 `/etc/s03/agent-live/monitor.toml` 并填合约；三个单元（`s03-freqtrade-live`、`s03-ft-live-gate`、`s03-ft-live-monitor`）复制到 systemd 后手动启动，
+7. 复制 `monitor.example.toml`（v2.85 起含 `live_book` 和 `live_book_stuck`）为 `/etc/s03/agent-live/monitor.toml` 并填合约；三个单元（`s03-freqtrade-live`、`s03-ft-live-gate`、`s03-ft-live-monitor`）复制到 systemd 后手动启动，
    bot 启动后保持暂停，核对无误再解除暂停。
 
 停用：边界 `mode` 改回 `shadow`、`enabled=false`，或 `touch /etc/s03/agent-hold`（全局暂停 agent 操作），或停掉三个单元。撤权后已有持仓的保护（止损、对账）照常。
@@ -83,5 +97,7 @@ s03ft live-order cancel <单据编号>              # 撤未成交的单；已�
 ## 给其他模块
 
 - 执行库表结构见 `s03ft/live_order.py` 的 `SCHEMA`（`orders`、`audit`、`order_history`、`entry_request`），模块 C 只读。
+- v2.85：跟随记录单独放在 `shadow_follow` / `follow_outcome`，不写进 `manage_request`（模块 C 按影子决定逐条核对那张表），库版本仍为 2，旧库首次写入时补表。
+- v2.85：`s03ft live-order export`（或 `live_order.export(book, shadow, trades)`）给出逐笔配对的 JSON，字段见上面“运维改进”。
 - 框架新增钩子 `entry_risk_scale(entry_tag)`（默认 1），AgentLive 用它乘上交易员的 `risk_scale` 和风险份额。
 - 风险份额读分配文件的 `live` 键；三方份额（`default` / `plan` / `live`）的写入和熔断接口由模块 B 提供，接好前 AgentLive 只读这个键。
