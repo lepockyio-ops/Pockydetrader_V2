@@ -1,0 +1,14 @@
+[Unit]
+Description=v2.78：临场交易员影子模式（下载公开行情 → 结算影子持仓 → 定时 / 事件到期才唤醒交易员 → 按边界记成纸面成交；不下单）
+
+[Service]
+Type=oneshot
+User=@AGENT_USER@
+Group=@AGENT_GROUP@
+EnvironmentFile=-/etc/s03/hermes.env
+EnvironmentFile=-/etc/s03/live.env
+ExecStart=/usr/local/lib/s03/s03-hermes-live scan
+TimeoutStartSec=2400
+ProtectSystem=full
+ReadWritePaths=@AGENT_HOME@ /var/lib/s03-live
+PrivateTmp=yes

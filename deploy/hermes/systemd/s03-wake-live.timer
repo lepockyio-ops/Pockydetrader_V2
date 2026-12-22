@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.78：临场交易员影子模式（每 15 分钟检查一次是否到期，示例值；真正唤醒的间隔和事件写在边界文件里。默认不启用：写好 /etc/s03/agent-live/ 和 /etc/s03/live.env 后再 systemctl enable --now）
+
+[Timer]
+OnCalendar=*-*-* *:01,16,31,46:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

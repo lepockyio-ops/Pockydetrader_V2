@@ -1,0 +1,35 @@
+{
+  "enabled": false,
+  "mode": "shadow",
+  "authorized_from": "2026-12-22T00:00:00+00:00",
+  "exchange": "okx",
+  "pair_pool": {
+    "crypto": ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"],
+    "us_equity": ["NVDA/USDT:USDT", "TSLA/USDT:USDT"]
+  },
+  "directions": ["long", "short"],
+  "max_risk_scale": 0.5,
+  "max_new_per_day": 3,
+  "max_open": 3,
+  "pair_cooldown_h": 12,
+  "max_slippage_bp": 15,
+  "order_types": ["limit", "ioc"],
+  "limit_valid_min": 60,
+  "us_closed_entry": false,
+  "earnings_block_h": 24,
+  "max_hold_days": 5,
+  "min_confidence": 0.6,
+  "max_price_age_min": 90,
+  "shadow": {"fee_bp": 5},
+  "wake": {
+    "interval_h": 4,
+    "events": ["interval", "breakout", "vol_spike", "funding", "us_open", "us_close", "earnings", "news"],
+    "breakout_days": 20,
+    "vol_spike_ratio": 3,
+    "vol_lookback_h": 72,
+    "funding_abs": 0.001,
+    "us_window_min": 30,
+    "earnings_ahead_h": 48,
+    "event_cooldown_h": 4
+  }
+}

@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""v2.78（第三阶段准备·影子模式）：临场交易员的唤醒。安装到 /usr/local/lib/s03/s03-hermes-live。**不下单。**
+
+  s03-hermes-live scan     由 s03-wake-live.timer 每 15 分钟触发（只安装不启用）
+
+流程：下载公开行情 → s03ft live update（结算影子持仓）→ s03ft live scan（定时 / 事件是否到期）→ 到期才继续：
+为有事件的交易对（定时到期时为整个合约池）各取一份 s03ft market snapshot → 交易员 s03-live-trader（经 s03-hermes-wake，
+只开 delegation，没有命令工具，只返回一个 JSON）→ s03ft live record 按边界核对后记成纸面成交。
+交易员输出不合格也会记一次唤醒（status = trader_invalid），避免每 15 分钟重复唤醒。
+本程序不调用任何代理、不调用 freqtrade 的 forceenter / forceexit，不读令牌，不改配置。每一步追加到 S03_LIVE_LOG（jsonl）。
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
+S03FT = os.environ.get("S03FT_BIN", "/usr/local/bin/s03ft")
+OUT_KEYS = {"wake_id", "decisions"}
+BOUND_KEYS = ("mode", "exchange", "pair_pool", "directions", "max_risk_scale", "max_new_per_day", "max_open",
+              "pair_cooldown_h", "max_slippage_bp", "order_types", "limit_valid_min", "us_closed_entry",
+              "earnings_block_h", "max_hold_days", "min_confidence")
+
+
+class Log:
+    def __init__(self, path, now):
+        self.path, self.now = Path(path), now
+
+    def __call__(self, event, **kw):
+        row = {"at": self.now().isoformat(), "event": event, **kw}
+        print(json.dumps(row, ensure_ascii=False))
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+        except (OSError, ValueError) as e:
+            print(f"记录写入失败：{type(e).__name__}")
+
+
+def _cli(run, args, timeout=120, stdin=None):
+    r = run([S03FT, *args], capture_output=True, text=True, timeout=timeout, input=stdin)
+    body = json.loads(r.stdout or "{}")
+    if not isinstance(body, dict) or not body.get("ok"):
+        raise ValueError((body.get("error") if isinstance(body, dict) else None) or f"s03ft {' '.join(args[:2])} 失败")
+    return body
+
+
+def settings(env):
+    s = {"data_dir": env.get("S03_LIVE_DATA_DIR", "").strip(), "format": env.get("S03_LIVE_FORMAT", "feather").strip(),
+         "tf": env.get("S03_LIVE_TF", "15m 1h 4h 1d").split(), "sources": env.get("S03_LIVE_SOURCES", "market derivs").split(),
+         "funding_tf": env.get("S03_LIVE_FUNDING_TF", "8h").strip(), "mark_tf": env.get("S03_LIVE_MARK_TF", "8h").strip()}
+    if not s["data_dir"]:
+        raise ValueError("缺少 S03_LIVE_DATA_DIR")
+    if "1h" not in s["tf"]:
+        raise ValueError("S03_LIVE_TF 必须包含 1h（影子结算用）")
+    return s
+
+
+def download(run, env, s, exchange, pairs, log):
+    """公开行情（K 线、资金费率、标记价），不需要密钥；失败时仍用已有数据，过期的行情会被 live record 拒绝。"""
+    if env.get("S03_LIVE_DOWNLOAD", "1").strip() == "0":
+        return
+    data = Path(s["data_dir"])
+    datadir = str(data.parent if data.name == "futures" else data)
+    cmd = [env.get("S03_FREQTRADE_BIN", "/opt/s03/venv/bin/freqtrade"), "download-data"]
+    if env.get("S03_LIVE_FT_CONFIG", "").strip():
+        cmd += ["-c", env["S03_LIVE_FT_CONFIG"].strip()]
+    cmd += ["--exchange", exchange, "--trading-mode", "futures", "--pairs", *pairs, "--timeframes", *s["tf"],
+            "--candle-types", "futures", "funding_rate", "mark", "--days", env.get("S03_LIVE_DOWNLOAD_DAYS", "60").strip(),
+            "--datadir", datadir, "--data-format-ohlcv", s["format"]]
+    try:
+        rc = getattr(run(cmd, capture_output=True, text=True, timeout=900), "returncode", 1)
+    except (OSError, subprocess.TimeoutExpired):
+        rc = 124
+    log("download", exit_code=rc, pairs=len(pairs))
+
+
+def valid(got, wake) -> bool:
+    """只检查形状；每条决定是否符合边界由 s03ft live record 判断。"""
+    return (isinstance(got, dict) and set(got) == OUT_KEYS and got["wake_id"] == wake
+            and isinstance(got["decisions"], list) and len(got["decisions"]) <= 30
+            and all(isinstance(d, dict) for d in got["decisions"]))
+
+
+def trader(run, body, clock):
+    t0 = clock()
+    try:
+        r = run([WAKE, "s03-live-trader", "live"], input=json.dumps(body, ensure_ascii=False, allow_nan=False),
+                capture_output=True, text=True, timeout=1500)
+        lines = (r.stdout or "").strip().splitlines()
+        got = json.loads(lines[-1]) if r.returncode == 0 and lines else None
+        rc = r.returncode
+    except (OSError, subprocess.TimeoutExpired):
+        got, rc = None, 124
+    except ValueError:
+        got, rc = None, 1
+    return got, rc, round(max(0.0, clock() - t0), 3)
+
+
+def scan_once(run, env, log, now, clock) -> int:
+    try:
+        s = settings(env)
+        b = _cli(run, ["live", "bounds"], timeout=30)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        log("skipped", why=str(e)[:200])
+        return 0
+    if b.get("blocked_reason") or not b.get("bounds"):
+        log("skipped", why=b.get("blocked_reason") or "没有边界文件")
+        return 0
+    bounds = b["bounds"]
+    pool = [p for ps in bounds["pair_pool"].values() for p in ps]
+    download(run, env, s, bounds["exchange"], pool, log)
+    common = ["--data-dir", s["data_dir"], "--format", s["format"]]
+    try:
+        upd = _cli(run, ["live", "update", *common], timeout=120)
+        log("update", **{k: upd.get(k) for k in ("filled", "expired", "stopped", "overdue", "errors")})
+        sc = _cli(run, ["live", "scan", *common], timeout=300)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        log("scan_failed", error=str(e)[:200])
+        return 1
+    if not sc.get("due"):
+        log("not_due", last_wake=sc.get("last_wake"), errors=sc.get("errors"))
+        return 0
+    wake = "lv" + now().strftime("%Y%m%d%H%M%S")
+    events = dict(sc.get("pairs") or {})
+    targets = list(pool) if sc.get("interval_due") else list(events)
+    if sc.get("interval_due"):
+        for p in pool:
+            events.setdefault(p, [])
+            events[p] = [*events[p], {"event": "interval", "detail": f"每 {bounds['wake']['interval_h']} 小时"}]
+    snaps = {}
+    for i, pair in enumerate(targets):
+        try:
+            snaps[pair] = _cli(run, ["market", "snapshot", "--wake-id", f"{wake}p{i:02d}", "--venue", bounds["exchange"],
+                                     "--pair", pair, "--tf", *s["tf"], "--format", s["format"], "--data-dir", s["data_dir"],
+                                     "--sources", *s["sources"], "--funding-tf", s["funding_tf"], "--mark-tf", s["mark_tf"]],
+                               timeout=120)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            log("snapshot_failed", wake_id=wake, pair=pair, error=str(e)[:200])
+    try:
+        pos = _cli(run, ["live", "positions"], timeout=30)["positions"]
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        pos = None
+    status = "ok"
+    if not snaps or pos is None:
+        got, rc, elapsed, status = None, 1, 0.0, "trader_failed"
+    else:
+        body = {"mode": "live", "wake_id": wake, "now": now().isoformat(),
+                "bounds": {k: bounds[k] for k in BOUND_KEYS}, "events": events, "us_session": sc.get("us_session") or {},
+                "snapshots": {p: {"snapshot_id": v.get("snapshot_id"), "snapshot": v.get("snapshot")} for p, v in snaps.items()},
+                "positions": pos}
+        got, rc, elapsed = trader(run, body, clock)
+        if not valid(got, wake):
+            status = "trader_invalid"
+    log("trader", wake_id=wake, status=status, exit_code=rc, elapsed_s=elapsed, pairs=sorted(snaps),
+        n_decisions=len(got["decisions"]) if status == "ok" else 0)
+    payload = {"wake_id": wake, "events": events, "decisions": got["decisions"] if status == "ok" else [], "status": status}
+    try:
+        res = _cli(run, ["live", "record", *common], timeout=120, stdin=json.dumps(payload, ensure_ascii=False))
+        log("record", wake_id=wake, results=res.get("results"))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        log("record_failed", wake_id=wake, error=str(e)[:200])
+        return 1
+    return 0 if status == "ok" else 1
+
+
+def main(argv=None, run=subprocess.run, env=None, now=None, clock=time.monotonic) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    env = dict(os.environ if env is None else env)
+    now = now or (lambda: datetime.now(timezone.utc))
+    if argv != ["scan"]:
+        print(__doc__)
+        return 2
+    log = Log(env.get("S03_LIVE_LOG", "").strip() or Path(env.get("HOME", "/tmp")) / ".local/state/s03/live-shadow.jsonl", now)
+    return scan_once(run, env, log, now, clock)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
