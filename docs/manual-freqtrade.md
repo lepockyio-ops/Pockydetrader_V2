@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.82 评估开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.85 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -190,6 +190,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.80 开发版 | 第三阶段模块 A·临场单持仓管理：交易员对影子持仓的 `tighten` / `reduce` / `exit` 经影子核对后，由 `s03-hermes-live` 把编号交给临场代理（新操作 `manage`，`s03ft live-order manage`），代理找到同一份开仓决定的临场单记成请求（执行库升级到版本 2，新增 `manage_request` / `manage_outcome`，只追加；v2.79 的库首次写入时自动升级）。AgentLive 执行：收紧走框架 `tighten_stop`（只能更紧、离价至少 `stop_min_pct`），减仓按剩余比例下一笔离场单（每请求一次），平仓走框架离场；只管本策略自己开、已成交且有交易所止损的单，减仓与平仓撤权后也执行。开仓占用前调用模块 B 的 `s03ft.live_risk.allow_entry`（未合并时放行）。testnet 模式下交易员输入增加 `live_orders`。见 `docs/AGENT_LIVE_ORDERS.md#持仓管理v280` |
 | v2.81 开发版（熔断与冷却） | 第三阶段模块 B 的第一部分（用户决定 2026-12-22，按推荐）：**没有下单接口，默认关闭**。新增 `s03ft/live_risk.py`：`allow_entry` 供模块 A 开仓前调用，核对当日亏损熔断（AgentLive 账户权益，UTC 日，含浮亏，到下一个 UTC 日解除）、连续亏损冷却、单合约亏损冷却；`allow_manage` 不拦减少风险的动作。设定放独立的 `/etc/s03/agent-live/risk.json`（字段必填、没有默认值，示例文件全为示例值），缺失、未启用或账户数据过期都拒绝开仓。熔断状态放 `/var/lib/s03-live-risk`（s03trader 所有，agent 只读）。只读查询 `s03ft live-risk status|check`。影子模式不受影响。三方份额与自动回退等第二阶段验收后再接。v2.79–v2.80 由模块 A 开发，尚未合并。见 `docs/AGENT_LIVE_RISK.md` |
 | v2.82（评估部分） | 新增 [临场评估](AGENT_LIVE_EVAL.md) 和 `s03ft live-eval`。只读离线快照，独立登记库冻结窗口、指标、策略哈希和用户阈值，截止后一次结算。支持影子与同期交易库描述统计，临场订单来源待模块 A 契约核验。无交易权限。 |
+| v2.85 开发版 | 第三阶段模块 A 改进（用户决定 2026-12-22，4 项都做）：`s03ft live-order sync` 在影子持仓结束（纸面止损、平仓、到期、撤销）后让临场单跟着处理（已成交 → 平仓请求，唤醒编号 `shadow-close`；等待 → 撤销；已占用 → 撤单中），只减少风险，撤权后也执行，`s03-hermes-live` 每次唤醒转交完后调用；`live-order status` 只读汇总开仓拦截原因、风控、活动单、未执行请求、异常和执行库与交易库的不一致；监控新增 `live_book` 配置和 `live_book_stuck` 告警（宽限 120 秒，示例值，模板加入 `[auto_pause]`）；`live-order export` 离线逐笔导出决定 ↔ 影子 ↔ 交易，含相对影子的滑点和临场 R |
 
 ## 来源
 

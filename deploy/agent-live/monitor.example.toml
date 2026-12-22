@@ -5,12 +5,13 @@ follow_positions = true
 ft_api_url = "http://127.0.0.1:8082"
 require_exchange_stop = true
 journal_path = "/var/lib/s03-ft-live/alerts.jsonl"
+live_book = "/var/lib/s03-ft-live/execution.sqlite"   # v2.85：执行库异常告警（只读）
 regime_events_file = "/var/lib/s03-ft-live/user_data/logs/fw_regime_events.jsonl"
 webhook_port = 0
 
 [auto_pause]
 enabled = true
-rules = ["stop_missing", "entry_partial_stuck"]
+rules = ["stop_missing", "entry_partial_stuck", "live_book_stuck"]
 
 [openclaw]
 enabled = false

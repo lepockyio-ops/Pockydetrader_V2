@@ -33,6 +33,7 @@ class AlertConfig:
     near_stop_r: float = 0.3              # 价格距离止损 < 0.3R
     stop_missing_grace_s: int = 60        # 有持仓但交易所端无止损，持续超过 60 秒才告警（v2.48，用户设定）
     partial_entry_grace_s: int = 60       # 入场单部分成交、剩余部分仍挂着超过 60 秒（已成交部分没有止损）→ critical（示例值）
+    live_book_grace_s: int = 120          # v2.85：临场单执行库里的异常（缺止损、撤单待核对等）持续超过 120 秒才告警（示例值）
     ft_status_stale_s: int = 60           # 连续读不到 freqtrade /status 超过 60 秒告警（示例值）
     news_guard_max_age_s: int = 1800      # 新闻守卫文件超过 30 分钟没更新 → 守卫已失效（框架会放行），告警（v2.21，示例值）
     news_events_max_age_s: int = 120      # EQN 事件文件（每 30 秒心跳）超过 2 分钟没更新 → 事件触发扫描停了，告警（v2.22，示例值）
@@ -46,7 +47,7 @@ class AlertConfig:
     cooldown_s: int = 15 * 60             # 同一标的、同一规则 15 分钟内只告警一次
     crit_cooldown_s: int = 5 * 60
     max_llm_per_hour: int = 6             # 每小时最多转给 OpenClaw 6 次；critical 不占额度
-    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "ft_status_stale",
+    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "live_book_stuck", "ft_status_stale",
                                       "bot_stopped", "news_guard_stale",
                                       "funding_extreme", "ref_deviation", "feed_stale")
 
@@ -286,6 +287,22 @@ class AlertEngine:
                 out += self._emit(Alert(e.coin, "entry_partial_stuck", SEV_CRIT, round(age, 1), self.cfg.partial_entry_grace_s,
                                         now, f"入场单部分成交 {e.filled}，剩余部分 {int(age)} 秒仍未撤掉：已成交部分在交易所上没有止损，"
                                              "新开仓已被框架暂停，需要人工在交易所处理", {"filled": e.filled}))
+        return out
+
+    LIVE_BOOK_TEXT = {"stop_missing": "已成交但交易所上没有止损", "verify_cancel": "本地交易消失，等交易所零成交证明",
+                      "unverified": "已占用但没有订单证据", "cancel_pending": "撤单中但挂单还在",
+                      "manage_pending": "交易员的管理请求没人执行"}
+
+    def check_live_book(self, issues: list[dict], now: float | None = None) -> list[Alert]:
+        """v2.85：临场单执行库（s03ft.live_order.issues）里已持续超过宽限期的异常 → critical。计时以执行库记录为准。"""
+        now = now if now is not None else self.clock()
+        out: list[Alert] = []
+        if not self._on("live_book_stuck"):
+            return out
+        for i in issues:
+            out += self._emit(Alert(i["pair"], "live_book_stuck", SEV_CRIT, i["age_s"], self.cfg.live_book_grace_s, now,
+                                    f"临场单 {i['id']}：{self.LIVE_BOOK_TEXT.get(i['kind'], i['kind'])}，已 {int(i['age_s'])} 秒；"
+                                    "用 s03ft live-order status 核对", {"order_id": i["id"], "kind": i["kind"]}))
         return out
 
     def check_positions(self, positions: list[PositionView], now: float | None = None) -> list[Alert]:

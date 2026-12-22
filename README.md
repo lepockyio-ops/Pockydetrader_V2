@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.82 评估开发版
+# Pockydetrader_V2 · Learner v2.85 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -173,7 +173,7 @@ python examples/plan_demo.py
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 美股数据（v2.76，手动） | `s03ft lab usdata perps --exchange okx`、`usdata perp-data --tf 1d`、`usdata stocks`、`usdata fred`、`usdata cboe`、`usdata review --tf 1h` |
 | 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
-| 临场单（v2.79–v2.80，限独立官方模拟盘） | `s03ft live-order submit|manage|list|show|cancel`（只发编号给本机临场代理），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
+| 临场单（v2.79–v2.80，限独立官方模拟盘） | `s03ft live-order submit|manage|list|show|cancel|sync|status`（只发编号给本机临场代理）、`live-order export`（v2.85 离线逐笔导出），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
 | 临场单熔断与冷却（v2.81，只读查询） | `s03ft live-risk status`、`live-risk check --pair <交易对> --side long`，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md) |
 | 临场评估（v2.82 评估部分） | `s03ft live-eval check/register/list/verify/shadow/compare/report/abort`，仅离线，事前登记后冻结。见[评估协议](docs/AGENT_LIVE_EVAL.md) |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
@@ -285,6 +285,7 @@ flowchart TD
 | v2.80 | 第三步模块 A：临场单持仓管理（收紧止损、减仓、平仓，只管 agent 自己开的仓）；开仓前接模块 B 的风控 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#持仓管理v280) |
 | v2.81（熔断与冷却） | 第三步模块 B：当日亏损熔断、连续亏损冷却、单合约亏损冷却，设定放 `risk.json`；没有这个文件就拒绝开仓。v2.80 起由 AgentLive 在开仓前调用 | [开发版](docs/AGENT_LIVE_RISK.md)，默认关闭 |
 | v2.82（评估部分） | 事前登记、影子结算与同期交易库统计，临场逐笔归因待订单表接入 | [评估协议](docs/AGENT_LIVE_EVAL.md) |
+| v2.85 | 第三步模块 A 改进：影子平仓后临场单跟着撤单或平仓、`live-order status` 汇总与对账、执行库异常告警、`live-order export` 逐笔导出 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#运维改进v285) |
 | v2.82（其余）–v2.84 | 第三步临场下单：自动回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
