@@ -60,7 +60,7 @@ python -m pytest -q tests/test_v277_live.py      # 只跑一个文件
 
 | 模块 | 版本 | 负责 | 内容 | 自己的文件（新建） |
 |---|---|---|---|---|
-| **A 下单执行** | v2.79–v2.80、v2.85–v2.86 | Claude（本项目原有的开发 agent） | 下单代理：独立实例 `s03-freqtrade-live`、只开放限价单和 IOC、没有止损价一律拒绝、仓位由框架算；持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）。独立执行库 `/var/lib/s03-ft-live/execution.sqlite`（v2.79 已完成） | `s03ft/live_order.py`、`monitor/live_gate.py`、`user_data/strategies/AgentLive.py`、`deploy/agent-live/live-gate.*`、`tests/test_v279_*.py`、`tests/test_v280_*.py`、`tests/test_v285_*.py`、`tests/test_v286_*.py`、`docs/AGENT_LIVE_ORDERS.md` |
+| **A 下单执行** | v2.79–v2.80、v2.85–v2.87 | Claude（本项目原有的开发 agent） | 下单代理：独立实例 `s03-freqtrade-live`、只开放限价单和 IOC、没有止损价一律拒绝、仓位由框架算；持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）。独立执行库 `/var/lib/s03-ft-live/execution.sqlite`（v2.79 已完成） | `s03ft/live_order.py`、`monitor/live_gate.py`、`user_data/strategies/AgentLive.py`、`deploy/agent-live/live-gate.*`、`tests/test_v279_*.py`、`tests/test_v280_*.py`、`tests/test_v285_*.py`、`tests/test_v286_*.py`、`s03ft/live_doctor.py`、`tests/test_v287_*.py`、`docs/AGENT_LIVE_ORDERS.md` |
 | **B 风控与回退** | v2.81（含 v2.82 的自动回退部分） | Claude（新接入的另一个平台） | 默认策略、交易计划、临场单三方分风险份额；当日亏损熔断、连续亏损冷却、单合约冷却；自动回退与锁定（沿用 v2.70 的写法）。风控设定放在**单独的** `/etc/s03/agent-live/risk.json`，不往 `bounds.json` 加字段 | `s03ft/live_risk.py`、`monitor/live_guard.py`、`deploy/agent-live/risk.example.json`、`deploy/hermes/systemd/s03-live-guard.*`、`tests/test_v281_*.py`、`docs/AGENT_LIVE_RISK.md` |
 | **C 评估与验收** | v2.82（评估部分）–v2.83 | Codex | 临场单、影子记录、规则策略三方对照归因；评估指标开跑前登记（登记后不能改）；OKX、Binance、Hyperliquid、Bitget 模拟盘验收工具和验收手册。**只读**影子账本和交易数据库 | `s03ft/live_eval.py`、`tests/test_v282_*.py`、`tests/test_v283_*.py`、`docs/AGENT_LIVE_EVAL.md`、`docs/AGENT_LIVE_VALIDATION.md` |
 

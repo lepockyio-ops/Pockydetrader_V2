@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.86 开发版 · 含 v2.83 模拟盘验收工具（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.87 开发版 · 含 v2.83 模拟盘验收工具（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -196,6 +196,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.83（模块 C 模拟盘验收） | 新增 `s03ft live-eval validate` 和 `validation-report`。按交易所核验代码、离线测试、实机功能、持续运行四层材料，校验 v2.82 登记链与四份快照，区分跟随信号和实际成交。Bitget 保留未接入、未验收状态。工具只读，无交易权限。见[验收手册](AGENT_LIVE_VALIDATION.md) |
 | v2.85 开发版 | 第三阶段模块 A 改进（用户决定 2026-12-22，4 项都做）：`s03ft live-order sync` 在影子持仓结束（纸面止损、平仓、到期、撤销）后让临场单跟着处理（已成交 → 跟随记录 `shadow_follow`，AgentLive 以 `al_shadow_exit` 平仓，不混进 `manage_request`；等待 → 撤销；已占用 → 撤单中），只减少风险，撤权后也执行，`s03-hermes-live` 每次唤醒转交完后调用；`live-order status` 只读汇总开仓拦截原因、风控、活动单、未执行请求、异常和执行库与交易库的不一致；监控新增 `live_book` 配置和 `live_book_stuck` 告警（宽限 120 秒，示例值，模板加入 `[auto_pause]`）；`live-order export` 离线逐笔导出决定 ↔ 影子 ↔ 交易，含相对影子的滑点和临场 R |
 | v2.86 开发版 | 第三阶段模块 A 加固（用户决定 2026-12-22，按推荐）：`live-order list` 和交易员输入的 `live_orders` 每份单据加 `manageable`、`issues`；`live-order status` 默认输出中文摘要（`--json` 为完整内容）；补齐重启（已占用、零成交撤单、交易所显示有成交、无证据、已平仓）和限价单部分成交的测试，现有逻辑全部通过；不改为交易所原生 IOC |
+| v2.87 开发版 | 第三阶段模块 A·影子模式上线体检（用户决定 2026-12-22，按推荐）：新增 `s03ft live-doctor --agent-user <账号>`，只读检查档位与边界文件（含属主和权限）、`/etc/s03/live.env`（行情目录、1h 周期）、合约池 1 小时 K 线是否新鲜、财报与新闻文件（按边界是否用到决定是否必需；是否过期；agent 账号能否读，按属主、属组、权限位判断，有 ACL 给警告）、影子账本目录可写、唤醒脚本、交易员角色、定时器单元；定时器没启用只给警告。不改文件、不启用定时器、不联网、不切换账号；有一项不通过退出码为 1 |
 
 ## 来源
 

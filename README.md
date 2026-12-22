@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.86 开发版 · 含 v2.83 模拟盘验收工具
+# Pockydetrader_V2 · Learner v2.87 开发版 · 含 v2.83 模拟盘验收工具
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -172,7 +172,7 @@ python examples/plan_demo.py
 | 机构评分与交易归因 | `s03ft reports score --help`、`s03ft attribution --help` |
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 美股数据（v2.76，手动） | `s03ft lab usdata perps --exchange okx`、`usdata perp-data --tf 1d`、`usdata stocks`、`usdata fred`、`usdata cboe`、`usdata review --tf 1h` |
-| 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
+| 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live-doctor --agent-user <账号>`（v2.87 上线体检，只读）、`s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
 | 临场单（v2.79–v2.80，限独立官方模拟盘） | `s03ft live-order submit|manage|list|show|cancel|sync|status`（只发编号给本机临场代理）、`live-order export`（v2.85 离线逐笔导出），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
 | 临场单熔断与冷却（v2.81，只读查询） | `s03ft live-risk status`、`live-risk check --pair <交易对> --side long`，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md) |
 | 临场评估（v2.82 评估部分） | `s03ft live-eval check/register/list/verify/shadow/compare/report/abort`，仅离线。事前登记独立执行库后，`compare` 同时输出逐笔归因。见[评估协议](docs/AGENT_LIVE_EVAL.md) |
@@ -289,6 +289,7 @@ flowchart TD
 | v2.83（验收工具） | 分层核验脱敏记录、预登记结果和快照摘要，跟随信号与平仓成交分别统计 | [验收手册](docs/AGENT_LIVE_VALIDATION.md)，待实测 |
 | v2.85 | 第三步模块 A 改进：影子平仓后临场单跟着撤单或平仓、`live-order status` 汇总与对账、执行库异常告警、`live-order export` 逐笔导出 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#运维改进v285) |
 | v2.86 | 第三步模块 A 加固：交易员看到单据能否管理和异常、`live-order status` 中文摘要、重启与部分成交的测试补齐 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#加固v286) |
+| v2.87 | 第三步模块 A：影子模式上线体检 `s03ft live-doctor`（只读：档位、边界、live.env、行情新鲜、财报和新闻文件、agent 账号能否读写、账本、安装与定时器） | [上线体检](docs/AGENT_LIVE.md#上线体检v287) |
 | v2.82（其余）–v2.84 | 第三步临场下单：自动回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
