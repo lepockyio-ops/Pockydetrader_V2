@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.76 开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.78 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -184,6 +184,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.74 开发版 | 因子真值表（用户决定 2026-12-21，按推荐）：新增已知因子库 `fwresearch/factors/known.py`，按原公式重写 Qlib Alpha158 全部 158 个、Alpha101 中不需要行业 / 市值的 82 个、Hyper-Alpha-Arena 86 个中只用 OHLCV（和资金费率）的 82 个；技术指标 `fwresearch/factors/ta.py` 与 pandas_ta 对照测试。`lab factors` 默认做换皮检测：每个候选与已知因子的最大相关（`dup_of` / `dup_corr` / `dup_flag`，|相关| ≥ 0.7 为示例值，只作提示），`--library` 可把已知因子加入候选，`--no-dup-check` 关闭。只复用公式，来源见 `fwresearch/NOTICE.md` |
 | v2.75 开发版 | 预验证关卡（用户决定 2026-12-21，3 项均按推荐）：新命令 `s03ft research prevalidate --idea <id>`，只用开发段（必须先登记样本外起点），跑 MCPT（Masters 的 K 线打乱，重跑组合回测，默认 100 次，可中断续跑）、参数平原（`regime_params` 数值参数上下各 ±20%，经新的环境变量 `S03_STRATEGY_PARAMS` 只在回测里生效，每组参数记入想法登记簿）和滚动前推（每段用此前累计最好的参数）。阈值文件 `user_data/fw_prevalidate.json` 由用户设定（样例 `fw_prevalidate.example.json`，全为示例值）；没有文件时只出报告不拦截。`research verdict` 报告显示最近一次预验证，不改变判定逻辑。`s03-research` 角色加入参考 ml4t 的 10 项检查清单。新增 `fwresearch/prevalidate.py`、`research/prevalidate.py` |
 | v2.76 开发版 | 美股数据层（用户决定 2026-12-21，按推荐第二版：你的美股全部在加密货币交易所以永续交易）：新命令 `s03ft lab usdata perps|perp-data|stocks|fred|cboe|review|show`，只有手动命令、不加定时器，数据写到 `research/data/us/`（带 manifest）。主数据是交易所美股永续：登记表（上线日期，识别规则与实盘 `fw_assets` 相同）、K 线 + 标记价 + 指数价 + 资金费（增量下载）；正股日线（Yahoo）作长样本；FRED（BLS、纽约联储、国债利率，带发布延迟 `available_from`，示例值）与 CBOE VIX。`lab factors` 新增 `--universe us-perps`（永续数据，上线满 7 天进池，至少 20 只，示例值）和 `us-perps-long`（正股长历史，报告写明选择偏差）；`usdata review` 统计各时段成交占比、相对指数价溢价、资金费和休市跳空（只有描述统计，没有阈值）。加密池自动排除登记表里的美股永续。OKX 已实测；Binance、Bitget、Hyperliquid、Yahoo、FRED、CBOE 在开发环境访问不到，未实测。SEC 财报数据往后放。新增 `fwresearch/usdata.py` |
+| v2.77–v2.78 开发版 | 第三阶段准备（用户决定 2026-12-22，2.78 完成后暂停）：**不下单、没有下单接口**。v2.77：档位文件 `/etc/s03/agent-live/agent-level`（内容 3）与边界文件 `bounds.json`（root 拥有、组和其他用户不可写，字段全部必填、没有默认值），`s03ft live bounds` 只读查询，决策记录格式（开仓 / 收紧 / 减仓 / 平仓 / 维持 / 不交易，必须带理由、证据、置信度）与按边界逐条核对。v2.78：`s03ft live scan`（定时 + 突破、波动骤升、资金费、美股开收盘、财报、新闻事件，同一事件有冷却）、`live record`（核对后记成纸面成交）、`live update`（已收盘 1 小时 K 线结算限价、止损，按最不利处理）、`live positions`、`live report`（描述统计，不是上线判定）；唤醒脚本 `s03-hermes-live`、无工具角色 `s03-live-trader`、定时器 `s03-wake-live.timer`（只装不启用）。示例边界文件里的数值都是示例值。见 `docs/AGENT_LIVE.md`。新增 `s03ft/live.py` |
 
 ## 来源
 
