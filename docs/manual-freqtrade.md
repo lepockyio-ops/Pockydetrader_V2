@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.86 开发版 · 含 v2.83 模拟盘验收工具（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.86 开发版 · 含 v2.82 评估兼容与 v2.83 离线证据采集（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -195,6 +195,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.82（逐笔归因） | [临场评估协议](AGENT_LIVE_EVAL.md) 第 2 版。事前登记独立执行库快照 `execution` 后，`live-eval compare` 按决策编号、交易编号和标签核对配对净 R、入场价差、成交证据延时及管理结果。旧登记仍按原评估器结算。只读，不改交易配置。 |
 | v2.83（模块 C 模拟盘验收） | 新增 `s03ft live-eval validate` 和 `validation-report`。按交易所核验代码、离线测试、实机功能、持续运行四层材料，校验 v2.82 登记链与四份快照，区分跟随信号和实际成交。Bitget 保留未接入、未验收状态。工具只读，无交易权限。见[验收手册](AGENT_LIVE_VALIDATION.md) |
 | v2.85 开发版 | 第三阶段模块 A 改进（用户决定 2026-12-22，4 项都做）：`s03ft live-order sync` 在影子持仓结束（纸面止损、平仓、到期、撤销）后让临场单跟着处理（已成交 → 跟随记录 `shadow_follow`，AgentLive 以 `al_shadow_exit` 平仓，不混进 `manage_request`；等待 → 撤销；已占用 → 撤单中），只减少风险，撤权后也执行，`s03-hermes-live` 每次唤醒转交完后调用；`live-order status` 只读汇总开仓拦截原因、风控、活动单、未执行请求、异常和执行库与交易库的不一致；监控新增 `live_book` 配置和 `live_book_stuck` 告警（宽限 120 秒，示例值，模板加入 `[auto_pause]`）；`live-order export` 离线逐笔导出决定 ↔ 影子 ↔ 交易，含相对影子的滑点和临场 R |
+| v2.82–v2.83（模块 C 加固） | [评估协议](AGENT_LIVE_EVAL.md)兼容已知历史凭证，未结算实验用 `live-eval verify` 检查计算版本。[模拟盘验收](AGENT_LIVE_VALIDATION.md)新增 `live-eval collect`，离线核对订单状态、导出、风控、CI 和结算快照。仍需逐家实测与人工验收 |
 | v2.86 开发版 | 第三阶段模块 A 加固（用户决定 2026-12-22，按推荐）：`live-order list` 和交易员输入的 `live_orders` 每份单据加 `manageable`、`issues`；`live-order status` 默认输出中文摘要（`--json` 为完整内容）；补齐重启（已占用、零成交撤单、交易所显示有成交、无证据、已平仓）和限价单部分成交的测试，现有逻辑全部通过；不改为交易所原生 IOC |
 
 ## 来源
