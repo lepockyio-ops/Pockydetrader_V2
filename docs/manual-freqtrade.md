@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.82 评估开发版，执行基线 v2.78（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.82 评估开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -186,6 +186,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.76 开发版 | 美股数据层（用户决定 2026-12-21，按推荐第二版：你的美股全部在加密货币交易所以永续交易）：新命令 `s03ft lab usdata perps|perp-data|stocks|fred|cboe|review|show`，只有手动命令、不加定时器，数据写到 `research/data/us/`（带 manifest）。主数据是交易所美股永续：登记表（上线日期，识别规则与实盘 `fw_assets` 相同）、K 线 + 标记价 + 指数价 + 资金费（增量下载）；正股日线（Yahoo）作长样本；FRED（BLS、纽约联储、国债利率，带发布延迟 `available_from`，示例值）与 CBOE VIX。`lab factors` 新增 `--universe us-perps`（永续数据，上线满 7 天进池，至少 20 只，示例值）和 `us-perps-long`（正股长历史，报告写明选择偏差）；`usdata review` 统计各时段成交占比、相对指数价溢价、资金费和休市跳空（只有描述统计，没有阈值）。加密池自动排除登记表里的美股永续。OKX 已实测；Binance、Bitget、Hyperliquid、Yahoo、FRED、CBOE 在开发环境访问不到，未实测。SEC 财报数据往后放。新增 `fwresearch/usdata.py` |
 | v2.77–v2.78 开发版 | 第三阶段准备（用户决定 2026-12-22，2.78 完成后暂停）：**不下单、没有下单接口**。v2.77：档位文件 `/etc/s03/agent-live/agent-level`（内容 3）与边界文件 `bounds.json`（root 拥有、组和其他用户不可写，字段全部必填、没有默认值），`s03ft live bounds` 只读查询，决策记录格式（开仓 / 收紧 / 减仓 / 平仓 / 维持 / 不交易，必须带理由、证据、置信度）与按边界逐条核对。v2.78：`s03ft live scan`（定时 + 突破、波动骤升、资金费、美股开收盘、财报、新闻事件，同一事件有冷却）、`live record`（核对后记成纸面成交）、`live update`（已收盘 1 小时 K 线结算限价、止损，按最不利处理）、`live positions`、`live report`（描述统计，不是上线判定）；唤醒脚本 `s03-hermes-live`、无工具角色 `s03-live-trader`、定时器 `s03-wake-live.timer`（只装不启用）。示例边界文件里的数值都是示例值。见 `docs/AGENT_LIVE.md`。新增 `s03ft/live.py` |
 | v2.78（协作文档） | 多 agent 协作（用户决定 2026-12-22）：Codex 和另一个平台的 Claude 加入开发。新文档 `docs/HANDOFF.md`（第三阶段拆成三个模块：A 下单执行 v2.79–v2.80、B 风控与回退 v2.81、C 评估与验收 v2.82–v2.83；共享契约、分支前缀、共享文件改法、GitHub Issue 任务板、合并只由用户操作）、`CLAUDE.md`（指向 AGENTS.md 和 HANDOFF.md）；AGENTS.md 加一行入口。不改代码 |
+| v2.81 开发版（熔断与冷却） | 第三阶段模块 B 的第一部分（用户决定 2026-12-22，按推荐）：**没有下单接口，默认关闭**。新增 `s03ft/live_risk.py`：`allow_entry` 供模块 A 开仓前调用，核对当日亏损熔断（AgentLive 账户权益，UTC 日，含浮亏，到下一个 UTC 日解除）、连续亏损冷却、单合约亏损冷却；`allow_manage` 不拦减少风险的动作。设定放独立的 `/etc/s03/agent-live/risk.json`（字段必填、没有默认值，示例文件全为示例值），缺失、未启用或账户数据过期都拒绝开仓。熔断状态放 `/var/lib/s03-live-risk`（s03trader 所有，agent 只读）。只读查询 `s03ft live-risk status|check`。影子模式不受影响。三方份额与自动回退等第二阶段验收后再接。v2.79–v2.80 由模块 A 开发，尚未合并。见 `docs/AGENT_LIVE_RISK.md` |
 | v2.82（评估部分） | 新增 [临场评估](AGENT_LIVE_EVAL.md) 和 `s03ft live-eval`。只读离线快照，独立登记库冻结窗口、指标、策略哈希和用户阈值，截止后一次结算。支持影子与同期交易库描述统计，临场订单来源待模块 A 契约核验。无交易权限。 |
 
 ## 来源
