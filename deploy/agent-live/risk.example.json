@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "daily_loss_pct": 2.0,
+  "loss_streak": {"count": 3, "cooldown_h": 24},
+  "pair_loss_cooldown_h": 24,
+  "max_data_age_min": 5
+}

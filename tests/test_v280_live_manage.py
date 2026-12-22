@@ -174,3 +174,13 @@ def test_driver_forwards_manage_and_shows_live_orders(tmp_path):
     assert seen["live_orders"] == [{"id": "x"}]
     sent = [c[0] for c in f.calls if len(c[0]) > 1 and c[0][1] == "live-order"]
     assert sent[-1][1:3] == ["live-order", "manage"]
+
+
+def test_real_risk_module_blocks_entry_without_risk_file(env):
+    from s03ft import live_risk
+    submit(env)
+    tag = signal(env)
+    with patch.object(strategy, "live_risk", live_risk):
+        assert any("risk.json" in x for x in env.s.risk_gate(BTC, "long", 0.5, NOW))
+        assert not confirm(env, tag)
+    assert confirm(env, tag)                                    # 风控放行时照常占用

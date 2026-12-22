@@ -70,6 +70,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(live, "LIVE_DB", str(root / "shadow.sqlite"))
     monkeypatch.setattr(live, "OWNER_UID", os.getuid())
     monkeypatch.setattr(strategy, "_now", lambda: NOW)
+    if hasattr(strategy, "live_risk"):                 # v2.80 起接模块 B 的风控；这里单测执行库，风控另测
+        monkeypatch.setattr(strategy, "live_risk", None)
     clock = Mock()
     clock.now.return_value = NOW
     monkeypatch.setattr(live_gate, "datetime", clock)

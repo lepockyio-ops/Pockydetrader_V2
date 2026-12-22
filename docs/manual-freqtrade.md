@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.80 开发版（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.81 开发版（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -188,6 +188,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.78（协作文档） | 多 agent 协作（用户决定 2026-12-22）：Codex 和另一个平台的 Claude 加入开发。新文档 `docs/HANDOFF.md`（第三阶段拆成三个模块：A 下单执行 v2.79–v2.80、B 风控与回退 v2.81、C 评估与验收 v2.82–v2.83；共享契约、分支前缀、共享文件改法、GitHub Issue 任务板、合并只由用户操作）、`CLAUDE.md`（指向 AGENTS.md 和 HANDOFF.md）；AGENTS.md 加一行入口。不改代码 |
 | v2.79 开发版 | 第三阶段模块 A·临场单执行（用户决定 2026-12-22，7 个问题按推荐）：只用于独立官方模拟盘实例 `s03-freqtrade-live`（策略 `AgentLive`，1 分钟 K 线，API 127.0.0.1:8082），没有真钱路径。边界 `mode` 新增 `testnet`；`s03-hermes-live` 在该模式下把已接受的开仓决定的编号交给临场代理（`monitor/live_gate.py`，127.0.0.1:8776，只开 `POST /live`，独立令牌），代理按编号从影子账本读出决定写进执行库 `s03ft/live_order.py`；AgentLive 下单前复查授权、最新价（30 秒内，示例值）与账户风险后占用一次。限价单按交易员限价、挂到 `limit_valid_min`；IOC 按影子参考价加滑点上限、第一次超时检查即撤（近似）。仓位由框架算，新增钩子 `entry_risk_scale`（交易员 `risk_scale` × 分配文件 `live` 份额）。新命令 `s03ft live-order submit|list|show|cancel`、预检 `s03ft.live_preflight`、模板 `deploy/agent-live/*.service.example`（不自动安装）。见 `docs/AGENT_LIVE_ORDERS.md` |
 | v2.80 开发版 | 第三阶段模块 A·临场单持仓管理：交易员对影子持仓的 `tighten` / `reduce` / `exit` 经影子核对后，由 `s03-hermes-live` 把编号交给临场代理（新操作 `manage`，`s03ft live-order manage`），代理找到同一份开仓决定的临场单记成请求（执行库升级到版本 2，新增 `manage_request` / `manage_outcome`，只追加；v2.79 的库首次写入时自动升级）。AgentLive 执行：收紧走框架 `tighten_stop`（只能更紧、离价至少 `stop_min_pct`），减仓按剩余比例下一笔离场单（每请求一次），平仓走框架离场；只管本策略自己开、已成交且有交易所止损的单，减仓与平仓撤权后也执行。开仓占用前调用模块 B 的 `s03ft.live_risk.allow_entry`（未合并时放行）。testnet 模式下交易员输入增加 `live_orders`。见 `docs/AGENT_LIVE_ORDERS.md#持仓管理v280` |
+| v2.81 开发版（熔断与冷却） | 第三阶段模块 B 的第一部分（用户决定 2026-12-22，按推荐）：**没有下单接口，默认关闭**。新增 `s03ft/live_risk.py`：`allow_entry` 供模块 A 开仓前调用，核对当日亏损熔断（AgentLive 账户权益，UTC 日，含浮亏，到下一个 UTC 日解除）、连续亏损冷却、单合约亏损冷却；`allow_manage` 不拦减少风险的动作。设定放独立的 `/etc/s03/agent-live/risk.json`（字段必填、没有默认值，示例文件全为示例值），缺失、未启用或账户数据过期都拒绝开仓。熔断状态放 `/var/lib/s03-live-risk`（s03trader 所有，agent 只读）。只读查询 `s03ft live-risk status|check`。影子模式不受影响。三方份额与自动回退等第二阶段验收后再接。v2.79–v2.80 由模块 A 开发，尚未合并。见 `docs/AGENT_LIVE_RISK.md` |
 
 ## 来源
 
