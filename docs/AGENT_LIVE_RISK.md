@@ -1,4 +1,4 @@
-# 临场单的熔断与冷却（v2.81，模块 B）
+# 临场单的熔断与冷却（v2.81–v2.81.1，模块 B）
 
 模块 A 的下单代理在每次开仓前问一次 `s03ft/live_risk.py`：现在能不能开仓。这里只回答能或不能，**没有任何下单接口**。
 默认关闭：安装只放示例文件，不创建 `risk.json`。三方风险份额、自动回退与锁定不在这一版，等第二阶段验收后再接。
@@ -7,20 +7,49 @@
 
 `/etc/s03/agent-live/risk.json`，由你写，须为 root 拥有、组和其他用户不可写的普通文件。字段全部必填，代码不预设数值。
 
-| 字段 | 含义 | 示例值 |
+| 字段 | 含义 | 示例值（推荐起点） |
 |---|---|---|
 | `enabled` | `true` 才可能放行 | `false` |
-| `daily_loss_pct` | 当日亏损达到账户权益的这个百分比就熔断 | 2.0 |
-| `loss_streak.count` | 连续亏损几笔触发冷却 | 3 |
+| `daily_loss_pct` | 当日亏损达到账户权益的这个百分比就熔断 | 1.0 |
+| `loss_streak.count` | 连续亏损几笔触发冷却 | 4 |
 | `loss_streak.cooldown_h` | 连续亏损后停止开仓的小时数 | 24 |
 | `pair_loss_cooldown_h` | 某个合约亏损平仓后，这个合约停止开仓的小时数；0 = 不加 | 24 |
 | `max_data_age_min` | 权益数据最多允许多旧（分钟） | 5 |
 
-右边一列全部是**示例值**，不是建议，也没有经过数据验证；实际数值由你设定。
+右边一列是给模拟盘的**推荐起点**，仍属**示例值**：由框架现有的示例参数推算，没有经过数据验证。最终数值由你设定，依据见下节。
 
 - `daily_loss_pct` 应小于 AgentLive 的 `fw_kill_switch.daily_dd_pct`，否则总开关会先触发并平掉全部持仓。代码看不到那份配置，不会替你检查。
 - `max_data_age_min` 要大于 `fw_kill_switch.write_interval_s`。
 - `bounds.json` 的 `pair_cooldown_h`（平仓后冷却，不分盈亏）、美股休市和财报规则照旧由 `live.check_enter` 核对，这里不重复。两种冷却都要满足。
+
+## 推荐值的依据（v2.81.1）
+
+以下都是模型推断，前提是单笔风险 0.406%（MartinLukPullback 的默认值）、`max_risk_scale` 0.5、每天最多开 3 笔（`bounds.example.json` 的示例值）。每单风险因此是 0.406% × 0.5 ≈ 0.2%。你的 `fw_limits` 不同时要重算。
+
+| 字段 | 推荐 | 依据 |
+|---|---|---|
+| `daily_loss_pct` | 1.0 | 约等于 5 笔全部止损（5 × 0.203% ≈ 1.0%）。当天新开的 3 笔全部止损约 0.6%，不会触发。原示例值 2.0 约等于 10 笔，正常情况下几乎用不上 |
+| `loss_streak.count` | 4 | 连亏 3 笔很容易只是运气：假设每笔独立、胜率 40%，平均每 9 笔就碰上一次；连亏 4 笔约每 17 笔一次。胜率 50% 时分别是 14 笔和 30 笔 |
+| `loss_streak.cooldown_h` | 24 | 停一整天，跨过一轮完整的交易时段。没有数据支持更精确的数值 |
+| `pair_loss_cooldown_h` | 24 | 示例边界里平仓后不分盈亏冷却 12 小时，亏损后取两倍 |
+| `max_data_age_min` | 5 | 总开关默认每 60 秒写一次权益，留出几次写入失败的余量 |
+
+重算办法：`daily_loss_pct ≈ 5 × risk_per_trade（%）× max_risk_scale`，并且不超过 `fw_kill_switch.daily_dd_pct` 的一半。
+
+## 启用（你在服务器上操作）
+
+先按 [AGENT_LIVE_ORDERS](AGENT_LIVE_ORDERS.md) 准备好 AgentLive，再做下面几步。安装脚本不会做这些。
+
+```bash
+sudo install -o root -g root -m 0644 /etc/s03/agent-live/risk.example.json /etc/s03/agent-live/risk.json
+sudo editor /etc/s03/agent-live/risk.json                        # 核对数值；准备好后把 enabled 改为 true
+sudo install -D -m 0644 /opt/s03/ft-s03/deploy/agent-live/s03-freqtrade-live.service.d/risk.conf.example \
+  /etc/systemd/system/s03-freqtrade-live.service.d/risk.conf     # 允许 AgentLive 写熔断状态
+sudo systemctl daemon-reload                                     # 已在运行的 s03-freqtrade-live 要重启才生效
+sudo -u s03trader /usr/local/bin/s03ft live-risk status          # errors 应为空
+```
+
+`enabled = true` 只表示风控可以放行，不会启动下单；下单还要档位 3、边界 `mode = "testnet"`，并由你启动 AgentLive。
 
 ## 规则
 
@@ -47,8 +76,8 @@ allow_manage(pair, action, now) -> list[str]            # action 为 tighten / r
 
 | 环境变量 | 内容 |
 |---|---|
-| `S03_LIVE_TRADES_DB` | AgentLive 的 freqtrade 交易库（只读打开）。没有默认值，由模块 A 的服务设置 |
-| `S03_LIVE_KILL_FILE` | AgentLive 的总开关状态文件（只读）。没有默认值；AgentLive 须开启 `fw_kill_switch` |
+| `S03_LIVE_TRADES_DB` | AgentLive 的 freqtrade 交易库（只读打开），默认 `/var/lib/s03-ft-live/tradesv3.agent-live-testnet.sqlite` |
+| `S03_LIVE_KILL_FILE` | AgentLive 的总开关状态文件（只读），默认 `/var/lib/s03-ft-live/user_data/fw_kill.json`。AgentLive 强制开启 `fw_kill_switch` |
 | `S03_LIVE_RISK_STATE` | 熔断状态，默认 `/var/lib/s03-live-risk/state.json` |
 
 熔断状态目录归 `s03trader` 所有，agent 只读。它不能放在 `/var/lib/s03-live`：那个目录归 agent 账号，agent 可以删掉熔断记录。出于同样的原因，这里也不读影子账本。
@@ -60,11 +89,11 @@ s03ft live-risk status                                          # 当日亏损�
 s03ft live-risk check --pair BTC/USDT:USDT --side long          # 这个合约现在能不能开仓，以及原因
 ```
 
-两个命令都只读，不更新熔断状态。须设好上面的环境变量，并以能读 AgentLive 数据目录的账号运行。
+两个命令都只读，不更新熔断状态。须以能读 AgentLive 数据目录的账号（`s03trader`）运行。
 
 ## 已知限制
 
 - 熔断只在模块 A 调用 `allow_entry` 时检查。两次调用之间亏损曾超过阈值又回升，不会被记下来。以后的定时检查（自动回退部分）会补上这一点。
 - 起始权益是 AgentLive 当天第一次记录的权益；如果当天中途才启动，就从启动时算起。
 - 存款和取款会被当成盈亏。
-- 目前只有离线测试，没有在模拟盘上验证；模块 A 合并前没有任何代码调用它。
+- 目前只有离线测试，没有在模拟盘上验证。v2.80 起由 AgentLive 在开仓前调用。
