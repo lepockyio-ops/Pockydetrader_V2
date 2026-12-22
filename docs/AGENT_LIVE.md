@@ -38,7 +38,7 @@ v2.77–v2.78 只做准备，**不下单，也没有任何下单接口**。交�
 - `confidence ≥ min_confidence`，`expected_hold_days ≤ max_hold_days`。
 - 当天（UTC）接受的开仓数小于 `max_new_per_day`，持仓加挂单小于 `max_open`，同一交易对没有持仓或挂单（不加仓、不反手），平仓后过了 `pair_cooldown_h`。
 - 有 `max_price_age_min` 分钟内收盘的 1 小时 K 线（否则算行情过期），止损在参考价和限价的正确一侧，限价不比参考价追出 `max_slippage_bp`。
-- 美股：休市时只有 `us_closed_entry = true` 才能开；财报前后 `earnings_block_h` 小时内不开。新闻守卫（`fw_news.guard`）拦截的方向不开。
+- 美股：休市时只有 `us_closed_entry = true` 才能开；财报前后 `earnings_block_h` 小时内不开；财报文件（`S03_EQUITY_EVENTS_FILE`）未配置、损坏或超过 3 天时也不开（v2.81.3，`earnings_block_h = 0` 时不要求）。新闻守卫（`fw_news.guard`）拦截的方向不开。
 
 管理持仓：`tighten` 只能更紧，也不能越过参考价；挂单未成交时只能 `exit`（撤单）或 `hold`；行情过期时不记 `reduce` / `exit`。
 格式不合格或被拒绝的决定都会如实记录。交易员输出整体不合格时，脚本仍记一次唤醒（`status = trader_invalid`），避免每 15 分钟重复唤醒。
