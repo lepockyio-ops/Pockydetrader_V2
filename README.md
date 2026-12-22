@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.75 开发版
+# Pockydetrader_V2 · Learner v2.76 开发版
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -153,7 +153,7 @@ python examples/plan_demo.py
 ## 11. 研究流程：从想法到上线
 
 1. 登记假设、机制与证伪条件，在回测前锁定样本外起点。
-2. 筛选因子（v2.73 起加密和美股分开：加密池为成交额前 30 的永续，美股池为纳斯达克 100 正股，见[研究范围](docs/RESEARCH_LAB.md#研究范围v273)；v2.74 起每个候选都和 Alpha158、Alpha101、Hyper-Alpha-Arena 的已知因子比较，标出“换皮”，见[已知因子库](docs/RESEARCH_LAB.md#已知因子库与换皮检测v274)），检查数据缺口与前视偏差，使用共享余额进行组合回测。
+2. 筛选因子（v2.73 起加密和美股分开：加密池为成交额前 30 的永续，见[研究范围](docs/RESEARCH_LAB.md#研究范围v273)；v2.76 起美股池是交易所实际有永续的美股，先用正股长历史找候选（`--universe us-perps-long`），再用永续自己的数据复核（`--universe us-perps`），数据用 `s03ft lab usdata …` 手动下载，见[美股数据层](docs/RESEARCH_LAB.md#美股数据层v276)；v2.74 起每个候选都和 Alpha158、Alpha101、Hyper-Alpha-Arena 的已知因子比较，标出“换皮”，见[已知因子库](docs/RESEARCH_LAB.md#已知因子库与换皮检测v274)），检查数据缺口与前视偏差，使用共享余额进行组合回测。
 3. 组合回测之前先跑预验证（v2.75）：`s03ft research prevalidate --idea <id>`，用开发段做 MCPT（打乱 K 线重跑回测）、参数平原和滚动前推；阈值写在 `user_data/fw_prevalidate.json`，由你设定，没设之前只出报告不拦截，见[预验证关卡](docs/RESEARCH_LAB.md#预验证关卡v275)。
 4. 检验样本外表现，测试费用加倍、入场延迟、止损滑点、集中止损及挂单成交约束。
 5. 用 `s03ft research verdict` 汇总证据。研究判定、人工批准、模拟记录和实盘结果分别保留，判定通过不会自动上线。
@@ -171,6 +171,7 @@ python examples/plan_demo.py
 | 机构周报研究库 | `s03ft reports list`、`s03ft reports asof --asset BTC`、`s03ft reports pending` |
 | 机构评分与交易归因 | `s03ft reports score --help`、`s03ft attribution --help` |
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
+| 美股数据（v2.76，手动） | `s03ft lab usdata perps --exchange okx`、`usdata perp-data --tf 1d`、`usdata stocks`、`usdata fred`、`usdata cboe`、`usdata review --tf 1h` |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
 | 第二步全权运营（档位 2） | `s03ft gate bounds`；`s03ft gate tune …`、`s03ft gate strategy …`、`s03ft gate allocate …`、`s03ft gate guard`；评估 `s03ft agent operator-report --min-trades <用户设定>`（见 [AGENT_OPERATOR](docs/AGENT_OPERATOR.md#命令给-agent)） |
 
@@ -273,7 +274,7 @@ flowchart TD
 | v2.73 | 因子研究范围：加密池成交额前 30、美股纳斯达克 100，分开比较 | [研究范围](docs/RESEARCH_LAB.md#研究范围v273) |
 | v2.74 | 因子真值表：Alpha158、Alpha101、Hyper-Alpha-Arena 已知因子库与换皮检测 | [已知因子库](docs/RESEARCH_LAB.md#已知因子库与换皮检测v274) |
 | v2.75 | 预验证关卡：MCPT、参数平原、滚动前推；ml4t 检查清单写进研究角色 | [预验证关卡](docs/RESEARCH_LAB.md#预验证关卡v275)，阈值由你设定（设定前只报告） |
-| v2.76（计划） | 美股数据层：正股日线与官方公开数据（研究只读） | — |
+| v2.76 | 美股数据层：交易所美股永续（K 线、标记价、指数价、资金费、上线日期）为主，正股日线作长样本，FRED 与 VIX；永续复核（休市跳空、溢价、资金费） | [美股数据层](docs/RESEARCH_LAB.md#美股数据层v276)，只有手动命令 |
 | 之后 | 第三步临场下单 | 根据证据由你决定 |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。

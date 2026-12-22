@@ -169,6 +169,22 @@ def resolve_universe(a) -> tuple[list[str], "pd.DataFrame | None", dict]:
                              "top_n": a.top_n or d["top_n"],
                              "min_listing_days": d["min_listing_days"] if a.min_listing_days is None else a.min_listing_days,
                              "liquidity_days": a.liquidity_days or d["liquidity_days"]}
+    if kind in ("us-perps", "us-perps-long"):
+        from fwresearch import usdata as UD
+
+        reg = UD.unique_by_ticker(UD.load_registry(a.exchange, a.us_root))
+        col = "file" if kind == "us-perps" else "stock_symbol"
+        names = list(reg[col])
+        have = set(U.discover(a.source, a.data_dir, a.tf)) if a.source in ("csv", "freqtrade") else set(names)
+        coins = [c for c in names if c in have]
+        if not coins:
+            raise ValueError(f"{a.data_dir} 下没有 {a.exchange} 美股永续对应的数据（先运行 usdata perp-data / usdata stocks）")
+        info = {"kind": kind, "exchange": a.exchange, "min_assets": min_assets, "n_registry": len(names),
+                "missing_data": sorted(set(names) - have)[:50], "n_missing_data": len(set(names) - have)}
+        if kind == "us-perps":
+            info["min_listing_days"] = d["min_listing_days"] if a.min_listing_days is None else a.min_listing_days
+            info["_listed"] = dict(zip(reg["file"], reg["listed"]))
+        return coins, None, info
     snaps = U.load_snapshots(a.universe_dir, kind)
     if not snaps:
         raise ValueError(f"{a.universe_dir} 下没有 {kind} 成分股快照：先运行 universe fetch --name {kind}")
@@ -199,6 +215,12 @@ def cmd_factors(a) -> int:
         ever = [c for c in member.columns if member[c].any()]
         panel = {k: v[ever] for k, v in panel.items()}                 # 只保留进过池子的标的
         member = member[ever]
+    elif uinfo["kind"] == "us-perps":
+        member = U.listing_membership(panel["close"].index, list(panel["close"].columns), uinfo.pop("_listed"),
+                                      uinfo["min_listing_days"])
+    elif uinfo["kind"] == "us-perps-long":
+        notes = [f"选择偏差：股票池是 {uinfo['exchange']} 现在有永续的股票，交易所挑的多是近年热门股；"
+                 "正股长历史只用来找候选因子，结论要在 --universe us-perps（永续自己的数据）上复核"]
     elif uinfo["kind"] != "list":
         member, notes = U.snapshot_membership(panel["close"].index, list(panel["close"].columns), uinfo.pop("_snaps"))
     ids = a.ids.split(",") if a.ids else None
@@ -246,6 +268,60 @@ def cmd_universe(a) -> int:
         return 0
     print(json.dumps({"saved": str(p)}, ensure_ascii=False))
     return 0
+
+
+def cmd_usdata(a) -> int:
+    """v2.76 美股数据层（研究只读，手动命令，不加定时器）。"""
+    from fwresearch import usdata as UD
+
+    root = Path(a.root)
+    tickers = [t.strip().upper() for t in a.tickers.split(",") if t.strip()]
+    if a.op == "perps":
+        res = UD.update_registry(a.exchange, root, aliases_file=a.aliases or None)
+    elif a.op == "perp-data":
+        res = UD.update_perps(a.exchange, a.tf, root, tickers or None, sleep=a.sleep if a.sleep is not None else 0.2)
+    elif a.op == "stocks":
+        if not tickers:
+            if a.universe == "ndx100":
+                from fwresearch import universe as U
+
+                tickers = sorted({m for s in U.load_snapshots(a.universe_dir, "ndx100") for m in s["members"]})
+            else:
+                reg = UD.unique_by_ticker(UD.load_registry(a.exchange, root))
+                tickers = sorted(set(reg["stock_symbol"]))
+        if not tickers:
+            raise ValueError("没有要下载的股票（先运行 usdata perps，或用 --tickers 指定）")
+        res = UD.update_stocks(tickers, root / "stocks", a.start, sleep=max(a.sleep if a.sleep is not None else 1.0, 1.0))
+    elif a.op == "fred":
+        ids = tickers or list(UD.FRED_SERIES)
+        done, failed = [], {}
+        for sid in ids:
+            try:
+                df = UD.fetch_fred(sid)
+                UD.write_with_manifest(df, root / "fred" / f"{sid}.csv", "fred:fredgraph",
+                                       {"series": sid, "lag_days": UD.FRED_SERIES.get(sid, ("", 1))[1],
+                                        "lag_label": "示例值"})
+                done.append(sid)
+            except Exception as e:  # noqa: BLE001
+                failed[sid] = f"{type(e).__name__}: {str(e)[:200]}"
+        res = {"done": done, "failed": failed}
+    elif a.op == "cboe":
+        done, failed = [], {}
+        for name in tickers or list(UD.CBOE_INDICES):
+            try:
+                UD.write_with_manifest(UD.fetch_cboe(name), root / "cboe" / f"{name}.csv", "cboe:daily_prices", {"index": name})
+                done.append(name)
+            except Exception as e:  # noqa: BLE001
+                failed[name] = f"{type(e).__name__}: {str(e)[:200]}"
+        res = {"done": done, "failed": failed}
+    elif a.op == "review":
+        r = UD.review(a.exchange, root, a.tf, tickers or None)
+        paths = _save(a.out_dir, f"usperps-review-{a.exchange}-{_stamp()}", r, UD.review_md(r))
+        res = {"n_perps": r["n_perps"], "summary": r["summary"], **paths}
+    else:
+        res = UD.show(root)
+    print(json.dumps(res, ensure_ascii=False, default=str))
+    return 1 if isinstance(res, dict) and res.get("failed", {}).get("_stopped") else 0
 
 
 # ---------------------------------------------------------------- stats
@@ -666,12 +742,15 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--source", choices=["hl", "freqtrade", "csv"], required=True)
     f.add_argument("--data-dir", required=True)
     f.add_argument("--coins", default="", help="指定标的（逗号分隔）；给了就不用 --universe")
-    f.add_argument("--universe", choices=["crypto-top", "ndx100"], default="crypto-top",
-                   help="v2.73 研究范围：crypto-top = 成交额前 N 的永续（默认）；ndx100 = 纳斯达克 100 正股（--source csv）")
+    f.add_argument("--universe", choices=["crypto-top", "ndx100", "us-perps", "us-perps-long"], default="crypto-top",
+                   help="v2.73 研究范围：crypto-top = 成交额前 N 的永续（默认）；ndx100 = 纳斯达克 100 正股（--source csv）；"
+                        "v2.76 us-perps = 交易所美股永续（永续自己的数据，按上线日期进池）；us-perps-long = 同一批股票的正股长历史")
+    f.add_argument("--exchange", default="okx", help="v2.76 us-perps / us-perps-long：用哪个交易所的美股永续登记表")
+    f.add_argument("--us-root", default="research/data/us", help="v2.76 美股数据目录")
     f.add_argument("--top-n", type=int, help="crypto-top：取前几个（默认 30，示例值）")
-    f.add_argument("--min-listing-days", type=int, help="crypto-top：上市满多少天才进池（默认 90，示例值）")
+    f.add_argument("--min-listing-days", type=int, help="crypto-top / us-perps：上市满多少天才进池（默认 90 / 7，示例值）")
     f.add_argument("--liquidity-days", type=int, help="crypto-top：按过去多少天的成交额排名（默认 30，示例值）")
-    f.add_argument("--min-assets", type=int, help="截面每天至少几个标的（默认 crypto-top 10、ndx100 50、--coins 5，示例值）")
+    f.add_argument("--min-assets", type=int, help="截面每天至少几个标的（默认 crypto-top 10、ndx100 50、us-perps 20、us-perps-long 30、--coins 5，示例值）")
     f.add_argument("--exclude", default="", help="crypto-top：再排除这些标的（逗号分隔，例如美股永续 TSLA）")
     f.add_argument("--universe-dir", default="research/lab/universe", help="成分股快照目录")
     f.add_argument("--tf", default="1d")
@@ -697,6 +776,23 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--file", help="import：名单文件（每行一个代码，# 开头为注释）")
     u.add_argument("--as-of", help="import：名单对应的日期 YYYY-MM-DD")
     u.set_defaults(fn=cmd_universe)
+
+    ud = sub.add_parser("usdata", help="v2.76 美股数据层：交易所美股永续、正股日线（长样本）、FRED、VIX；手动命令")
+    ud.add_argument("op", choices=["perps", "perp-data", "stocks", "fred", "cboe", "review", "show"],
+                    help="perps = 美股永续登记表（上线时间）；perp-data = 永续 K 线 + 标记价 + 指数价 + 资金费（增量）；"
+                         "stocks = 正股日线（Yahoo，默认取登记表里的股票）；fred / cboe = 宏观与 VIX；"
+                         "review = 永续复核（时段、溢价、资金费、休市跳空）；show = 已下载的数据")
+    ud.add_argument("--exchange", default="okx", choices=["okx", "binance", "bitget", "hyperliquid"])
+    ud.add_argument("--tf", default="1h", help="perp-data / review：1h 或 1d（review 的时段与跳空检验要 1h）")
+    ud.add_argument("--tickers", default="", help="只处理这些（逗号分隔）；fred / cboe 时是序列名")
+    ud.add_argument("--universe", choices=["perps", "ndx100"], default="perps", help="stocks：股票来自永续登记表（默认）或 ndx100 快照")
+    ud.add_argument("--universe-dir", default="research/lab/universe")
+    ud.add_argument("--aliases", default="", help="perps：合约代码 → 正股代码的映射文件（每行“合约代码,正股代码”）")
+    ud.add_argument("--start", default="2015-01-01", help="stocks：正股日线起点")
+    ud.add_argument("--sleep", type=float, default=None, help="每次请求间隔秒数（stocks 默认且至少 1，perp-data 默认 0.2）")
+    ud.add_argument("--root", default="research/data/us")
+    ud.add_argument("--out-dir", default="research/lab")
+    ud.set_defaults(fn=cmd_usdata)
 
     s = sub.add_parser("stats", help="对一份逐笔交易做统计检验")
     s.add_argument("--trades", required=True, help="CSV：至少含 R 列与时间列（time/exit_time/close_time/close_date）")
