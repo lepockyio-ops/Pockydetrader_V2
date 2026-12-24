@@ -9,8 +9,8 @@
   论文的小数窗口按论文约定向下取整；adv{d} 为过去 d 根的平均成交额（vwap×volume）。
 - haa_*：Hyper-Alpha-Arena（Apache-2.0）的 86 个内置因子中只用 OHLCV（和资金费率）就能算的 82 个
   （22 个注册表因子 + 64 个表达式因子；CVD、持仓量变化、主动买入比、盘口深度 4 个需要逐笔或盘口数据，没有收录，见 SKIPPED）。
-- gtja191_*（v2.98）：国泰君安 191 因子中的 185 个，见 gtja191.py。
-- academic_*（v2.98）：只用价格和成交量的 7 个学术因子，见 academic.py。
+- gtja191_*（v2.100）：国泰君安 191 因子中的 185 个，见 gtja191.py。
+- academic_*（v2.100）：只用价格和成交量的 7 个学术因子，见 academic.py。
 
 vwap：panel 有 "vwap" 列就用它，否则用典型价 (H+L+C)/3 近似（加密 K 线没有逐笔 VWAP）。用到 vwap 的因子在 notes 里注明（gtja191 见模块说明）。
 原式里为防除零加的常数（如 +0.0001、+1e-12）照抄；分母为 0 时本框架统一给 NaN（ops.safe_div），不给 inf。

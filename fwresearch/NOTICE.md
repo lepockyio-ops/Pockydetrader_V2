@@ -57,7 +57,7 @@ SOFTWARE.
     `backend/services/factor_registry.py`、`backend/services/factor_expression_engine.py` 与
     `backend/database/migrations/insert_builtin_expression_factors.py` 列出的因子表达式，只复用公式和名称，按本框架算子重新实现；
     原实现调用的 pandas_ta 指标在 `factors/ta.py` 按公开定义重写（未复制 pandas_ta 代码，测试中仅用 pandas_ta 做数值对照）。
-- v2.98 `factors/gtja191.py`、`factors/academic.py`：
+- v2.100 `factors/gtja191.py`、`factors/academic.py`：
   - `gtja191_*`：国泰君安证券《基于短周期价量特征的多因子选股体系——数量化专题之九十三》（2017）附录的公式，代码自写。
     研报排印有歧义处参照 Vibe-Trading（MIT，提交见 docs/RESEARCH_LAB.md）的读法，并与它的实现做过逐值对照；未复制代码。
   - `academic_*`：Carhart (1997)、George & Hwang (2004)、Frazzini & Pedersen (2014)、Amihud (2002)、Harvey & Siddique (2000)、

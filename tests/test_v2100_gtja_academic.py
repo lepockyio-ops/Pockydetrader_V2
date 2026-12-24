@@ -1,4 +1,4 @@
-"""v2.98 国泰君安 191 与学术因子。防前视、无 ±inf 由 test_v274_known.py 对全部已知因子逐个检查，这里只测新增的部分。"""
+"""v2.100 国泰君安 191 与学术因子。防前视、无 ±inf 由 test_v274_known.py 对全部已知因子逐个检查，这里只测新增的部分。"""
 from __future__ import annotations
 
 import numpy as np
