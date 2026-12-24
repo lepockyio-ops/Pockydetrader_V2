@@ -246,6 +246,7 @@ def fingerprint_files() -> list[str]:
     测试 test_fingerprint_covers_every_imported_repo_module 检查研究流程导入的仓库内模块都在清单里。"""
     code = [Path("user_data/strategies/framework_base.py"), Path("user_data/strategies/fw_assets.py"),
             Path("user_data/strategies/fw_sessions.py"), Path("research/matrix.py"), Path("research/prevalidate.py"),
+            Path("research/entry_signal.py"),
             Path(CONFIG), Path("monitor/trade_risk.py")]
     code += list(Path("user_data/strategies").glob("*.py"))
     if os.environ.get("FW_STRATEGY_PATH"):
@@ -920,6 +921,11 @@ def main() -> int:
     pv2.add_argument("--start", default="20220101", help="开发段起点（终点 = 登记的样本外起点）")
     pv2.add_argument("--n-perm", type=int, help="MCPT 打乱次数（只能多于阈值文件里的 n_perm）")
     pv2.add_argument("--seed", type=int, default=20261221)
+    es = sub.add_parser("entry-signal", help="v2.94 入场信号检验：信号之后的涨跌是否好过同币、同方向、同月份的随机入场（只用样本内，只报告）")
+    es.add_argument("--idea", required=True)
+    es.add_argument("--start", default="20220101", help="样本内起点（终点 = 登记的样本外起点）")
+    es.add_argument("--horizons", default="1,3,7,14", help="入场后多少天，逗号分隔（示例值）")
+    es.add_argument("--seed", type=int, default=42)
     g = sub.add_parser("g0")
     g.add_argument("--timerange", default="20250101-")
     a = ap.parse_args()
@@ -1053,6 +1059,14 @@ def main() -> int:
         print(json.dumps({"idea": a.idea, "verdict": o["verdict"], "mode": o["mode"], "failed": o["failed"],
                           "missing": o["missing"], **res["paths"]}, ensure_ascii=False))
         return 1 if o["blocks"] else 0
+    if a.cmd == "entry-signal":
+        import entry_signal as ES
+
+        res = ES.run(sys.modules[__name__], a.idea, a.start, [int(h) for h in a.horizons.split(",") if h], a.seed)
+        r = res["result"]
+        print(json.dumps({"idea": a.idea, "status": r["status"], "n_signals": r.get("n_signals"),
+                          "horizons": {h: x["status"] for h, x in r["horizons"].items()}, **res["paths"]}, ensure_ascii=False))
+        return 0
     if a.cmd == "fingerprint":
         print(json.dumps(fingerprint(), ensure_ascii=False))
         return 0

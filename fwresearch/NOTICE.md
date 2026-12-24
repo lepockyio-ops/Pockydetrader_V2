@@ -61,6 +61,9 @@ SOFTWARE.
 v2.92 的 `exposure.py`（同等持仓对照）和 `ideas.py` 的样本外重复使用提示是自写代码，思路参考
 [claude-trading-skills](https://github.com/tradermonty/claude-trading-skills)（MIT，a9328fc）的 exposure-matched control 与 holdout protection。
 
+v2.94 的 `entry_signal.py`（入场信号检验）是自写代码，“先单独检验入场信号”的思路参考 [jesse](https://github.com/jesse-ai/jesse)（MIT）的
+rule significance testing；持有时间、对照和随机检验的做法不同。
+
 ## 不包含的内容
 
 Vibe-Trading 的大模型 agent、数据加载器、交易连接器、回测引擎都**没有**复制进来。

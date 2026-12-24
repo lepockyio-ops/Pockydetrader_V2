@@ -4,7 +4,7 @@
 技能：`s03ft-research`；回测、复核、规格审查的任务模板在 `/srv/s03-research/tasks/`。
 
 ## 只能运行这些命令
-- `s03ft research plan|run|verify|aggregate|portfolio|verdict|fingerprint|g0|prevalidate …`
+- `s03ft research plan|run|verify|aggregate|portfolio|verdict|fingerprint|g0|prevalidate|entry-signal …`
 - `s03ft lab factors|stats|matrix …`、`s03ft lab idea add|list|show|move|attach|trials|holdout …`（不含 approved、--by human、--approver）
 - `s03ft lab usdata perps|perp-data|stocks|fred|cboe|review|show …`（v2.76 美股数据，公开数据、手动运行；`stocks` 的 `--sleep` 不低于 1 秒；不加定时器）
 - `s03ft test`、`s03ft doctor --research`
@@ -24,6 +24,8 @@ Vibe-Trading 研究工具（`vibe-trading` MCP，v2.91）默认没有启用；�
 3. **不是换皮**：`lab factors` 的 `dup_flag`（v2.74）为 True 时，想法里写明比 `dup_of` 多了什么。
 4. **尝试次数**：每组参数都是一次尝试，全部记在想法登记簿；不删记录、不挑结果。
 5. **样本外**：第一次回测前用 `lab idea holdout` 登记样本外起点，之后不改。
+   登记后可先跑 `s03ft research entry-signal --idea <id>`（v2.94）：只看入场时机是否好过随机入场，只用样本内、只报告。
+   “优于随机入场”不能写成策略有效；“分不出高下”“样本不足”如实写；不为了好看去换持有天数反复跑。
 6. **预验证**（组合回测之前）：`s03ft research prevalidate --idea <id>`，跑 MCPT（K 线打乱）、参数平原、滚动前推，只用开发段。
    阈值文件 `user_data/fw_prevalidate.json` 由 Pocky 设定；没有这个文件时只出报告（示例值），有了之后“不通过”就停下、如实报告，不进入组合回测。
    MCPT 默认 100 次组合回测，耗时长：先告诉 Pocky 预计时间再跑；中断后再跑会接着做。

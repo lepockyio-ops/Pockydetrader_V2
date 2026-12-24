@@ -27,7 +27,7 @@ NEXT = {"proposed": {"screening", "rejected"}, "screening": {"backtesting", "rej
         "backtesting": {"validated", "rejected", "backtesting"}, "validated": {"approved", "rejected"},
         "approved": {"rejected"}, "rejected": set()}
 SOURCES = ("agent", "human")                                   # 新登记只收这两种；旧记录不校验来源
-EVIDENCE_KINDS = ("factors", "backtest", "stats", "note", "prevalidate")   # prevalidate：v2.75 预验证报告
+EVIDENCE_KINDS = ("factors", "backtest", "stats", "note", "prevalidate", "entry_signal")   # v2.75 预验证、v2.94 入场信号检验
 
 
 @dataclass
