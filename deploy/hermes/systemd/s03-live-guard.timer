@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.97：每 5 分钟做一次临场单自动回退检查（示例值，默认不启用；guard.json 启用前必须启用）
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -8,7 +8,7 @@ import stat
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from s03ft import market, plans, testnet
+from s03ft import live_order, market, plans, testnet
 
 ROOT = Path("/var/lib/s03-ft-agent")
 ADMIN = Path("/etc/s03/agent-plan")
@@ -128,7 +128,7 @@ def init_book():
           seq INTEGER PRIMARY KEY, id TEXT NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL);
         CREATE INDEX history ON audit(id,seq);
         CREATE UNIQUE INDEX one_attempt ON audit(id) WHERE state='claimed';
-        """)
+        """ + live_order.LOST_SCHEMA)
 
 
 @contextmanager
@@ -155,6 +155,9 @@ def _write(now):
             db.execute("PRAGMA user_version=2")
         elif version != 2:
             raise ValueError("未知执行库版本")
+        if not live_order._has_table(db, "lost_entry"):        # v2.95 之前建的库：只补这一张表，版本号不变
+            for sql in live_order._statements(live_order.LOST_SCHEMA):
+                db.execute(sql)
         at = plans._stamp(now)
         last = db.execute("""SELECT max(at) FROM (
             SELECT at FROM audit WHERE seq=(SELECT max(seq) FROM audit)
@@ -210,6 +213,8 @@ def submit(wake, sid, now, cfg):
     with _write(now) as (db, at):
         if cfg != policy(now):
             raise ValueError("授权已变更")
+        if live_order._lost_halted(db, now):
+            raise ValueError(live_order.LOST_HALT)
         old = db.execute("SELECT * FROM execution WHERE snapshot=?", (sid,)).fetchone()
         if old:
             _read(old)
@@ -277,6 +282,18 @@ def list_plans(now):
                         "targets": d["targets"], "valid_until": d["valid_until"], "submitted": row["submitted"],
                         "last_order_phase": event["phase"] if event else None, "requests": reqs})
         return out
+
+
+def theses(now):
+    """v2.99：已成交计划当初写下的理由和失效价，给交易理由跟踪用（只读）。入场时间取第一条订单证据的时间。"""
+    out = []
+    with _write(now) as (db, _):
+        for row in db.execute("SELECT * FROM execution WHERE state='filled' ORDER BY submitted"):
+            d = _read(row)
+            first = db.execute("SELECT min(at) FROM order_history WHERE id=?", (row["id"],)).fetchone()[0]
+            out.append({"id": row["id"], "pair": row["pair"], "entry_at": first or row["updated"],
+                        **{k: d[k] for k in ("view", "entry_price", "stop", "thesis", "invalidate", "evidence", "confidence")}})
+    return out
 
 
 def request_manage(pid, kind, wake, stop, now):
@@ -373,3 +390,63 @@ def targets(pid, pair):
         if not row:
             raise ValueError("缺少成交计划")
         return _read(row)["targets"]
+
+
+# ------------------------------------------------------------------ v2.95 入场答复丢失（s03ft/live_recover.py 调用，与 live_order 同名同义）
+def _ro(path=None):
+    db = sqlite3.connect(Path(path or ROOT / "execution.sqlite").resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    db.row_factory = sqlite3.Row
+    return closing(db)
+
+
+def lost_halted(now) -> bool:
+    with _ro() as db:
+        return live_order._lost_halted(db, now)
+
+
+def _lost_row(db, pid):
+    row = db.execute("SELECT * FROM execution WHERE id=?", (pid,)).fetchone()
+    if (not row or row["state"] not in ("claimed", "cancelling")
+            or db.execute("SELECT 1 FROM order_history WHERE id=?", (pid,)).fetchone()):
+        raise ValueError("不是答复丢失的入场")
+    return row
+
+
+def lost_context(pid, now) -> dict:
+    with _write(now) as (db, _):
+        row = _lost_row(db, pid)
+        d = _read(row)
+        req = db.execute("SELECT amount,rate FROM entry_request WHERE id=?", (pid,)).fetchone()
+        if not req or req["amount"] is None:
+            raise ValueError("v2.61 的占用没有下单参数，须人工核对")
+        claimed = db.execute("SELECT at FROM audit WHERE id=? AND state='claimed'", (pid,)).fetchone()
+        return {"pair": row["pair"], "side": 1 if d["view"] == "long" else -1, "amount": req["amount"], "rate": req["rate"],
+                "claimed": market._utc(claimed["at"]), "events": live_order._lost(db, pid)}
+
+
+def lost_record(pid, event, detail, now) -> None:
+    if event not in live_order.LOST_RESULTS and event not in ("found", "closing", "close_sent"):
+        raise ValueError("未知处理记录")
+    with _write(now) as (db, at):
+        _lost_row(db, pid)
+        db.execute("INSERT INTO lost_entry(id,at,event,detail) VALUES(?,?,?,?)", (pid, at, event, market._json(detail)))
+        if event in live_order.LOST_RESULTS:
+            _move(db, pid, live_order.LOST_RESULTS[event], at)
+
+
+def lost_results(now, within_s, path=None) -> list[dict]:
+    """只读：最近 within_s 秒内处理完的答复丢失入场。"""
+    with _ro(path) as db:
+        pairs = {r["id"]: r["pair"] for r in db.execute("SELECT id,pair FROM execution")}
+        return [{**e, "pair": pairs[e["id"]]} for e in live_order._lost(db) if e["event"] in live_order.LOST_RESULTS
+                and 0 <= (now - market._utc(e["at"])).total_seconds() <= within_s]
+
+
+def issues(now, grace_s, path=None) -> list[dict]:
+    """只读：已占用但持续超过 grace_s 没有订单证据的计划。"""
+    with _ro(path) as db:
+        rows = db.execute("""SELECT id,pair,(SELECT at FROM audit a WHERE a.id=e.id AND a.state='claimed') AS since
+                             FROM execution e WHERE state IN ('claimed','cancelling')
+                             AND NOT EXISTS (SELECT 1 FROM order_history h WHERE h.id=e.id)""").fetchall()
+    out = [{**dict(r), "kind": "unverified", "age_s": round((now - market._utc(r["since"])).total_seconds(), 1)} for r in rows]
+    return [i for i in out if i["age_s"] >= grace_s]

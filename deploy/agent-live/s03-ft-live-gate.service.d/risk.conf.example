@@ -1,0 +1,4 @@
+# v2.97：允许临场代理写自动回退的状态和锁定标记。没有它，检查会失败，启用 guard.json 后也就不会开新仓。
+# 由你复制为 /etc/systemd/system/s03-ft-live-gate.service.d/risk.conf，再 systemctl daemon-reload。install.sh 不安装它。
+[Service]
+ReadWritePaths=/var/lib/s03-live-risk

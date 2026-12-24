@@ -6,6 +6,7 @@ ft_api_url = "http://127.0.0.1:8081"
 require_exchange_stop = true
 journal_path = "/var/lib/s03-ft-agent/alerts.jsonl"
 regime_events_file = "/var/lib/s03-ft-agent/user_data/logs/fw_regime_events.jsonl"
+plan_book = "/var/lib/s03-ft-agent/execution.sqlite"   # v2.95：入场答复丢失与无证据占用的告警（只读）
 webhook_port = 0
 
 [auto_pause]

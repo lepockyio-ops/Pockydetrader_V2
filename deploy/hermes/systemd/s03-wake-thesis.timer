@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.99：每天两次核对持仓的入场理由（示例值，默认不启用；排在临场交易员下载行情之后）
+
+[Timer]
+OnCalendar=*-*-* 00,12:20:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

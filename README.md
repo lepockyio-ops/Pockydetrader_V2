@@ -174,6 +174,7 @@ python examples/plan_demo.py
 | 美股数据（v2.76，手动） | `s03ft lab usdata perps --exchange okx`、`usdata perp-data --tf 1d`、`usdata stocks`、`usdata fred`、`usdata cboe`、`usdata review --tf 1h` |
 | 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live-doctor --agent-user <账号>`（v2.87 上线体检，只读）、`s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
 | 临场单（v2.79–v2.80，限独立官方模拟盘） | `s03ft live-order submit|manage|list|show|cancel|sync|status`（只发编号给本机临场代理）、`live-order export`（v2.85 离线逐笔导出）、`live-account fingerprint|check`（v2.88 账户绑定，不联网），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
+| 交易理由跟踪（v2.99，只出报告） | `s03ft thesis due|report --kinds live plan`，见 [AGENT_THESIS](docs/AGENT_THESIS.md) |
 | 临场单熔断与冷却（v2.81，只读查询） | `s03ft live-risk status`、`live-risk check --pair <交易对> --side long`，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md) |
 | 临场评估（v2.82 评估部分） | `s03ft live-eval check/register/list/verify/shadow/compare/report/abort`，仅离线。未结算时用 `verify` 检查评估器兼容性。事前登记独立执行库后，`compare` 同时输出逐笔归因。见[评估协议](docs/AGENT_LIVE_EVAL.md) |
 | 模拟盘验收（v2.83） | `s03ft live-eval collect --exchange okx --bundle <目录>` 可选采集摘要，`s03ft live-eval validate --exchange okx --bundle <目录>` 单家核验，`s03ft live-eval validation-report --root <目录>` 四家汇总。只读离线材料，见[验收手册](docs/AGENT_LIVE_VALIDATION.md) |
@@ -297,8 +298,13 @@ flowchart TD
 | v2.92 | 上线判定报告新增两项提示：策略和“一直持有同样仓位”的对照比较、样本外段是否被别的想法看过（只报告，不影响判定）；补充临场单模拟盘用例（结果未知、竞态、重启） | [研究流程](docs/RESEARCH_LAB.md#同等持仓对照与样本外重复使用v292)，[补充用例](docs/AGENT_LIVE_ORDER_CASES.md) |
 | v2.93 | 临场单入场答复丢失时自动处理（仅 OKX 模拟盘）：没成交就撤单，已成交就平仓并当天停止开新仓，对不上则不动、只告警 | [入场答复丢失](docs/AGENT_LIVE_ORDERS.md#入场答复丢失v293) |
 | v2.94 | 入场信号检验 `s03ft research entry-signal`：不写完整策略也能先看入场时机有没有用，和随机入场比较；只用样本内，只报告 | [入场信号检验](docs/RESEARCH_LAB.md#入场信号检验v294) |
+| v2.95 | 交易计划入场答复丢失时自动处理（仅 OKX 模拟盘，规则同 v2.93）：没成交就撤单，已成交就平仓并当天停止开新仓，对不上则不动、只告警 | [入场答复丢失](docs/AGENT_PLAN.md#入场答复丢失v295)，8 周测试后再部署 |
+| v2.96 | 默认策略、交易计划、临场单三方分风险份额：上下限由你写，合计不超过 100%，运营 agent 只能在范围内调整 | [临场单份额](docs/AGENT_OPERATOR.md#临场单份额v296)，默认不启用（边界不写 `live` 就仍是两方） |
+| v2.97 | 临场单自动回退与锁定：回撤超限、缺止损或对账异常时停止开新仓并锁定，由你解锁；不强平，不影响另外两方 | [自动回退与锁定](docs/AGENT_LIVE_RISK.md#自动回退与锁定v297)，默认不启用 |
+| v2.98 | 临场单逐单确认：每份新开仓都等你本人确认才下单，只用于模拟盘，没有真钱路径 | [逐单确认](docs/AGENT_LIVE_ORDERS.md#逐单确认v298)，默认不启用 |
+| v2.99 | 交易理由跟踪：存下临场单和交易计划的入场理由与失效条件，定时核对还成不成立，只出报告，不自动平仓 | [交易理由跟踪](docs/AGENT_THESIS.md)，默认不启用 |
 | v2.100 | 已知因子库新增国泰君安 191 中的 185 个和 7 个学术因子（低贝塔、52 周高点、非流动性等） | [已知因子库](docs/RESEARCH_LAB.md#已知因子库与换皮检测v274) |
-| v2.82（其余）–v2.84 | 第三步临场下单：自动回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
+| v2.83–v2.84 | 第三步临场下单：模拟盘实测验收（要等前面各步启用后由你安排）、真钱试点（未开发，等关卡 3 由你决定） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
 
@@ -315,12 +321,12 @@ flowchart TD
 | 2 模拟盘执行 | v2.79（开发版已完成） | 下单代理（独立实例 `s03-freqtrade-live`）：只开放限价单和带滑点上限的即时限价单（IOC），没有止损价一律拒绝，仓位由框架算 | |
 | | v2.80（开发版已完成） | 持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）；不能放宽止损、不能加仓 | |
 | 3 风险整合与评估 | v2.81 | 默认策略、交易计划、临场单三方分风险份额；当日亏损熔断、连续亏损冷却、单合约冷却、美股休市与财报规则（这四项已完成开发版，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md)） | |
-| | v2.82 | [评估](docs/AGENT_LIVE_EVAL.md)已支持事前登记、影子结算、规则和临场交易库同期统计。已接入临场逐笔归因和旧凭证兼容检查。自动回退与锁定由模块 B 负责 | 关卡 2：第 1.5 步、第二步模拟盘验收通过 |
+| | v2.82 | [评估](docs/AGENT_LIVE_EVAL.md)已支持事前登记、影子结算、规则和临场交易库同期统计。已接入临场逐笔归因。自动回退与锁定已完成开发版（v2.97） | 关卡 2：第 1.5 步、第二步模拟盘验收通过 |
 | 4 模拟盘验收 | v2.83 | [离线验收工具](docs/AGENT_LIVE_VALIDATION.md)已支持从归档采集并核对证据。OKX、Binance、Hyperliquid 待逐家实测，Bitget 未接入、未验收 | 关卡 3：验收通过，由你决定是否用真钱 |
-| 5 真钱试点 | v2.84 | 小额、独立配置；先半自动（每单你确认），再由你决定是否全自动 | — |
+| 5 真钱试点 | v2.84 | 小额、独立配置；先半自动（每单你确认，模拟盘版已在 v2.98 完成），再由你决定是否全自动。真钱部分没有开发 | — |
 
 不依赖第二阶段验收、可以先做的是 v2.77、v2.78、v2.82 的影子评估部分；v2.79、v2.80 和 v2.81 的熔断与冷却可以先开发但默认关闭；
-v2.81 的三方份额、v2.82 的自动回退要等第二阶段验收后再接。
+三方份额（v2.96）和自动回退（v2.97）2026-12-24 起也可以先开发，默认关闭，启用仍要等第二阶段验收。
 
 ### Vibe-Trading 接入路线
 

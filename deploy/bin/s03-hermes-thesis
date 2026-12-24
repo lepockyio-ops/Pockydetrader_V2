@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""v2.99：交易理由跟踪（只出报告）。安装到 /usr/local/lib/s03/s03-hermes-thesis，由 s03-wake-thesis.timer 触发（只安装不启用）。
+
+  s03-hermes-thesis review   当前持仓的入场理由 → 新快照 → s03-thesis-reviewer（无工具）→ s03ft thesis record → 报告
+
+本程序不调用任何下单、平仓、改止损或切换配置的命令；理由失效也只写进报告，由用户决定怎么办。
+行情用其他唤醒脚本已经下载好的数据，不另外下载；快照取不到的持仓这次不核对，报告照样列出。
+S03_THESIS_KINDS 选跟踪哪些来源（live 临场单、plan 交易计划），默认 live。
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
+S03FT = os.environ.get("S03FT_BIN", "/usr/local/bin/s03ft")
+MAX_SEND = 3500
+
+
+class Log:
+    def __init__(self, path, now):
+        self.path, self.now = Path(path), now
+
+    def __call__(self, event, **kw):
+        row = {"at": self.now().isoformat(), "event": event, **kw}
+        print(json.dumps(row, ensure_ascii=False))
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+        except (OSError, ValueError) as e:
+            print(f"记录写入失败：{type(e).__name__}")
+
+
+def _cli(run, args, timeout=120, stdin=None):
+    r = run([S03FT, *args], capture_output=True, text=True, timeout=timeout, input=stdin)
+    body = json.loads(r.stdout or "{}")
+    if not isinstance(body, dict) or not body.get("ok"):
+        raise ValueError((body.get("error") if isinstance(body, dict) else None) or f"s03ft {' '.join(args[:2])} 失败")
+    return body
+
+
+def sources(run, env, kinds) -> dict:
+    """每个来源取快照用的参数，沿用 live.env / plan.env 里已有的设置。"""
+    out = {}
+    for kind in kinds:
+        k = f"S03_{kind.upper()}_"
+        venue = env.get("S03_PLAN_EXCHANGE", "").strip()
+        if kind == "live":
+            venue = ((_cli(run, ["live", "bounds"], timeout=30).get("bounds") or {}).get("exchange") or "")
+        data = env.get(k + "DATA_DIR", "").strip()
+        if not venue or not data:
+            raise ValueError(f"{kind}：缺少交易所或 {k}DATA_DIR")
+        out[kind] = ["--venue", venue, "--data-dir", data, "--format", env.get(k + "FORMAT", "feather").strip(),
+                     "--tf", *env.get(k + "TF", "15m 1h 4h 1d").split(), "--sources", *env.get(k + "SOURCES", "market").split(),
+                     "--funding-tf", env.get(k + "FUNDING_TF", "8h").strip(), "--mark-tf", env.get(k + "MARK_TF", "8h").strip()]
+    return out
+
+
+def reviewer(run, body, clock):
+    t0 = clock()
+    try:
+        r = run([WAKE, "s03-thesis-reviewer", "review"], input=json.dumps(body, ensure_ascii=False, allow_nan=False),
+                capture_output=True, text=True, timeout=1500)
+        lines = (r.stdout or "").strip().splitlines()
+        got, rc = (json.loads(lines[-1]) if r.returncode == 0 and lines else None), r.returncode
+    except (OSError, subprocess.TimeoutExpired):
+        got, rc = None, 124
+    except ValueError:
+        got, rc = None, 1
+    return got, rc, round(max(0.0, clock() - t0), 3)
+
+
+def valid(got, wake, ids) -> bool:
+    """只查形状，且只能评给定的持仓；每条内容由 s03ft thesis record 校验。"""
+    return (isinstance(got, dict) and set(got) == {"wake_id", "reviews"} and got["wake_id"] == wake
+            and isinstance(got["reviews"], list) and len(got["reviews"]) <= len(ids)
+            and all(isinstance(r, dict) and str(r.get("id")) in ids for r in got["reviews"]))
+
+
+def review(run, env, log, now, clock) -> int:
+    kinds = env.get("S03_THESIS_KINDS", "live").split()
+    try:
+        if not kinds or set(kinds) - {"live", "plan"}:
+            raise ValueError("S03_THESIS_KINDS 只能是 live、plan")
+        src = sources(run, env, kinds)
+        common = ["--kinds", *kinds]
+        for kind in kinds:
+            common += [f"--{kind}-data-dir", env[f"S03_{kind.upper()}_DATA_DIR"].strip()]
+        cur = _cli(run, ["thesis", "due", *common])
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        log("due_failed", error=str(e)[:200])
+        return 1
+    failed = len(cur["errors"])
+    wake = "th" + now().strftime("%Y%m%d%H%M%S")
+    log("due", wake_id=wake, positions=[p["id"] for p in cur["positions"]], errors=cur["errors"])
+    if not cur["positions"] and not failed:
+        return 0
+    snaps = {}
+    for i, p in enumerate(cur["positions"]):
+        try:
+            got = _cli(run, ["market", "snapshot", "--wake-id", f"{wake}p{i:02d}", "--pair", p["pair"], *src[p["kind"]]])
+            snaps[p["id"]] = {"snapshot_id": got["snapshot_id"], "snapshot": got["snapshot"]}
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+            log("snapshot_failed", wake_id=wake, id=p["id"], error=str(e)[:200])
+            failed += 1
+    todo = [p for p in cur["positions"] if p["id"] in snaps]
+    if todo:
+        got, rc, elapsed = reviewer(run, {"mode": "review", "wake_id": wake, "now": now().isoformat(), "positions": todo,
+                                          "snapshots": snaps}, clock)
+        ok = valid(got, wake, set(snaps))
+        log("reviewer", wake_id=wake, ok=ok, exit_code=rc, elapsed_s=elapsed)
+        if ok:
+            try:
+                res = _cli(run, ["thesis", "record", *common], stdin=json.dumps(got, ensure_ascii=False))
+                log("record", wake_id=wake, results=res["results"])
+                failed += sum(not r["ok"] for r in res["results"])
+            except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+                log("record_failed", wake_id=wake, error=str(e)[:200])
+                failed += 1
+        else:
+            failed += 1
+    out = Path(env.get("S03_THESIS_REPORT_DIR", "").strip() or "/srv/s03-review/thesis") / f"{now():%Y-%m-%d-%H%M}.md"
+    try:
+        rep = _cli(run, ["thesis", "report", *common, "--out", str(out), "--json"])
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        log("report_failed", wake_id=wake, error=str(e)[:200])
+        return 1
+    log("report", wake_id=wake, path=str(out), attention=rep.get("attention"))
+    target = env.get("S03_HERMES_DELIVER", "").strip()
+    if target and rep.get("attention"):                          # 没有需要看的就不打扰，报告仍存盘
+        bin_, profile = env.get("S03_HERMES_BIN", "").strip() or "hermes", env.get("S03_HERMES_PROFILE", "").strip()
+        try:
+            run([bin_, *(("-p", profile) if profile else ()), "send", "--to", target,
+                 f"[S03 · 交易理由跟踪]\n{rep['markdown'][:MAX_SEND]}"], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"hermes send 失败：{type(e).__name__}")
+    return 0 if failed == 0 else 1
+
+
+def main(argv=None, run=subprocess.run, env=None, now=None, clock=time.monotonic) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    env = dict(os.environ if env is None else env)
+    now = now or (lambda: datetime.now(timezone.utc))
+    if argv != ["review"]:
+        print(__doc__)
+        return 2
+    default_log = Path(env.get("HOME", "/tmp")) / ".local/state/s03/thesis.jsonl"
+    return review(run, env, Log(env.get("S03_THESIS_LOG", "").strip() or default_log, now), now, clock)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

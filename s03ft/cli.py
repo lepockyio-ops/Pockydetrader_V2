@@ -392,8 +392,8 @@ def cmd_gate(a) -> int:
             body = {"op": "submit", "wake_id": parts[1], "snapshot_id": parts[2]}
         elif len(parts) == 2 and parts[0] in ("show", "cancel"):
             body = {"op": parts[0], "plan_id": parts[1]}
-        elif parts == ["list"]:
-            body = {"op": "list"}
+        elif parts in (["list"], ["theses"]):
+            body = {"op": parts[0]}
         elif len(parts) == 4 and parts[0] == "tighten":
             try:
                 stop = float(parts[2])
@@ -403,7 +403,7 @@ def cmd_gate(a) -> int:
         elif len(parts) == 3 and parts[0] == "exit":
             body = {"op": "exit", "plan_id": parts[1], "wake_id": parts[2]}
         else:
-            return emit({"ok": False, "error": "gate plan submit WAKE SNAPSHOT / show|cancel ID / list / "
+            return emit({"ok": False, "error": "gate plan submit WAKE SNAPSHOT / show|cancel ID / list / theses / "
                                                "tighten ID STOP WAKE / exit ID WAKE"}, True)
         return emit(gate_call("plan", body=body), True)
     if a.action == "pause":
@@ -413,22 +413,23 @@ def cmd_gate(a) -> int:
     if a.action == "guard":                                        # v2.70：自动回退检查（定时器调用，只收回权限）
         return emit(gate_call("guard", "guard"), True)
     meta = {"wake_id": a.wake_id, "evidence": a.evidence, "confidence": a.confidence}
-    if a.action == "allocate":                                     # v2.69：两边风险份额
+    if a.action == "allocate":                                     # v2.69：各方风险份额（v2.96 加临场单）
         if a.default_share is None or a.plan_share is None or a.pairs or a.risk_scale is not None or a.param:
-            return emit({"ok": False, "error": "用法：s03ft gate allocate --default-share X --plan-share Y --wake-id W --evidence E --confidence C <理由>"}, True)
+            return emit({"ok": False, "error": "用法：s03ft gate allocate --default-share X --plan-share Y [--live-share Z] --wake-id W --evidence E --confidence C <理由>"}, True)
         if not reason.strip():
             return emit({"ok": False, "error": "必须写明理由"}, True)
-        return emit(gate_call("allocate", reason, {**meta, "default": a.default_share, "plan": a.plan_share}), True)
+        return emit(gate_call("allocate", reason, {**meta, "default": a.default_share, "plan": a.plan_share,
+                                                     **({} if a.live_share is None else {"live": a.live_share})}), True)
     if a.action in ("tune", "strategy"):                           # v2.67 / v2.68：第二步运营变更（档位 2，边界文件内）
         words = list(a.reason or [])
         body = dict(meta)
         if a.action == "strategy":
             if (len(words) < 2 or a.pairs or a.risk_scale is not None or a.param
-                    or a.default_share is not None or a.plan_share is not None):
+                    or a.default_share is not None or a.plan_share is not None or a.live_share is not None):
                 return emit({"ok": False, "error": "用法：s03ft gate strategy --wake-id W --evidence E --confidence C <策略名> <理由>"}, True)
             body["name"] = words.pop(0)
         else:
-            if a.default_share is not None or a.plan_share is not None:
+            if a.default_share is not None or a.plan_share is not None or a.live_share is not None:
                 return emit({"ok": False, "error": "份额用 s03ft gate allocate"}, True)
             if a.pairs:
                 body["pairs"] = [x.strip() for x in a.pairs.split(",") if x.strip()]
@@ -632,7 +633,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--risk-scale", type=float, help="tune（v2.67）：风险系数，须在边界区间内")
     p.add_argument("--param", action="append", default=[], help="tune（v2.67）：键=取值编号（编号见 s03ft gate bounds），可重复")
     p.add_argument("--default-share", type=float, help="allocate（v2.69）：默认策略的风险份额")
-    p.add_argument("--plan-share", type=float, help="allocate（v2.69）：交易计划的风险份额（两边合计 ≤ 1）")
+    p.add_argument("--plan-share", type=float, help="allocate（v2.69）：交易计划的风险份额（各方合计 ≤ 1）")
+    p.add_argument("--live-share", type=float, help="allocate（v2.96）：临场单的风险份额，边界的 allocation 写了 live 时必填")
     p.add_argument("reason", nargs="*")
     p.set_defaults(fn=cmd_gate)
     p = sub.add_parser("equity-events", help="v2.30：美股财报日历（Nasdaq 公开日历，无需 Key）")
@@ -675,6 +677,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     live_order.add_parser(sub, emit)                             # v2.79：临场单（模块 A，限官方模拟盘）
     from s03ft import live_doctor; live_doctor.add_parser(sub, emit)   # noqa: E702  v2.87：影子模式上线体检（模块 A，只读）
+    from s03ft import thesis; thesis.add_parser(sub, emit)   # noqa: E702  v2.99：交易理由跟踪（只出报告）
+    from s03ft import live_confirm; live_confirm.add_parser(sub, emit)   # noqa: E702  v2.98：逐单确认（yes / no 只能由 root 运行）
     from s03ft import live_account; live_account.add_parser(sub, emit)   # noqa: E702  v2.88：账户绑定（模块 A，不联网）
     from s03ft import live_risk; live_risk.add_parser(sub, emit)   # noqa: E702  v2.81：模块 B 熔断与冷却（只读查询）
     live_eval.add_parser(sub, emit)

@@ -22,7 +22,7 @@ WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
 S03FT = os.environ.get("S03FT_BIN", "/usr/local/bin/s03ft")
 OUT_KEYS = {"wake_id", "action", "change", "reason", "evidence", "confidence"}
 CHANGE_KEYS = {"maintain": set(), "tune": {"pairs", "risk_scale", "params"}, "strategy": {"name"},
-               "allocate": {"default", "plan"}}
+               "allocate": {"default", "plan", "live"}}                 # live：v2.96，边界写了才有，可省
 MAX_ALERT = 4000
 
 
@@ -58,7 +58,7 @@ def valid(got, wake) -> bool:
         action, ch = got["action"], got["change"]
         if action not in CHANGE_KEYS or not isinstance(ch, dict) or set(ch) - CHANGE_KEYS[action]:
             return False
-        if action in ("strategy", "allocate") and set(ch) != CHANGE_KEYS[action]:
+        if action == "strategy" and set(ch) != CHANGE_KEYS[action]:
             return False
         if action == "tune" and not ch:
             return False
@@ -73,7 +73,7 @@ def valid(got, wake) -> bool:
             return False
         if "name" in ch and not (isinstance(ch["name"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", ch["name"])):
             return False
-        if action == "allocate" and not (_num(ch["default"], 0, 1) and _num(ch["plan"], 0, 1)):
+        if action == "allocate" and not all(_num(v, 0, 1) for v in (ch["default"], ch["plan"], ch.get("live", 0))):
             return False
         for k, n in (("reason", 300), ("evidence", 600)):
             if not isinstance(got[k], str) or not got[k].strip() or len(got[k]) > n or "\n" in got[k]:
@@ -93,7 +93,7 @@ def command(got) -> list[str]:
         return ["gate", "strategy", *meta, ch["name"], got["reason"]]
     if action == "allocate":
         return ["gate", "allocate", "--default-share", repr(float(ch["default"])), "--plan-share", repr(float(ch["plan"])),
-                *meta, got["reason"]]
+                *(["--live-share", repr(float(ch["live"]))] if "live" in ch else []), *meta, got["reason"]]
     args = ["gate", "tune"]
     if "pairs" in ch:
         args += ["--pairs", ",".join(ch["pairs"])]

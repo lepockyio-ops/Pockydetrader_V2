@@ -10,11 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
-from freqtrade.persistence import Trade
+from freqtrade.persistence import Order, Trade
 
 import fw_venue as venue
 from framework_base import FrameworkStrategy, decode_plan, guarded_stop
-from s03ft import market, plan_execution as book, plan_sync
+from s03ft import live_order, live_recover, market, plan_execution as book, plan_sync
 
 log = logging.getLogger(__name__)
 # v2.69：第二步的风险分配。默认代理在两边之间分份额，交易计划这边只读，乘到单笔与总在险风险上（只会更严）
@@ -81,6 +81,13 @@ class AgentPlan(FrameworkStrategy):
             raise ValueError("环境、交易所、交易池或总开关不允许执行")
         return cfg
 
+    def _entry_authorization(self, pair, now):
+        """v2.95：开新仓多一项：今天没有自动平过答复丢失的入场。管理已有持仓不受影响。"""
+        cfg = self._authorization(pair, now)
+        if book.lost_halted(now):
+            raise ValueError(live_order.LOST_HALT)
+        return cfg
+
     def populate_indicators(self, dataframe, metadata):
         return dataframe
 
@@ -130,7 +137,7 @@ class AgentPlan(FrameworkStrategy):
             return dataframe
         try:
             now, pair = _now(), metadata["pair"]
-            cfg = self._authorization(pair, now)
+            cfg = self._entry_authorization(pair, now)
             match = self._confirmed(dataframe, pair, now, cfg)
             if match:
                 pid, d, idx, _ = match
@@ -145,11 +152,11 @@ class AgentPlan(FrameworkStrategy):
 
     def entry_quote(self, pair, entry_tag):
         pid = _pid(entry_tag)
-        self._authorization(pair, _now())
+        self._entry_authorization(pair, _now())
         self.wallets.update(require_update=True)
         ticker = self.dp.ticker(pair)
         now = _now()
-        cfg = self._authorization(pair, now)
+        cfg = self._entry_authorization(pair, now)
         price = book.quote(ticker, pair, now, cfg)
         if not book.inspect_plan(pair, now, cfg, pid=pid, price=price):
             return None
@@ -189,7 +196,7 @@ class AgentPlan(FrameworkStrategy):
         pid = _pid(entry_tag)
         frame, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
         now = _now()
-        cfg = self._authorization(pair, now)
+        cfg = self._entry_authorization(pair, now)
         match = self._confirmed(frame, pair, now, cfg, pid)
         if not match:
             return False
@@ -268,10 +275,25 @@ class AgentPlan(FrameworkStrategy):
                     if pair in self.wallets.get_all_positions():
                         raise ValueError("仍有同合约仓位")
                     plan_sync.confirm_empty(pid, previous, receipt, _now())
+                elif previous is None and self.config["exchange"]["name"] in live_recover.EXCHANGES:
+                    self._recover_lost(pid, pair)
                 else:
                     log.error("AgentPlan 缺少可核对的交易，保留占用：%s", pair)
             except Exception as exc:
                 log.error("AgentPlan 对账未确认，保留占用：%s %s", pair, type(exc).__name__)
+
+    def _recover_lost(self, pid, pair):
+        """v2.95：占用后没有本地交易，说明入场答复丢失或请求没发出。查清后撤单或平仓，撤权后也执行。"""
+        if getattr(self, "_lost", None) is None:
+            self._lost = live_recover.Recovery(self.dp._exchange, self._position,
+                                               lambda order_id: Order.order_by_id(order_id) is not None, book)
+        result = self._lost.step(pid, _now())
+        if result:
+            log.error("AgentPlan 入场答复丢失，处理中：%s %s %s", pair, pid[:12], result)
+
+    def _position(self, pair):
+        self.wallets.update(require_update=True)
+        return self.wallets.get_all_positions().get(pair)
 
     def _targets(self, trade):
         return trade.get_custom_data("agent_targets") or book.targets(_pid(trade.enter_tag), trade.pair)

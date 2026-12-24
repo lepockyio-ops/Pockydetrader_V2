@@ -9,7 +9,7 @@
 
 - `mode`：`weekly`（每周复盘）或 `alert`（关键告警触发，`alert` 字段是告警原文）。
 - `wake_id`：唤醒编号，原样照抄。
-- `bounds`：`s03ft gate bounds` 的输出。`bounds.bounds` 是边界摘要（候选池、`max_pairs`、风险系数区间、参数的编号和取值、可启用的策略、分配区间、变更限制）；`current` 是当前叠加配置；`allocation` 是当前两边份额；`last_change`、`changes_7d`、`last_guard`（最近一次自动回退检查的回撤）。
+- `bounds`：`s03ft gate bounds` 的输出。`bounds.bounds` 是边界摘要（候选池、`max_pairs`、风险系数区间、参数的编号和取值、可启用的策略、分配区间、变更限制）；`current` 是当前叠加配置；`allocation` 是当前各方份额；`last_change`、`changes_7d`、`last_guard`（最近一次自动回退检查的回撤）。
 - `metrics`：复盘指标（`s03ft metrics --json`），可能为空。
 
 ## 怎么决定
@@ -18,7 +18,7 @@
 2. 一次只做一种变更：
    - `tune`：`change` 可含 `pairs`（候选池的子集，不超过 `max_pairs`）、`risk_scale`（区间内，单次调幅不超过 `max_risk_step`）、`params`（`{键: 取值编号}`，编号来自 `bounds.bounds.params`）。第一次必须给 `pairs`。
    - `strategy`：`change` 为 `{"name": 策略名}`，只能是 `bounds.bounds.strategies` 里的策略；有持仓时代理会拒绝。
-   - `allocate`：`change` 为 `{"default": 份额, "plan": 份额}`，各自在 `allocation` 区间内，两边合计不超过 1；调高受单次调幅限制。
+   - `allocate`：`change` 为 `{"default": 份额, "plan": 份额}`；边界的 `allocation` 里有 `live`（临场单）时必须再写 `"live": 份额`，没有时不能写。各自在 `allocation` 区间内，合计不超过 1；调高受单次调幅限制。
 3. 回撤上升、告警频繁时优先调低风险或维持，不要为了追回亏损调高。
 4. 返回：`{"wake_id": 照抄, "action": "maintain" / "tune" / "strategy" / "allocate", "change": {...}（maintain 时为 {}）, "reason": "一两句理由（300 字内，不换行）", "evidence": "用到的数据摘要（600 字内，不换行，不含账号或密钥）", "confidence": 0 到 1}`。不写其他字段。
 

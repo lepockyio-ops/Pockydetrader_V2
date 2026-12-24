@@ -20,7 +20,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from s03ft import live, market, plans, testnet
+from s03ft import live, live_confirm, market, plans, testnet
 
 ROOT = Path(os.environ.get("S03_LIVE_ROOT", "/var/lib/s03-ft-live"))
 HOLD = Path("/etc/s03/agent-hold")
@@ -247,6 +247,9 @@ def submit(decision_id: str, wake_id: str, now: datetime, b: dict) -> dict:
             or raw["expected_hold_days"] > b["max_hold_days"]:
         raise ValueError("决定的方向、信心或持有天数已不在当前边界内")
     window = timedelta(minutes=b["limit_valid_min"]) if d["order_type"] == "limit" else timedelta(seconds=IOC_WINDOW_S)
+    ask = live_confirm.load_settings()
+    if ask and d["order_type"] != "limit":       # v2.98：要等你确认，IOC 单的等待时间改用你设定的值；下单前仍按最新价核对滑点
+        window = timedelta(minutes=ask["ioc_wait_min"])
     expires = _stamp(decided + window)
     src = {"entry": entry, "entry_hash": market._hash(entry), "order": d}
     with _write(now) as (db, at):
@@ -336,6 +339,12 @@ def inspect(pair, now, b, *, oid=None, price=None, claim=False, pending=False, p
                 or (price is not None and invalid(d, price))):
             _move(db, row["id"], "cancelling" if pending else "invalidated", at)
             return None
+        if not pending and live_confirm.load_settings():         # v2.98：发信号、定价、占用都要有你的确认；已挂出的单不再问
+            said = live_confirm.answer(row["id"], _confirm_key(row))
+            if said == "no":
+                _move(db, row["id"], "cancelled", at)
+            if said != "yes":
+                return None
         if claim:
             held = db.execute("SELECT id,pair FROM orders WHERE state='filled'").fetchall()
             if len(held) >= b["max_open"] or sorted((r["id"], r["pair"]) for r in held) != sorted(positions):
@@ -349,6 +358,29 @@ def inspect(pair, now, b, *, oid=None, price=None, claim=False, pending=False, p
             _move(db, oid, "claimed", at)
             db.execute("INSERT INTO entry_request VALUES(?,?,?,?)", (oid, tag, amount, rate))
         return row["id"], d
+
+
+def _confirm_key(row) -> str:
+    """你确认的是哪份内容：来源、边界和到期时间任何一项变了，旧的确认就对不上。"""
+    return market._hash([row["id"], row["source"], row["bounds_hash"], row["expires"]])
+
+
+def confirm_view(now: datetime, path=None) -> dict:
+    """v2.98（只读）：是否要逐单确认，以及还没到期的等待单。"""
+    if live_confirm.load_settings() is None:
+        return {"required": False, "orders": []}
+    out = []
+    with _ro(path) as db:
+        for row in db.execute("SELECT * FROM orders WHERE state='waiting' AND expires>? ORDER BY submitted", (_stamp(now),)):
+            d, raw = _read(row), json.loads(row["source"])["entry"]["decision"]
+            key = _confirm_key(row)
+            try:
+                said = live_confirm.answer(row["id"], key)
+            except ValueError as e:
+                said = str(e)
+            out.append({"id": row["id"], "key": key, **d, "reason": raw["reason"], "invalidation": raw["invalidation"],
+                        "expires": row["expires"], "answer": said})
+    return {"required": True, "orders": out}
 
 
 def waiting_order(oid: str) -> dict | None:
@@ -820,6 +852,8 @@ def status_text(r: dict) -> str:
     risk = r.get("risk") or {}
     blocked = [r["entry_blocked"]] if r.get("entry_blocked") else []
     blocked += list(risk.get("entry_blocked") or []) + list(risk.get("errors") or [])
+    guard = r.get("guard") or {}
+    blocked += list(guard.get("entry_blocked") or [])
     if risk.get("error"):
         blocked.append(risk["error"])
     if risk.get("halt"):
@@ -827,6 +861,11 @@ def status_text(r: dict) -> str:
     if risk.get("streak_until"):
         blocked.append(f"连续亏损冷却到 {risk['streak_until']}")
     lines = ["开仓：" + ("被拦 — " + "；".join(blocked) if blocked else "允许")]
+    if guard.get("locked"):
+        lines.append(f"已锁定（{guard['locked']['at']}）：" + "；".join(guard["locked"]["reasons"]))
+    asked = [o for o in (r.get("confirm") or {}).get("orders") or [] if o["answer"] is None]
+    if asked:
+        lines.append(f"等你确认 {len(asked)} 份（s03ft live-confirm list）：" + "；".join(f"{o['id']} {o['pair']}" for o in asked))
     orders = r.get("orders") or []
     lines.append(f"活动单 {len(orders)} 份" + ("：" if orders else ""))
     for o in orders:
@@ -856,7 +895,7 @@ def status_text(r: dict) -> str:
 
 def add_parser(sub, emit):
     p = sub.add_parser("live-order", help="v2.79 临场单（第三阶段模块 A）：只把编号交给本机临场代理，限独立官方模拟盘")
-    p.add_argument("action", choices=["submit", "manage", "show", "cancel", "list", "sync", "status", "export"])
+    p.add_argument("action", choices=["submit", "manage", "show", "cancel", "list", "sync", "guard", "status", "export"])
     p.add_argument("ids", nargs="*", help="submit / manage：决定编号 唤醒编号；show / cancel：单据编号")
     p.add_argument("--book", help="export：执行库路径（默认独立实例的 execution.sqlite）")
     p.add_argument("--shadow", help="export：影子账本路径")
@@ -864,10 +903,10 @@ def add_parser(sub, emit):
     p.add_argument("--json", action="store_true")
 
     def command(a):
-        need = {"submit": 2, "manage": 2, "show": 1, "cancel": 1, "list": 0, "sync": 0, "status": 0, "export": 0}[a.action]
+        need = {"submit": 2, "manage": 2, "show": 1, "cancel": 1, "list": 0, "sync": 0, "guard": 0, "status": 0, "export": 0}[a.action]
         if len(a.ids) != need:
             return emit({"ok": False, "error": "用法：live-order submit|manage 决定编号 唤醒编号 / show|cancel 单据编号 / "
-                                               "list|sync|status / export [--book --shadow --trades]"}, True)
+                                               "list|sync|guard|status / export [--book --shadow --trades]"}, True)
         if a.action == "export":                         # v2.85：离线只读，不经过临场代理
             try:
                 return emit({"ok": True, "rows": export(a.book, a.shadow, a.trades)}, True)
@@ -875,7 +914,7 @@ def add_parser(sub, emit):
                 return emit({"ok": False, "error": f"导出失败：{type(e).__name__}", "detail": str(e)[:200]}, True)
         if a.action in ("submit", "manage"):
             body = {"op": a.action, "decision_id": a.ids[0], "wake_id": a.ids[1]}
-        elif a.action in ("list", "sync", "status"):
+        elif a.action in ("list", "sync", "guard", "status"):
             body = {"op": a.action}
         else:
             body = {"op": a.action, "order_id": a.ids[0]}

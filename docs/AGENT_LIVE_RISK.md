@@ -1,7 +1,7 @@
-# 临场单的熔断与冷却（v2.81–v2.81.2，模块 B）
+# 临场单的熔断与冷却（v2.81–v2.81.2，v2.97 自动回退与锁定）
 
 模块 A 的下单代理在每次开仓前问一次 `s03ft/live_risk.py`：现在能不能开仓。这里只回答能或不能，**没有任何下单接口**。
-默认关闭：安装只放示例文件，不创建 `risk.json`。三方风险份额、自动回退与锁定不在这一版，等第二阶段验收后再接。
+默认关闭：安装只放示例文件，不创建 `risk.json`。三方风险份额见 [AGENT_OPERATOR](AGENT_OPERATOR.md#临场单份额v296)（v2.96）。
 
 ## 设定文件
 
@@ -112,3 +112,52 @@ s03ft live-risk check --pair BTC/USDT:USDT --side long          # 这个合约�
 - 休市和财报只在下单那一刻查。盘中挂出的限价单，收盘后到 `limit_valid_min` 到期前仍可能成交。
 - Nasdaq 财报日历可能漏掉或改期，文件新鲜不代表内容完整。
 - 目前只有离线测试，没有在模拟盘上验证。v2.80 起由 AgentLive 在开仓前调用。
+
+## 自动回退与锁定（v2.97）
+
+用户决定 2026-12-24（按推荐）。临场单出问题时自动**停止开新仓并锁定**，由你核对后手动解锁。已有持仓不强平，止损、收紧、减仓、平仓照常。
+只管临场单，默认策略和交易计划不受影响。默认关闭：不创建 `guard.json` 时行为和以前完全一样。
+
+| 情况 | 处理 |
+|---|---|
+| 临场单账户在 `window_days` 天内，相对最高点的回撤超过 `max_dd_pct` | 立即锁定 |
+| 持仓缺少交易所止损，已持续 120 秒（示例值，`STUCK_S`） | 立即锁定 |
+| 对账异常：执行库的单和 freqtrade 持仓对不上，或撤单待核对、没有订单证据、管理请求没人执行等持续超过 120 秒 | 第一次只拦开新仓；下一次检查还在才锁定。中间恢复正常就自动放行 |
+| 权益过期、freqtrade 或执行库读不到 | 只拦开新仓，不锁定，恢复后自动放行 |
+| 检查超过 `max_check_age_min` 分钟没跑 | 只拦开新仓 |
+
+锁定后：临场代理拒绝新单，等待中的单取消；已经挂到交易所、没成交的入场单由 AgentLive 在下一次复查时撤掉，撤单前仍可能成交，成交后照常有止损。
+监控发一次 `live_locked`（critical；自定义了 `rules_enabled` 的要自己加上），`s03ft live-order status` 显示原因。
+
+### 设定
+
+`/etc/s03/agent-live/guard.json`，由你写，root 拥有，字段全部必填。右边都是**示例值**，没有经过数据验证。
+
+| 字段 | 含义 | 示例值 |
+|---|---|---|
+| `enabled` | `true` 才检查 | `false` |
+| `window_days` | 回撤的回看天数 | 14 |
+| `max_dd_pct` | 回撤上限（%） | 5.0 |
+| `max_data_age_min` | 权益最多允许多旧（分钟），要大于 `fw_kill_switch.write_interval_s` | 5 |
+| `max_check_age_min` | 检查最长间隔（分钟），要大于定时器的 5 分钟 | 15 |
+
+`max_dd_pct` 建议大于 `daily_loss_pct`：一天的亏损先由当日熔断处理，这里管的是多天累计。存款和取款也会被当成盈亏。
+
+### 启用（你在服务器上操作）
+
+```bash
+sudo install -D -m 0644 /opt/s03/ft-s03/deploy/agent-live/s03-ft-live-gate.service.d/risk.conf.example \
+  /etc/systemd/system/s03-ft-live-gate.service.d/risk.conf       # 允许临场代理写状态和锁定标记
+sudo systemctl daemon-reload && sudo systemctl restart s03-ft-live-gate
+sudo install -o root -g root -m 0644 /etc/s03/agent-live/guard.example.json /etc/s03/agent-live/guard.json
+sudo editor /etc/s03/agent-live/guard.json                       # 填数值，enabled 改为 true
+sudo systemctl enable --now s03-live-guard.timer
+s03ft live-order guard                                           # 应返回 locked = false
+```
+
+### 解锁（只由你操作）
+
+核对原因、确认持仓和止损都正常后：`sudo rm /var/lib/s03-live-risk/guard-lock.json`。
+解锁后回撤从那一刻重新计算，要等下一次检查通过才会恢复开新仓。原因没有解决的话会再次锁定。把 `enabled` 改成 `false` 不会解锁。
+
+没有在模拟盘上验证。

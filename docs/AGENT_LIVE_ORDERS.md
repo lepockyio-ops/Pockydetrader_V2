@@ -23,7 +23,7 @@ v2.79 让交易员 agent 的临场决定在**独立官方模拟盘**上真正下
 | 市价单 | 不开放 |
 | 下单前复查 | 最新成交价不超过 30 秒（示例值，`QUOTE_AGE_S`）；多单最新价不高于下单价、空单不低于；最新价越过止损则作废 |
 | 止损 | 必须有；止损距离要在框架的 `stop_min_pct`–`stop_max_pct` 之内，否则框架拒绝 |
-| 仓位 | 单笔风险（`fw_limits.risk_per_trade`）× 交易员的 `risk_scale` × 风险份额（分配文件的 `live`，没有时 = 1，三方份额由模块 B 做）× 弹性风险等，按止损距离换算 |
+| 仓位 | 单笔风险（`fw_limits.risk_per_trade`）× 交易员的 `risk_scale` × 风险份额（分配文件的 `live`，没有时 = 1，v2.96 起可由运营 agent 三方分配）× 弹性风险等，按止损距离换算 |
 | 账户风险 | 已有临场单的止损风险只算一次，加本单不超过 `max_open_risk` × 份额；未匹配的持仓、缺少交易所止损都拒绝 |
 | 次数 | 每份决定只尝试一次；当天（UTC）不超过 `max_new_per_day`，活动单不超过 `max_open`；同一合约只能一份；占用中或撤单待核对时不接受下一笔 |
 | 离场 | 止损、框架强制离场（总开关、最长持有等），以及交易员的收紧 / 减仓 / 平仓（v2.80，见下节） |
@@ -120,12 +120,38 @@ AgentLive 每轮发现这种单据就向交易所查清（`s03ft/live_recover.py
 - 处理完监控发一次 `live_entry_recovered`（平仓为 critical，其余为 warning）。自定义了 `rules_enabled` 的要自己加上它。
 - 超过 120 秒没处理完会先触发 `live_book_stuck`。`[auto_pause]` 含这条规则时 bot 会被暂停，**要你手动恢复**，不会次日自动恢复。
 
+## 逐单确认（v2.98）
+
+用户决定 2026-12-24（按推荐）。启用后，交易员的每份新开仓都要等你本人确认，AgentLive 才会下单。**只用于独立官方模拟盘，没有真钱路径。**默认不启用：没有 `/etc/s03/agent-live/confirm.json` 时行为不变。
+
+| 你的答复 | 结果 |
+|---|---|
+| `yes` | 下一根 1 分钟 K 线起按原流程执行。授权、边界、风控、自动锁定、最新价和到期时间照样重查，价格超出决定的滑点范围就不下单 |
+| `no` | 取消这份单。已经 `yes` 但还没执行的也可以改成 `no` |
+| 没答复 | 到期自动作废。限价单按边界的 `limit_valid_min`，IOC 单按 `ioc_wait_min` |
+
+- 收紧止损、减仓、平仓不需要确认，因为只减少风险。
+- 答复是 root 拥有的文件，绑定这份单的内容。agent 账号、临场代理和 AgentLive 都写不了。**如果你给 agent 账号开了免密 sudo，它就能代你确认，这项保护不成立。**
+- 影子记录照常进行，你拒绝或没答复的单在影子账本里仍会有结果。启用后模拟盘的成绩包含你的取舍，不再是交易员自己的成绩，评估时要分开看。
+- 有单等确认时监控发一次 `live_confirm_needed`（自定义了 `rules_enabled` 的要自己加上）。
+
+```bash
+sudo install -o root -g root -m 0644 /etc/s03/agent-live/confirm.example.json /etc/s03/agent-live/confirm.json
+sudo editor /etc/s03/agent-live/confirm.json      # enabled 改为 true；ioc_wait_min 示例值 30（分钟），未经数据验证
+sudo s03ft live-confirm list                      # 等待中的单：方向、价格、止损、理由、失效条件、到期时间
+sudo s03ft live-confirm yes <单据编号>            # 会再显示一遍并要求输入 y
+sudo s03ft live-confirm no <单据编号>
+```
+
+真钱试点（v2.84）仍没有开发，要等关卡 3 由你决定。
+
 ## 命令
 
 ```
 s03ft live-order submit <决定编号> <唤醒编号>   # 通常由 s03-hermes-live 调用
 s03ft live-order manage <决定编号> <唤醒编号>   # v2.80：收紧 / 减仓 / 平仓，通常由 s03-hermes-live 调用
 s03ft live-order list                           # 活动单（只读）
+s03ft live-order guard                          # v2.97：自动回退检查，由 s03-live-guard.timer 调用，只会停止开新仓
 s03ft live-order show <单据编号>
 s03ft live-order cancel <单据编号>              # 撤未成交的单；已成交不能用它平仓
 s03ft live-order sync                           # v2.85：跟随影子（通常由 s03-hermes-live 调用）
@@ -167,4 +193,4 @@ s03ft live-account fingerprint|check            # v2.88：账户绑定，算指�
 - v2.93：答复丢失的处理记录在 `lost_entry`。这类单据的最终状态是 `cancelled` 或 `closed`，但没有 `order_history`，`live-eval` 会报“执行证据不完整”，是否单独归类由 C 决定。
 - v2.85：`s03ft live-order export`（或 `live_order.export(book, shadow, trades)`）给出逐笔配对的 JSON，字段见上面“运维改进”。
 - 框架新增钩子 `entry_risk_scale(entry_tag)`（默认 1），AgentLive 用它乘上交易员的 `risk_scale` 和风险份额。
-- 风险份额读分配文件的 `live` 键；三方份额（`default` / `plan` / `live`）的写入和熔断接口由模块 B 提供，接好前 AgentLive 只读这个键。
+- 风险份额读分配文件的 `live` 键；AgentLive 只读这个键，写入由 `s03ft gate allocate` 负责（v2.96，见 [AGENT_OPERATOR](AGENT_OPERATOR.md#临场单份额v296)）。

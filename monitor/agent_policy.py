@@ -627,7 +627,7 @@ class PolicyService:
                 or not isinstance(wake, str) or not wake.strip() or len(wake) > 64
                 or type(confidence) not in (int, float) or not 0 <= confidence <= 1):
             return {"ok": False, "error": "运营变更须写明理由、依据、置信度（0–1）和唤醒编号"}
-        allowed = {"tune": {"pairs", "risk_scale", "params"}, "strategy": {"name"}, "allocate": {"default", "plan"}}[action]
+        allowed = {"tune": {"pairs", "risk_scale", "params"}, "strategy": {"name"}, "allocate": set(AB.SHARES)}[action]
         change = {k: v for k, v in body.items() if k not in ("reason", "confidence", "evidence", "wake_id")}
         if set(change) - allowed or (action == "strategy" and not isinstance(change.get("name"), str)):
             return {"ok": False, "error": "变更内容含不允许的字段"}
@@ -682,8 +682,7 @@ class PolicyService:
         st, cur = load_state(self.bounds_state_path), self._overlay()
         new_alloc = None
         if action == "tune":
-            share = float(alloc["plan"]) if alloc and b.get("allocation") else None
-            ok, why, ov = AB.plan_tune(b, change, st, cur, self._hold(), now, share)
+            ok, why, ov = AB.plan_tune(b, change, st, cur, self._hold(), now, AB.others_share(b, alloc))
         elif action == "allocate":
             ok, why, ov, new_alloc = AB.plan_allocate(b, change, st, cur, alloc, self._hold(), now)
         else:
@@ -712,7 +711,7 @@ class PolicyService:
         write_json(self.bounds_state_path, st)
         self.j.write("agent_operate_applied", decision_id=uid, action=action, note=why, prev_state=prev_state,
                      overlay=ov, overlay_sha=AB.sha(ov), allocation=new_alloc)   # v2.71：评估报告追溯生效配置
-        if not reload_needed:                                        # 只改了交易计划的份额：AgentPlan 下一次入场时读取
+        if not reload_needed:                                        # 只改了交易计划或临场单的份额：对方下一次入场时读取
             return {"ok": True, "note": why, "state": prev_state}
         back = self._reload(prev_state, cfg, ov, loader)
         if not back["ok"] and not back.get("paused"):                # 新配置没能起来：退回上一份叠加配置
@@ -808,15 +807,16 @@ class PolicyService:
         try:
             base, share = AB.load_baseline(self.baseline_path, self.bounds_owner_uid)
         except (ValueError, OSError) as e:                           # 基准配置无效：清空叠加配置，回到 ft-config.json
-            base, share = {}, None
+            base, share = {}, {}
             reasons = [*reasons, f"基准配置无效，已改为清空叠加配置：{e}"]
         try:
             alloc = AB.load_allocation(self.allocation_path)
         except (OSError, ValueError):
             alloc = {}
-        if share is not None or alloc:
+        shares = {**{k: float(alloc[k]) for k in ("plan", "live") if k in alloc}, **share}      # 没写进基准的保持当前值
+        if shares:
             write_json(self.allocation_path, {"default": float((base.get("fw_agent") or {}).get("risk_scale", 1.0)),
-                                              "plan": share if share is not None else float(alloc["plan"]),
+                                              "plan": 1.0, **shares,
                                               "applied_at": now.isoformat(timespec="seconds"), "decision_id": uid,
                                               "rollback": True})
         try:

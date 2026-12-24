@@ -12,7 +12,7 @@ v2.66–v2.68（第二步·全权运营，档位 2，边界文件 /etc/s03/agent
   GET  /bounds   边界摘要、当前运营配置、最近变更
   POST /tune     {"pairs"?, "risk_scale"?, "params"?, "reason", "evidence", "confidence", "wake_id"}：在边界内选交易对、调风险、换参数
   POST /strategy {"name", ...}：启用边界清单里上线判定通过、代码哈希一致的策略（须空仓）
-  POST /allocate {"default", "plan", ...}：v2.69，在默认策略和交易计划之间分风险份额（合计 ≤ 1）
+  POST /allocate {"default", "plan", 可选 "live", ...}：v2.69，在默认策略、交易计划和临场单（v2.96）之间分风险份额（合计 ≤ 1）
   POST /guard    v2.70，自动回退检查（定时器调用；只会收回权限）
 仍然没有下单、平仓、改风险上限、总开关的接口。
 v2.79 的临场代理（monitor/live_gate.py）是另一个进程：127.0.0.1:8776，只开 POST /live，独立令牌 S03_LIVE_GATE_TOKEN。

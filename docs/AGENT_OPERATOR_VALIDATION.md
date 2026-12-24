@@ -115,7 +115,9 @@ python -m pytest -q -rs                          # 全量，记录通过数和�
 | 8.1 只改计划份额 | `s03ft gate allocate --default-share <当前默认份额> --plan-share <区间内> <理由>` | 成功，不重载 freqtrade；`/var/lib/s03-ft/agent-allocation.json` 的 `plan` 为新值 |
 | 8.2 计划侧生效 | 下一份计划入场后查 AgentPlan 交易库的 `fw_init_risk` | 风险约为 `policy.json` / `fw_limits` 的值 × 份额（只会更小） |
 | 8.3 合计超过 1 | 两边份额之和 > 1 | 拒绝 |
-| 8.4 tune 受份额约束 | 分配后 `tune --risk-scale` 使风险系数 + 计划份额 > 1 | 拒绝 |
+| 8.4 tune 受份额约束 | 分配后 `tune --risk-scale` 使风险系数 + 其他各方份额 > 1 | 拒绝 |
+| 8.5 三方分配（v2.96，边界写了 `allocation.live` 时） | `s03ft gate allocate … --live-share <区间内>`；再试一次不带 `--live-share` | 前者成功，分配文件有 `live`；后者拒绝 |
+| 8.6 临场单侧生效（v2.96） | 下一笔临场单入场后查 AgentLive 交易库的 `fw_init_risk` | 风险约为 `fw_limits` 的值 × 交易员 `risk_scale` × 份额 |
 
 ## 9. O5 自动回退
 

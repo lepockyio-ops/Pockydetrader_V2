@@ -20,6 +20,8 @@ from pathlib import Path
 from s03ft import agent_report as AR
 
 JOURNAL = Path("/var/lib/s03-ft/monitor/var/alerts.jsonl")
+LIVE_TRADES = Path("/var/lib/s03-ft-live/tradesv3.agent-live-testnet.sqlite")
+SIDES = {"default": "默认策略", "plan": "交易计划", "live": "临场单"}
 BASELINE = Path("/etc/s03/agent-baseline.json")
 KINDS = ("agent_operate", "agent_operate_applied", "agent_operate_refused", "agent_operate_result",
          "agent_operate_rollback", "agent_rollback")
@@ -62,7 +64,7 @@ def _ymd(t):
     return t.strftime("%Y%m%d")
 
 
-def build(since, until, min_trades, journal=JOURNAL, control=AR.CONTROL, plan_trades=AR.TRADES, baseline=BASELINE):
+def build(since, until, min_trades, journal=JOURNAL, control=AR.CONTROL, plan_trades=AR.TRADES, baseline=BASELINE, live_trades=LIVE_TRADES):
     if type(min_trades) is not int or min_trades <= 0:
         raise ValueError("--min-trades 须为正整数（由你给出，没有默认值）")
     s, u = AR._day(since), AR._day(until)
@@ -88,6 +90,12 @@ def build(since, until, min_trades, journal=JOURNAL, control=AR.CONTROL, plan_tr
         plan_note = None
     except (sqlite3.Error, OSError) as e:
         plan, plan_note = [], f"读不到交易计划交易库：{type(e).__name__}"
+    live, live_note = [], None
+    if any("live" in (rq.get("change") or {}) for rq in req.values()):         # v2.96：分过临场单份额才读
+        try:
+            live = AR._trades(live_trades, "AgentLive", epoch, u + timedelta(days=1))
+        except (sqlite3.Error, OSError) as e:
+            live_note = f"读不到临场单交易库：{type(e).__name__}"
 
     def window(rows, a, b):
         return [x for x in rows if a <= AR._utc(x["closed_at"]) < b]
@@ -112,7 +120,8 @@ def build(since, until, min_trades, journal=JOURNAL, control=AR.CONTROL, plan_tr
                 row["comparison"] = {"default": "无窗口（同一时刻有多次变更）"}
             else:
                 cmp = {}
-                for side, rows in (("default", ctrl),) + ((("plan", plan),) if r.get("action") == "allocate" else ()):
+                for side, rows in (("default", ctrl),) + ((("plan", plan),) if r.get("action") == "allocate" else ()) \
+                        + ((("live", live),) if "live" in (rq.get("change") or {}) else ()):
                     b, a = _stats(window(rows, t - length, t), min_trades), _stats(window(rows, t, t + length), min_trades)
                     cmp[side] = dict(before=b, after=a, verdict=_verdict(b, a))
                 row["comparison"] = cmp
@@ -133,7 +142,7 @@ def build(since, until, min_trades, journal=JOURNAL, control=AR.CONTROL, plan_tr
                 refused=dict(refused.most_common()), failed=dict(failed.most_common()),
                 bounds_refusals=sum(n for why, n in refused.items() if why and ("边界" in why or "候选池" in why
                                                                                  or "不允许" in why or "超过" in why)),
-                rollbacks=rb, unreadable_lines=bad, notes=[x for x in (ctrl_note, plan_note) if x],
+                rollbacks=rb, unreadable_lines=bad, notes=[x for x in (ctrl_note, plan_note, live_note) if x],
                 caveat="平仓时间落在窗口内的交易计入该窗口，变更后窗口可能含变更前开的仓；前后对比只是描述，不代表因果")
 
 
@@ -162,7 +171,7 @@ def markdown(r):
                 out.append(f"- {cmp}")
                 continue
             b, a = cmp["before"], cmp["after"]
-            out.append(f"- {'默认策略' if side == 'default' else '交易计划'}（前后各 {c['window_days']} 天）："
+            out.append(f"- {SIDES[side]}（前后各 {c['window_days']} 天）："
                        f"前 {b['n']} 笔 / 平均 R {_f(b['mean_r'])} / 胜率 {_f(b['win_rate'], True)} / 回撤 {_f(b['max_drawdown_r'])} R；"
                        f"后 {a['n']} 笔 / 平均 R {_f(a['mean_r'])} / 胜率 {_f(a['win_rate'], True)} / 回撤 {_f(a['max_drawdown_r'])} R。"
                        f"{cmp['verdict']}")
@@ -183,7 +192,7 @@ def summary(r):
 def add_parser(acts, emit):
     def command(a):
         try:
-            r = build(a.since, a.until, a.min_trades, a.journal, a.control_db, a.trades_db, a.baseline)
+            r = build(a.since, a.until, a.min_trades, a.journal, a.control_db, a.trades_db, a.baseline, a.live_trades_db)
             body = {"ok": True, **r, "summary": summary(r)}
             if a.out_dir:
                 out = Path(a.out_dir)
@@ -204,6 +213,7 @@ def add_parser(acts, emit):
     r.add_argument("--journal", type=Path, default=JOURNAL, help="默认监控日志 alerts.jsonl")
     r.add_argument("--control-db", type=Path, default=AR.CONTROL, help="默认 bot 交易库")
     r.add_argument("--trades-db", type=Path, default=AR.TRADES, help="交易计划（AgentPlan）交易库")
+    r.add_argument("--live-trades-db", type=Path, default=LIVE_TRADES, help="临场单（AgentLive）交易库，分过 live 份额才读")
     r.add_argument("--baseline", type=Path, default=BASELINE, help="你确认的基准配置（只用于生成回测命令）")
     r.add_argument("--out-dir", type=Path, help="写 JSON 和 Markdown 的目录")
     r.set_defaults(fn=command)

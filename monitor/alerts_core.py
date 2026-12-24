@@ -47,7 +47,7 @@ class AlertConfig:
     cooldown_s: int = 15 * 60             # 同一标的、同一规则 15 分钟内只告警一次
     crit_cooldown_s: int = 5 * 60
     max_llm_per_hour: int = 6             # 每小时最多转给 OpenClaw 6 次；critical 不占额度
-    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "live_book_stuck", "live_entry_recovered", "ft_status_stale",
+    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "live_book_stuck", "live_entry_recovered", "live_locked", "live_confirm_needed", "ft_status_stale",
                                       "bot_stopped", "news_guard_stale",
                                       "funding_extreme", "ref_deviation", "feed_stale")
 
@@ -295,20 +295,21 @@ class AlertEngine:
                       "manage_pending": "交易员的管理请求没人执行",
                       "follow_pending": "影子已结束但跟随平仓没人执行"}
 
-    def check_live_book(self, issues: list[dict], now: float | None = None) -> list[Alert]:
-        """v2.85：临场单执行库（s03ft.live_order.issues）里已持续超过宽限期的异常 → critical。计时以执行库记录为准。"""
+    def check_live_book(self, issues: list[dict], now: float | None = None, plan: bool = False) -> list[Alert]:
+        """v2.85：临场单执行库（s03ft.live_order.issues）里已持续超过宽限期的异常 → critical。计时以执行库记录为准。
+        plan（v2.95）：交易计划执行库（s03ft.plan_execution.issues）。"""
         now = now if now is not None else self.clock()
         out: list[Alert] = []
         if not self._on("live_book_stuck"):
             return out
         for i in issues:
             out += self._emit(Alert(i["pair"], "live_book_stuck", SEV_CRIT, i["age_s"], self.cfg.live_book_grace_s, now,
-                                    f"临场单 {i['id']}：{self.LIVE_BOOK_TEXT.get(i['kind'], i['kind'])}，已 {int(i['age_s'])} 秒；"
-                                    "用 s03ft live-order status 核对", {"order_id": i["id"], "kind": i["kind"]}))
+                                    f"{'交易计划' if plan else '临场单'} {i['id'][:12]}：{self.LIVE_BOOK_TEXT.get(i['kind'], i['kind'])}，已 {int(i['age_s'])} 秒；"
+                                    "用 s03ft " + ("gate plan list" if plan else "live-order status") + " 核对", {"order_id": i["id"], "kind": i["kind"]}))
         return out
 
-    def check_lost_entries(self, results: list[dict], now: float | None = None) -> list[Alert]:
-        """v2.93：AgentLive 处理完一笔答复丢失的入场。每份单只报一次，不套用同标的冷却。"""
+    def check_lost_entries(self, results: list[dict], now: float | None = None, plan: bool = False) -> list[Alert]:
+        """v2.93：AgentLive（v2.95 起含 AgentPlan）处理完一笔答复丢失的入场。每份单只报一次，不套用同标的冷却。"""
         now = now if now is not None else self.clock()
         if not self._on("live_entry_recovered"):
             return []
@@ -320,9 +321,36 @@ class AlertEngine:
             self._lost_seen.add(r["id"])
             sev = SEV_CRIT if live_order.LOST_RESULTS[r["event"]] == "closed" else SEV_WARN
             out.append(Alert(r["pair"], "live_entry_recovered", sev, r.get("gross_pnl"), None, now,
-                             f"临场单 {r['id']} 的入场答复丢失：{live_order.LOST_TEXT[r['event']]}"
+                             f"{'交易计划' if plan else '临场单'} {r['id'][:12]} 的入场答复丢失：{live_order.LOST_TEXT[r['event']]}"
                              + ("。今天（UTC）不再开新仓" if r["event"] == "closed" else ""),
                              {"order_id": r["id"], "kind": r["event"]}))
+        return out
+
+    def check_live_lock(self, lock: dict | None, now: float | None = None) -> list[Alert]:
+        """v2.97：临场单被自动锁定。每次锁定只报一次（按锁定时间区分）。"""
+        now = now if now is not None else self.clock()
+        if lock is None or not self._on("live_locked") or lock["at"] == getattr(self, "_lock_seen", 0):
+            return []
+        self._lock_seen = lock["at"]
+        return [Alert("临场单", "live_locked", SEV_CRIT, None, None, now,
+                      f"临场单已自动锁定，不再开新仓，已有持仓照常管理。原因：{'；'.join(lock['reasons'])}。核对后由你解锁",
+                      {"at": lock["at"]})]
+
+    def check_live_confirm(self, orders: list[dict], now: float | None = None) -> list[Alert]:
+        """v2.98：有临场单等用户确认。每份只报一次；用 critical 是因为有时限，不能被每小时转发上限挡掉。"""
+        now = now if now is not None else self.clock()
+        if not self._on("live_confirm_needed"):
+            return []
+        seen = self.__dict__.setdefault("_confirm_seen", set())
+        out = []
+        for o in orders:
+            if o["answer"] is None and o["id"] not in seen:
+                seen.add(o["id"])
+                out.append(Alert(o["pair"], "live_confirm_needed", SEV_CRIT, o["entry_price"], None, now,
+                                 f"模拟盘临场单 {o['id']} 等用户本人确认：{'做多' if o['side'] > 0 else '做空'} {o['entry_price']:g}，"
+                                 f"止损 {o['stop']:g}，风险系数 {o['risk_scale']:g}，{o['expires'][:16]}（UTC）前有效。"
+                                 "用户运行 sudo s03ft live-confirm yes（或 no）加单据编号；agent 不能代为确认",
+                                 {"order_id": o["id"]}))
         return out
 
     def check_positions(self, positions: list[PositionView], now: float | None = None) -> list[Alert]:

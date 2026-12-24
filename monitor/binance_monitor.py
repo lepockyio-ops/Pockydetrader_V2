@@ -62,6 +62,7 @@ class MonitorConfig:
     agent_spool: SpoolConfig = field(default_factory=SpoolConfig)    # v2.42：Hermes 版用文件队列，与 openclaw 二选一
     auto_pause: AutoPauseConfig = field(default_factory=AutoPauseConfig)   # v2.46（A13）：关键告警直接暂停新开仓
     live_book: str = ""                       # v2.85：临场单执行库（/var/lib/s03-ft-live/execution.sqlite）；空 = 不检查
+    plan_book: str = ""                       # v2.95：交易计划执行库（/var/lib/s03-ft-agent/execution.sqlite）；空 = 不检查
     regime_events_file: str = ""              # v2.46（A11）：框架写的行情状态切换事件（user_data/logs/fw_regime_events.jsonl）；空 = 不读
 
 
@@ -266,29 +267,49 @@ class BinanceMonitor:
         return True
 
     # ------------------------------------------------------------------ 告警出口
-    def live_book_issues(self, now: float) -> list[dict]:
-        """v2.85：只读临场单执行库。读不到时写错误日志、不告警（不当作没有异常，也不阻塞其他检查）。"""
+    def live_book_issues(self, now: float, plan: bool = False) -> list[dict]:
+        """v2.85：只读临场单执行库（plan：v2.95 交易计划执行库）。读不到时写错误日志、不告警（不当作没有异常，也不阻塞其他检查）。"""
         from datetime import datetime, timezone
 
-        from s03ft import live_order
+        from s03ft import live_order, plan_execution
         try:
-            return live_order.issues(datetime.fromtimestamp(now, timezone.utc), self.engine.cfg.live_book_grace_s,
-                                     self.cfg.live_book)
+            return (plan_execution if plan else live_order).issues(
+                datetime.fromtimestamp(now, timezone.utc), self.engine.cfg.live_book_grace_s,
+                self.cfg.plan_book if plan else self.cfg.live_book)
         except Exception as e:                                   # noqa: BLE001
-            self.journal.write("error", where="live_book", error=type(e).__name__)
+            self.journal.write("error", where="plan_book" if plan else "live_book", error=type(e).__name__)
             return []
 
     LOST_WINDOW_S = 3600      # 示例值：只报最近一小时内处理完的；监控重启后最多重报一次
 
-    def lost_entries(self, now: float) -> list[dict]:
+    def lost_entries(self, now: float, plan: bool = False) -> list[dict]:
         """v2.93：只读执行库里刚处理完的答复丢失入场。读不到时写错误日志。"""
+        from datetime import datetime, timezone
+
+        from s03ft import live_order, plan_execution
+        try:
+            return (plan_execution if plan else live_order).lost_results(
+                datetime.fromtimestamp(now, timezone.utc), self.LOST_WINDOW_S, self.cfg.plan_book if plan else self.cfg.live_book)
+        except Exception as e:                                   # noqa: BLE001
+            self.journal.write("error", where="plan_book" if plan else "live_book", error=type(e).__name__)
+            return []
+
+    def live_lock(self, now: float) -> dict | None:
+        """v2.97：临场单的锁定标记（只读）。没锁定返回 None。"""
+        from datetime import datetime, timezone
+
+        from s03ft import live_guard
+        return live_guard.status(datetime.fromtimestamp(now, timezone.utc))["locked"]
+
+    def live_confirm(self, now: float) -> list[dict]:
+        """v2.98：等用户确认的临场单（只读）。读不到时写错误日志。"""
         from datetime import datetime, timezone
 
         from s03ft import live_order
         try:
-            return live_order.lost_results(datetime.fromtimestamp(now, timezone.utc), self.LOST_WINDOW_S, self.cfg.live_book)
+            return live_order.confirm_view(datetime.fromtimestamp(now, timezone.utc), self.cfg.live_book)["orders"]
         except Exception as e:                                   # noqa: BLE001
-            self.journal.write("error", where="live_book", error=type(e).__name__)
+            self.journal.write("error", where="live_confirm", error=type(e).__name__)
             return []
 
     def auto_pause(self, a: Alert) -> bool:
@@ -583,6 +604,11 @@ class BinanceMonitor:
                     if self.cfg.live_book:
                         self.handle(self.engine.check_live_book(self.live_book_issues(now), now))
                         self.handle(self.engine.check_lost_entries(self.lost_entries(now), now))
+                        self.handle(self.engine.check_live_lock(self.live_lock(now), now))
+                        self.handle(self.engine.check_live_confirm(self.live_confirm(now), now))
+                    if self.cfg.plan_book:
+                        self.handle(self.engine.check_live_book(self.live_book_issues(now, True), now, plan=True))
+                        self.handle(self.engine.check_lost_entries(self.lost_entries(now, True), now, plan=True))
                     if ft_ok:
                         if state is not None:
                             n_open = sum(1 for t in trades if t.get("is_open"))

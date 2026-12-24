@@ -45,6 +45,7 @@ NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 PAIR_RE = re.compile(r"[A-Z0-9][A-Z0-9._-]{0,30}/[A-Z0-9]{1,12}(:[A-Z0-9]{1,12})?")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 DISABLED = {"enabled": False}
+SHARES = {"default": "默认策略", "plan": "交易计划", "live": "临场单"}         # 分配份额的各方；live 见 v2.96
 
 
 def _unique(pairs):
@@ -138,17 +139,17 @@ def load_bounds(path: str | Path = BOUNDS_PATH, owner_uid: int = 0) -> dict:
             raise ValueError(f"change_limits.{k} 须为正数")
     if "allocation" in d:
         al = d["allocation"]
-        if not isinstance(al, dict) or set(al) != {"default", "plan"}:
-            raise ValueError("allocation 须为 {default: [下限, 上限], plan: [下限, 上限]}")
-        for k in ("default", "plan"):
+        if not isinstance(al, dict) or set(al) not in ({"default", "plan"}, set(SHARES)):      # live：v2.96，可选
+            raise ValueError("allocation 须为 {default: [下限, 上限], plan: [下限, 上限]}，可加 live: [下限, 上限]")
+        for k in al:
             if not isinstance(al[k], list) or len(al[k]) != 2:
                 raise ValueError(f"allocation.{k} 须为 [下限, 上限]")
             a, z = (_num(x, f"allocation.{k}") for x in al[k])
             if not 0 < a <= z <= 1:
                 raise ValueError(f"allocation.{k} 须满足 0 < 下限 ≤ 上限 ≤ 1")
             al[k] = [a, z]
-        if al["default"][0] + al["plan"][0] > 1 + 1e-12:
-            raise ValueError("allocation 两边下限之和不能超过 1")
+        if sum(v[0] for v in al.values()) > 1 + 1e-12:
+            raise ValueError("allocation 各方下限之和不能超过 1")
     if "rollback" in d:
         rb = d["rollback"]
         if not isinstance(rb, dict) or set(rb) != ROLLBACK_FIELDS:
@@ -283,8 +284,8 @@ def plan_tune(b: dict, change: dict, state: dict, cur_overlay: dict, hold: bool,
         return False, f"风险系数 {float(rs):g} 不在边界 [{lo:g}, {hi:g}] 内", None
     if abs(float(rs) - float(cur_rs)) > b["change_limits"]["max_risk_step"] + 1e-12:
         return False, f"单次调幅超过 {b['change_limits']['max_risk_step']:g}", None
-    if plan_share is not None and float(rs) + plan_share > 1 + 1e-12:     # v2.69：已分配给交易计划的份额
-        return False, f"风险系数 {float(rs):g} 加交易计划份额 {plan_share:g} 超过 1", None
+    if plan_share is not None and float(rs) + plan_share > 1 + 1e-12:     # v2.69：已分配给其他各方的份额（v2.96 起含临场单）
+        return False, f"风险系数 {float(rs):g} 加其他各方份额 {plan_share:g} 超过 1，先用 allocate 调整", None
     params = change.get("params", {})
     if not isinstance(params, dict):
         return False, "params 须为 {键: 取值编号}", None
@@ -333,57 +334,69 @@ def plan_strategy(b: dict, name: str, state: dict, cur_overlay: dict, n_open: in
     return True, f"启用策略 {name}（想法 {entry['idea']}）", ov
 
 
-# ------------------------------------------------------------------ v2.69 风险分配
+# ------------------------------------------------------------------ v2.69 风险分配（v2.96 起三方）
 def load_allocation(path: str | Path = ALLOCATION_PATH) -> dict:
-    """分配文件：{"default": 份额, "plan": 份额, ...}。不存在 = 没有分配（两边都按各自 fw_limits）。"""
+    """分配文件：{"default": 份额, "plan": 份额, 可选 "live": 份额, ...}。不存在 = 没有分配（各方都按各自 fw_limits）。"""
     try:
         d = json.loads(Path(path).read_text("utf-8"))
     except FileNotFoundError:
         return {}
     if not isinstance(d, dict) or not all(isinstance(d.get(k), (int, float)) and not isinstance(d.get(k), bool)
-                                          and 0 < d[k] <= 1 for k in ("default", "plan")):
+                                          and 0 < d[k] <= 1 for k in ("default", "plan", *(("live",) if "live" in d else ()))):
         raise ValueError("分配文件无效")
     return d
+
+
+def others_share(b: dict, alloc: dict) -> float | None:
+    """默认策略以外各方已占的份额；没有分配过 = None。边界含 live 而文件里没有时按 1 计：AgentLive 实际就用 1。"""
+    if not alloc or not b.get("allocation"):
+        return None
+    return float(alloc["plan"]) + (float(alloc.get("live", 1.0)) if "live" in b["allocation"] else 0.0)
 
 
 def plan_allocate(b: dict, change: dict, state: dict, cur_overlay: dict, cur_alloc: dict, hold: bool,
                   now: _dt.datetime):
     """v2.69：返回 (可以, 原因, 新的叠加配置, 新的分配)。默认策略的份额就是 fw_agent.risk_scale；
-    交易计划的份额写进分配文件，AgentPlan 把它乘到自己的单笔与总在险风险上。调低不限幅度，调高受 max_risk_step 限制。"""
+    交易计划和临场单（v2.96，边界写了 live 才有）的份额写进分配文件，AgentPlan / AgentLive 乘到自己的单笔与总在险风险上。
+    调低不限幅度，调高受 max_risk_step 限制。"""
     why = _base(b, state, now, hold)
     if why:
         return False, why, None, None
     al = b.get("allocation")
     if not al:
         return False, "边界没有设置 allocation", None, None
-    if not isinstance(change, dict) or set(change) != {"default", "plan"}:
-        return False, "分配须同时写 default 和 plan", None, None
+    if not isinstance(change, dict) or set(change) != set(al):
+        return False, f"分配须同时写 {'、'.join(k for k in SHARES if k in al)}", None, None
     try:
-        x, y = (_num(change[k], k) for k in ("default", "plan"))
+        new = {k: _num(change[k], k) for k in SHARES if k in al}
     except ValueError as e:
         return False, str(e), None, None
     ag = _agent(cur_overlay)
     if "pairs" not in ag:
         return False, "先用 tune 指定交易对（候选池的子集）", None, None
     lo, hi = b["risk_scale"]
+    x = new["default"]
     if not (al["default"][0] <= x <= al["default"][1] and lo <= x <= hi):
         return False, f"默认策略份额 {x:g} 不在边界内", None, None
-    if not al["plan"][0] <= y <= al["plan"][1]:
-        return False, f"交易计划份额 {y:g} 不在边界 [{al['plan'][0]:g}, {al['plan'][1]:g}] 内", None, None
-    if x + y > 1 + 1e-12:
-        return False, f"两边合计 {x + y:g} 超过 1", None, None
+    for k, v in new.items():
+        if not al[k][0] <= v <= al[k][1]:
+            return False, f"{SHARES[k]}份额 {v:g} 不在边界 [{al[k][0]:g}, {al[k][1]:g}] 内", None, None
+    if sum(new.values()) > 1 + 1e-12:
+        return False, f"各方合计 {sum(new.values()):g} 超过 1", None, None
     step = b["change_limits"]["max_risk_step"]
-    cur_x, cur_y = float(ag.get("risk_scale", 1.0)), float(cur_alloc.get("plan", 1.0))
-    if x - cur_x > step + 1e-12 or y - cur_y > step + 1e-12:
+    cur_x = float(ag.get("risk_scale", 1.0))
+    cur = {k: cur_x if k == "default" else float(cur_alloc.get(k, 1.0)) for k in new}
+    if any(new[k] - cur[k] > step + 1e-12 for k in new):
         return False, f"单次调高超过 {step:g}", None, None
-    if math.isclose(x, cur_x) and cur_alloc and math.isclose(y, cur_y):
+    if set(new) - {"default"} <= set(cur_alloc) and all(math.isclose(new[k], cur[k]) for k in new):
         return False, "变更后与当前配置相同", None, None
     ov = copy.deepcopy(cur_overlay)
     if not math.isclose(x, cur_x):
         ov["fw_agent"] = {**{k: v for k, v in ag.items() if k not in ("change_id", "testnet_target")},
                           "risk_scale": x, "applied_at": now.isoformat(timespec="seconds")}
-    alloc = {"default": x, "plan": y, "applied_at": now.isoformat(timespec="seconds")}
-    return True, f"默认策略 × {x:g}，交易计划 × {y:g}", ov, alloc
+    keep = {"live": cur_alloc["live"]} if "live" in cur_alloc and "live" not in new else {}   # 边界没写 live：已有份额不丢（丢了会变成 1）
+    alloc = {**new, **keep, "applied_at": now.isoformat(timespec="seconds")}
+    return True, "，".join(f"{SHARES[k]} × {v:g}" for k, v in new.items()), ov, alloc
 
 
 # ------------------------------------------------------------------ v2.70 自动回退
@@ -391,21 +404,22 @@ BASELINE_KEYS = {"strategy", *PARAM_KEYS, "fw_agent", "allocation"}
 
 
 def load_baseline(path: str | Path = BASELINE_PATH, owner_uid: int = 0):
-    """你确认的基准配置（root 拥有，0644）：叠加配置的内容，另可写 allocation: {"plan": 份额}。
-    返回 (叠加配置, 计划份额或 None)。文件不存在 = 清空叠加配置，计划份额保持当前值（不会因回退调高）。"""
+    """你确认的基准配置（root 拥有，0644）：叠加配置的内容，另可写 allocation: {"plan": 份额, "live": 份额}（各自可省）。
+    返回 (叠加配置, 写明的份额)。文件不存在 = 清空叠加配置；没写的份额保持当前值（不会因回退调高）。"""
     p = Path(path)
     try:
         d = json.loads(_protected_text(p, owner_uid), object_pairs_hook=_unique)
     except FileNotFoundError:
-        return {}, None
+        return {}, {}
     if not isinstance(d, dict) or set(d) - BASELINE_KEYS:
         raise ValueError(f"基准配置只能含 {sorted(BASELINE_KEYS)}")
-    share = None
+    share = {}
     if "allocation" in d:
         al = d.pop("allocation")
-        if not isinstance(al, dict) or set(al) != {"plan"} or not 0 < _num(al["plan"], "allocation.plan") <= 1:
-            raise ValueError("基准配置的 allocation 须为 {plan: 0–1 之间的份额}")
-        share = float(al["plan"])
+        if (not isinstance(al, dict) or not al or set(al) - {"plan", "live"}
+                or not all(0 < _num(v, f"allocation.{k}") <= 1 for k, v in al.items())):
+            raise ValueError("基准配置的 allocation 只能含 plan、live，须为 0–1 之间的份额")
+        share = {k: float(v) for k, v in al.items()}
     ag = d.get("fw_agent")
     if ag is not None and (not isinstance(ag, dict) or "risk_scale" in ag and not 0 < _num(ag["risk_scale"], "risk_scale") <= 1):
         raise ValueError("基准配置的 fw_agent 无效")

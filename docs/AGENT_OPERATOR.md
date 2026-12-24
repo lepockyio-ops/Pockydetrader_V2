@@ -1,6 +1,6 @@
 # 第二步：全权运营（v2.66–v2.71 开发版）
 
-agent 在你写的**边界文件**里运营默认 bot：从候选池里选交易对、在区间内调风险系数、从你列出的取值里换参数、启用你登记过的策略，并在默认策略和交易计划之间分配风险份额（v2.69）。回撤或异常时自动退回你确认的配置并锁定第二步（v2.70）。
+agent 在你写的**边界文件**里运营默认 bot：从候选池里选交易对、在区间内调风险系数、从你列出的取值里换参数、启用你登记过的策略，并在默认策略、交易计划和临场单（v2.96，可选）之间分配风险份额。回撤或异常时自动退回你确认的配置并锁定第二步（v2.70）。
 只能用于本地模拟盘，或在边界文件里授权的那一个官方模拟盘。**默认关闭**：档位不是 2、边界文件不存在或 `enabled` 为 `false` 时，代理拒绝一切第二步变更。
 
 本页数值都是**示例值**，不是建议；边界里的每个数由你填写，代码不预设。
@@ -42,7 +42,7 @@ sudo install -o root -g root -m 0644 deploy/agent/agent-bounds.example.json /etc
 | `params` | 允许调整的键和取值列表，只能是 `fw_trade_direction`、`fw_regime`、`fw_router`、`fw_selection`；agent 按编号选 |
 | `strategies` | 可启用的策略，见下 |
 | `change_limits` | `min_interval_h` 两次变更最小间隔（小时）、`max_per_week` 7 天内最多次数（tune、strategy、allocate 合计）、`max_risk_step` 风险系数单次最大调幅、`safety_clear_min` 运行中变更前要求告警消失的分钟数 |
-| `allocation`（v2.69，可选） | `{"default": [下限, 上限], "plan": [下限, 上限]}`：默认策略和交易计划各自的风险份额区间，两边下限之和不超过 1 |
+| `allocation`（v2.69，可选） | `{"default": [下限, 上限], "plan": [下限, 上限]}`：默认策略和交易计划各自的风险份额区间，各方下限之和不超过 1。可再加 `"live": [下限, 上限]`（v2.96），让临场单也参与分配 |
 | `rollback`（v2.70） | `window_days` 回看天数、`max_dd_pct` 回撤阈值（%）、`max_sample_age_min` 权益数据和回退检查允许的最长间隔（分钟） |
 
 ### 登记策略（v2.68）
@@ -71,7 +71,7 @@ s03ft gate bounds                                   # 只读：边界摘要（�
 s03ft gate tune --pairs BTC/USDT:USDT,ETH/USDT:USDT --risk-scale 0.75 --param fw_trade_direction=2 \
     --wake-id <编号> --evidence <数据摘要> --confidence <0–1> <理由>
 s03ft gate strategy --wake-id <编号> --evidence <数据摘要> --confidence <0–1> <策略名> <理由>
-s03ft gate allocate --default-share 0.5 --plan-share 0.4 --wake-id <编号> --evidence <数据摘要> --confidence <0–1> <理由>
+s03ft gate allocate --default-share 0.5 --plan-share 0.4 [--live-share 0.1] --wake-id <编号> --evidence <数据摘要> --confidence <0–1> <理由>
 s03ft gate guard                                    # 自动回退检查（由定时器运行）
 ```
 
@@ -79,7 +79,7 @@ s03ft gate guard                                    # 自动回退检查（由�
 
 - **tune**：第一次必须指定交易对；交易对是候选池的子集且不超过 `max_pairs`；风险系数在区间内，且与当前值相差不超过 `max_risk_step`；参数编号来自 `gate bounds`；变更后与当前相同则拒绝。
 - **strategy**：策略在 `strategies` 里、通过上面的核对、当前没有持仓和挂单、已经用 tune 选过交易对、当前风险系数在区间内。换策略时清掉路由（`fw_router`），需要的话再用 tune 选。
-- **allocate**（v2.69）：两边份额都要写，各自在 `allocation` 区间内（默认策略的份额同时要在 `risk_scale` 区间内），合计不超过 1；调低不限幅度，调高每次不超过 `max_risk_step`；须先用 tune 选过交易对。默认策略的份额就是 `fw_agent.risk_scale`，变了才重载 freqtrade；交易计划的份额写进分配文件，不用重载。分配过以后，tune 调风险系数也要满足“加上交易计划份额不超过 1”。
+- **allocate**（v2.69）：边界的 `allocation` 里有几方就要写几方的份额（写了 `live` 就必须带 `--live-share`，没写就不能带），各自在 `allocation` 区间内（默认策略的份额同时要在 `risk_scale` 区间内），合计不超过 1；调低不限幅度，调高每次不超过 `max_risk_step`；须先用 tune 选过交易对。默认策略的份额就是 `fw_agent.risk_scale`，变了才重载 freqtrade；交易计划和临场单的份额写进分配文件，不用重载。分配过以后，tune 调风险系数也要满足“加上其他各方份额不超过 1”。
 - 这三种变更都受变更间隔和每周次数限制，第二步被锁定或自动回退检查超过 `max_sample_age_min` 分钟没运行时一律拒绝，`agent-hold`、总开关、监控日志过期、环境不符时拒绝；运行中变更还要求关键告警已消失 `safety_clear_min` 分钟。
 
 框架侧：叠加配置里的 `fw_agent.pairs` 生效后，**只在这些交易对上开新仓**，已有持仓照常管理到平仓。
@@ -92,6 +92,18 @@ s03ft gate guard                                    # 自动回退检查（由�
 - AgentPlan 只读这个文件，把 `plan` 份额乘到自己的风险上；`policy.json` 的各项限制照旧，两者都要满足，所以只会更严。文件不存在 = 份额 1；文件无效 = 拒绝入场。下一次入场时生效，不影响已有持仓。
 - 两个服务都以 `s03trader` 运行，AgentPlan 本来就能读这个目录，不需要额外授权。
 
+### 临场单份额（v2.96）
+
+边界文件的 `allocation` 加上 `"live": [下限, 上限]` 后，分配变成三方，合计仍不超过 1（用户决定 2026-12-24，按推荐）。不写就和以前一样只分两方。
+
+- 三方各自的上下限由你写，运营 agent 只能在范围内调整；调高每次不超过 `max_risk_step`，调低不限幅度。
+- AgentLive 把 `live` 份额乘到每单风险和临场单总在险风险上，下一次入场时生效，不影响已有持仓。
+- 分配文件里没有 `live` 时 AgentLive 按 1 计算。所以边界加上 `live` 之后，要先做一次三方 allocate，份额才会生效；在那之前 tune 会因为“合计超过 1”被拒绝。
+- 边界里去掉 `live` 之后，文件里已有的临场单份额会保留，不会自动变回 1。要恢复成 1，由你手动改分配文件。
+- 自动回退时，临场单份额取基准配置里的值；基准没写就保持当前值。临场单账户的回撤不触发这里的回退，它有自己的回退与锁定（见路线图 v2.97）。
+
+示例值：`{"default": [0.25, 0.7], "plan": [0.1, 0.4], "live": [0.05, 0.2]}`，未经数据验证。
+
 ## 自动回退（v2.70）
 
 `s03-agent-guard.timer`（每 15 分钟，示例值）运行 `s03ft gate guard`。这个接口只会收回权限，任何持有代理令牌的调用都无害。触发下面任一条件就回退（用户决定 2026-12-21）：
@@ -102,8 +114,8 @@ s03ft gate guard                                    # 自动回退检查（由�
 回退做什么：
 
 1. 写锁定标记 `/var/lib/s03-ft/agent-step2-lock.json`：之后第二步的 tune / strategy / allocate 一律拒绝，运营者也不再被唤醒；第一步切换方案和交易计划照常可用（相当于降回 1.5 步）。
-2. 叠加配置换成你确认的基准配置 `/etc/s03/agent-baseline.json`（root 拥有、0644，内容和叠加配置相同，另可写 `"allocation": {"plan": 份额}`）。没有基准配置就清空叠加配置，回到 `ft-config.json` 原样。
-3. 交易计划份额改为基准里的值；基准没写就保持当前值，不会因为回退调高。
+2. 叠加配置换成你确认的基准配置 `/etc/s03/agent-baseline.json`（root 拥有、0644，内容和叠加配置相同，另可写 `"allocation": {"plan": 份额, "live": 份额}`，两个都可省）。没有基准配置就清空叠加配置，回到 `ft-config.json` 原样。
+3. 交易计划和临场单份额改为基准里的值；基准没写就保持当前值，不会因为回退调高。
 4. 重载 freqtrade 并恢复原运行状态（复查不过就暂停新开仓）。不平仓，不动交易所止损。
 
 确认基准配置（在你认可当前配置时运行）：
@@ -132,7 +144,7 @@ s03ft agent operator-report --since 2027-01-04 --until 2027-01-11 --min-trades <
 只读监控日志（默认 `/var/lib/s03-ft/monitor/var/alerts.jsonl`）、默认 bot 交易库和交易计划交易库：
 
 - 每次生效的变更：唤醒编号、理由、依据、置信度、变更内容、生效配置哈希（与日志 `agent_operate_applied` 的 `overlay_sha` 一致）。
-- 前后对比：变更前后各取同样长的时间（不越过相邻的变更、自动回退和报告区间），比较已平仓交易的每笔 R、胜率、最大回撤；allocate 另看交易计划账户。任一边少于 `--min-trades` 笔写“样本不足”。按平仓时间归入窗口，变更后的窗口可能含变更前开的仓；对比只是描述，不代表因果。
+- 前后对比：变更前后各取同样长的时间（不越过相邻的变更、自动回退和报告区间），比较已平仓交易的每笔 R、胜率、最大回撤；allocate 另看交易计划账户，分过临场单份额时再看临场单账户（`--live-trades-db`）。任一边少于 `--min-trades` 笔写“样本不足”。按平仓时间归入窗口，变更后的窗口可能含变更前开的仓；对比只是描述，不代表因果。
 - 代理拒绝（按原因，单列与边界有关的次数）、自动回退（按原因）。
 - 基准对照：没有保持原配置的影子 bot，报告不自动回测，而是给出“用基准配置回测变更后那段时间”的命令，由验收 agent 按 [验收手册](AGENT_OPERATOR_VALIDATION.md) 运行后对照。
 
