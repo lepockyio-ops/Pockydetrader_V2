@@ -130,7 +130,7 @@ def test_risk_module_hooks(env):
         submit_id = submit(env, "lv9", pair=ETH, stop=49.3)
         assert env.s.risk_gate(ETH, "long", 0.5, NOW) == ["当日亏损熔断"]
     with patch.object(strategy, "live_risk", None):
-        assert env.s.risk_gate(ETH, "long", 0.5, NOW) == []
+        assert env.s.risk_gate(ETH, "long", 0.5, NOW)            # v2.88：模块不可用 = 拒绝
     assert submit_id
 
 

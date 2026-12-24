@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,14 +20,16 @@ from freqtrade.persistence import Trade
 
 import fw_venue as venue
 from framework_base import FrameworkStrategy, decode_plan, guarded_stop
-from s03ft import live_order as book, market
-
-try:                                     # 模块 B（v2.81）的风控接口；合并前用永远放行的桩（docs/HANDOFF.md 第 4 节）
-    from s03ft import live_risk
-except ImportError:                      # pragma: no cover - 取决于模块 B 是否已合并
-    live_risk = None
+from s03ft import live_account, live_order as book, market
 
 log = logging.getLogger(__name__)
+try:                                     # 模块 B（v2.81）的风控接口
+    from s03ft import live_risk
+except Exception:                        # noqa: BLE001 - v2.88：不可用时拒绝开新仓；策略仍要加载，才能继续管理已有持仓
+    live_risk = None
+    log.exception("AgentLive 风控模块不可用：不开新仓，已有持仓照常管理")
+
+ACCOUNT_RETRY_S = 60                     # 示例值：读账户 UID 失败后多久再试
 # 第二步的风险分配文件。临场单读其中的 live 份额（三方份额由模块 B 实现）；没有这个键或没有文件 = 1
 ALLOCATION = os.environ.get("S03_AGENT_ALLOCATION", "/var/lib/s03-ft/agent-allocation.json")
 
@@ -101,6 +104,30 @@ class AgentLive(FrameworkStrategy):
             raise ValueError("环境、交易所、合约池或总开关不允许执行")
         return b
 
+    def _check_account(self):
+        """v2.88：账户身份绑定。UID 每个进程只读一次（凭据在启动时固定），绑定文件每次重读。不通过抛 ValueError。"""
+        name = self.config["exchange"]["name"]
+        live_account.binding(name)
+        uid = getattr(self, "_account_uid", None)
+        if uid is None:
+            if time.monotonic() < getattr(self, "_account_retry", 0):
+                raise ValueError("读不到账户 UID，稍后重试")
+            self._account_retry = time.monotonic() + ACCOUNT_RETRY_S
+            try:
+                uid = live_account.fetch_uid(self.dp._exchange._api)
+            except Exception as exc:                     # noqa: BLE001 - 异常内容可能带账户信息，只留类型
+                raise ValueError(f"读不到账户 UID：{type(exc).__name__}") from None
+            self._account_uid = uid
+        live_account.verify(name, uid)
+
+    def _entry_authorization(self, pair, now):
+        """开新仓比管理持仓多两项：账户身份、风控模块可用。"""
+        b = self._authorization(pair, now)
+        if live_risk is None:
+            raise ValueError("风控模块不可用，不开新仓")
+        self._check_account()
+        return b
+
     def populate_indicators(self, dataframe, metadata):
         return dataframe
 
@@ -117,7 +144,7 @@ class AgentLive(FrameworkStrategy):
             return dataframe
         try:
             now, pair = _now(), metadata["pair"]
-            b = self._authorization(pair, now)
+            b = self._entry_authorization(pair, now)
             row = book.inspect(pair, now, b)
             if row:
                 oid, d = row
@@ -126,16 +153,16 @@ class AgentLive(FrameworkStrategy):
                 dataframe.loc[idx, ["fw_entry_price", "fw_entry_cap", "fw_stop"]] = [d["entry_price"], d["entry_price"], d["stop"]]
                 dataframe.loc[idx, "enter_long" if d["side"] > 0 else "enter_short"] = 1
         except Exception as exc:
-            log.warning("AgentLive 未生成入场信号：%s", type(exc).__name__)
+            log.warning("AgentLive 未生成入场信号：%s", str(exc)[:200] if type(exc) is ValueError else type(exc).__name__)
         return dataframe
 
     def entry_quote(self, pair, entry_tag):
         oid = _oid(entry_tag)
-        self._authorization(pair, _now())
+        self._entry_authorization(pair, _now())
         self.wallets.update(require_update=True)
         ticker = self.dp.ticker(pair)
         now = _now()
-        b = self._authorization(pair, now)
+        b = self._entry_authorization(pair, now)
         price = book.quote(ticker, pair, now)
         if not book.inspect(pair, now, b, oid=oid, price=price):
             return None
@@ -172,7 +199,7 @@ class AgentLive(FrameworkStrategy):
             return False
         oid = _oid(entry_tag)
         now = _now()
-        b = self._authorization(pair, now)
+        b = self._entry_authorization(pair, now)
         row = book.inspect(pair, now, b, oid=oid)
         if not row:
             return False
@@ -208,7 +235,7 @@ class AgentLive(FrameworkStrategy):
             if d["order_type"] == "ioc":
                 return True
             now = _now()
-            b = self._authorization(pair, now)
+            b = self._entry_authorization(pair, now)
             if not book.inspect(pair, now, b, oid=oid, pending=True):        # 到期或边界变更：记为撤单中
                 return True
             ticker = self.dp.ticker(pair)
@@ -264,9 +291,9 @@ class AgentLive(FrameworkStrategy):
                 log.error("AgentLive 对账未确认，保留占用：%s %s", pair, type(exc).__name__)
 
     def risk_gate(self, pair, side, risk_scale, now) -> list[str]:
-        """模块 B 的开仓风控；接口还没合并时放行（只在这一处）。"""
+        """模块 B 的开仓风控。v2.88 起模块不可用 = 拒绝（之前是放行）。"""
         if live_risk is None:
-            return []
+            return ["风控模块不可用"]
         return list(live_risk.allow_entry(pair, side, risk_scale, now))
 
     def take_profit_legs(self, trade):
