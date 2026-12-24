@@ -1,0 +1,23 @@
+# Vibe-Trading 研究工具（v2.91，用户决定 2026-12-24；可选，默认关闭）：装好 install.sh --with-vibe-trading、
+# s03ft lab vt-check 全部通过后，再追加到 ~/.hermes/config.yaml，把 enabled 改成 true，然后 hermes doctor。
+# 键名来自 hermesagent.com 文档（2026-12-24 查阅：mcp-config-reference、toolsets-reference）；没有在真实的 Hermes 上跑过，请核对。
+#
+# 注意：Hermes 不能按角色收窄。enabled: true 之后，你平时和这个 agent 对话时也会有这些工具；
+# S03 的定时唤醒由 s03-hermes-wake 用 --toolsets 点名，只有 s03-research 且 hermes.env 里 S03_VT_MCP=1 时才带上。
+mcp_servers:
+  vibe-trading:
+    enabled: false
+    command: /usr/local/lib/s03/s03-vt-mcp      # 经 fwresearch 的 mcp-guard 白名单代理启动，交易类工具一律拒绝
+    timeout: 300                                # 单次调用秒数（示例值，Hermes 默认也是 300）
+    connect_timeout: 120                        # 首次启动要加载因子库（示例值）
+    sampling: {enabled: false}                  # 不让它反过来调用你的模型
+    tools:
+      # 第二层：和 fwresearch/mcp_guard.py 的 DEFAULT_ALLOW 一致（tests/test_v291_vt_mcp.py 会核对）
+      include: [
+        add_goal_evidence, alpha_bench, alpha_zoo, backtest, desk_runs, factor_analysis, get_macro_series,
+        get_market_data, get_research_goal, get_run_result, list_desk_presets, list_runs, list_skills,
+        load_skill, pattern_recognition, project, read_document, read_run_artifact, read_url, run_desk,
+        search_symbol, start_research_goal, update_research_goal_status, web_search
+      ]
+      resources: false
+      prompts: false

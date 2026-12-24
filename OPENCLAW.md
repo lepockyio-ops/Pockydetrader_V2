@@ -56,5 +56,6 @@ sudo -u openclaw s03ft doctor                   # 全部 ✓ 后，日常运维�
 ## 研究前端（v2.1 起；v2.2 已实测）
 
 - 研究 agent 用 `s03ft lab …` 登记想法、筛因子、做统计检验；批准想法（`approved`）只能由你在终端执行，`s03ft lab` 会拒绝。
-- v2.41 删除 Vibe-Trading 与 BlockBeats 的 MCP 服务器（用户决定 2026-12-11）：配置片段不再有 `mcp.servers`，研究 agent 没有外部工具。
-  已部署的服务器上，把你 OpenClaw 主配置里的 `mcp.servers["vibe-trading"]` / `["blockbeats"]` 和各 agent 的 `vibe-trading__*`、`blockbeats__*` 规则删掉。
+- v2.91 恢复 Vibe-Trading 研究工具（用户决定 2026-12-24）：只给 `s03-research`，经 `mcp-guard` 放行 24 个研究工具，默认 `enabled: false`。
+  启用步骤见 [docs/RESEARCH_LAB.md](docs/RESEARCH_LAB.md#接入-vibe-trading-研究工具v291)。
+- BlockBeats 仍是删除状态（v2.41）：主配置里如果还有 `mcp.servers["blockbeats"]` 和 `blockbeats__*` 规则，删掉。

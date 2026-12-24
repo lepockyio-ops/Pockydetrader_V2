@@ -887,6 +887,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "vt-check":                              # v2.91：Vibe-Trading 安装自检、MCP 白名单代理
+        from fwresearch.vtcheck import main as vt_main
+
+        return vt_main(argv[1:])
+    if argv and argv[0] == "mcp-guard":
+        from fwresearch.mcp_guard import main as guard_main
+
+        return guard_main(argv[1:])
     a = build_parser().parse_args(argv)
     try:
         return a.fn(a)

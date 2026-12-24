@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # S-03 freqtrade 一键部署（以 root 在你的 Linux 服务器上运行；可重复运行，不会覆盖已有的密钥与配置）。
 #
-#   sudo bash deploy/install.sh [--agent openclaw|hermes] [--agent-user <用户>] [--with-news] [--prefix /tmp/fakeroot]
+#   sudo bash deploy/install.sh [--agent openclaw|hermes] [--agent-user <用户>] [--with-news] [--with-vibe-trading] [--prefix /tmp/fakeroot]
 #
 # 做的事：建用户与目录 → 安装 freqtrade 2026.11 与 s03ft → 生成配置与随机 token（只在文件不存在时）
 #        → 安装 systemd、sudoers、小工具 → 放置 agent 的规则、角色模板与技能（默认 Hermes） → enable 定时器 → 自检
 # 不做的事：不填交易所 API Key、不启动 freqtrade、不改 dry_run、不修改你的 Hermes / OpenClaw 主配置。
 # --with-news：启用新闻采集（Odaily 每 5 分钟；存档 + 按币种的事件守卫，只收紧）和 EQN 事件触发扫描。都不需要密钥。
-# v2.41（用户决定 2026-12-11）：删除 --with-vibe-trading 与 --with-blockbeats（Vibe-Trading、BlockBeats 不再接入）。
+# --with-vibe-trading（v2.91 恢复，用户决定 2026-12-24）：另建 /opt/s03/vt-venv 安装 Vibe-Trading，给 s03-research 找想法用；经 mcp-guard 白名单代理，
+#   没有交易类工具。只安装不启用：agent 配置里的 enabled 由你改。--with-blockbeats 已在 v2.41 删除。
 # --agent hermes（默认，v2.43 起）：Hermes Agent，主 agent 只调度，4 个角色各由一个子 agent 完成；--agent openclaw：OpenClaw 的 4 个独立 agent。
 #   唤醒改为 s03-hermes-wake（systemd drop-in），告警走文件队列 /var/lib/s03-agent-alerts；不修改你的 Hermes 主配置，
 #   配置片段放在 /etc/s03/hermes-templates/。--openclaw-user 是 --agent-user 的旧写法，仍可用。
@@ -21,13 +22,16 @@ OC_USER=""
 AGENT="hermes"                                 # v2.43（用户决定 2026-12-12）：默认改为 Hermes；OpenClaw 用 --agent openclaw
 PREFIX=""
 WITH_NEWS=0
+WITH_VT=0
+VT_VERSION="0.1.21"                            # 固定版本；升级前先跑 s03ft lab vt-check 核对工具名单
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --openclaw-user|--agent-user) OC_USER="$2"; shift 2 ;;
     --agent) AGENT="$2"; shift 2 ;;
     --prefix) PREFIX="${2%/}"; shift 2 ;;
     --with-news) WITH_NEWS=1; shift ;;
-    --with-vibe-trading|--with-blockbeats) echo "$1 已在 v2.41 删除（Vibe-Trading、BlockBeats 不再接入）"; exit 2 ;;
+    --with-vibe-trading) WITH_VT=1; shift ;;
+    --with-blockbeats) echo "$1 已在 v2.41 删除（BlockBeats 不再接入）"; exit 2 ;;
     *) echo "未知参数：$1"; exit 2 ;;
   esac
 done
@@ -115,6 +119,11 @@ if ! fake; then
   /opt/s03/venv/bin/pip install -q --upgrade pip
   /opt/s03/venv/bin/pip install -q -e "/opt/s03/ft-s03[trade,reports]"
   ln -sf /opt/s03/venv/bin/s03ft /usr/local/bin/s03ft
+  if [[ $WITH_VT == 1 ]]; then                   # v2.91：独立虚拟环境，不和框架装在一起（约 1 GB）
+    [[ -x /opt/s03/vt-venv/bin/python ]] || "$PY" -m venv /opt/s03/vt-venv
+    /opt/s03/vt-venv/bin/pip install -q --upgrade pip
+    /opt/s03/vt-venv/bin/pip install -q "vibe-trading-ai==$VT_VERSION"
+  fi
   chown -R root:root /opt/s03 && chmod -R go-w /opt/s03
 fi
 
@@ -164,7 +173,9 @@ if newfile "$E/openclaw-gate.env"; then
   own "$OC_USER:$OC_GROUP" "$E/openclaw" "$E/openclaw/gate.token"; chmod 0400 "$E/openclaw/gate.token"
 fi
 if newfile "$E/heartbeat.env"; then install -m 0600 "$SRC/deploy/env/heartbeat.env.example" "$E/heartbeat.env"; fi
+if [[ $WITH_VT == 1 ]] && newfile "$E/vibe-trading.env"; then install -m 0640 "$SRC/deploy/env/vibe-trading.env.example" "$E/vibe-trading.env"; fi
 chmod 0600 "$E"/*.env 2>/dev/null || true
+if [[ -e "$E/vibe-trading.env" ]]; then chmod 0640 "$E/vibe-trading.env"; own "root:$OC_GROUP" "$E/vibe-trading.env"; fi   # agent 账号启动 MCP 时要读；只放大模型配置
 
 say "4/8 工作目录（复盘收件箱、研究副本）"
 install -d -m 0750 "$R/srv/s03-review" "$R/srv/s03-research" "$R/srv/s03-research/research/lab"
@@ -179,16 +190,15 @@ fake || chown -R "$OC_USER:$OC_GROUP" /srv/s03-research
 
 say "5/8 小工具、systemd 服务、sudoers"
 install -D -m 0755 "$SRC/deploy/bin/s03-gate"       "$R/usr/local/bin/s03-gate"
-for b in s03-hook s03-ft-export s03-heartbeat; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
-rm -f "$R/usr/local/lib/s03/s03-vt-mcp" "$R/usr/local/lib/s03/s03-bb-mcp" "$R/usr/local/lib/s03/s03-install-blockbeats-mcp"   # v2.41 删除
+for b in s03-hook s03-ft-export s03-heartbeat s03-vt-mcp; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
+rm -f "$R/usr/local/lib/s03/s03-bb-mcp" "$R/usr/local/lib/s03/s03-install-blockbeats-mcp"   # v2.41 删除
 install -d "$R/etc/systemd/system" && install -m 0644 "$SRC"/deploy/systemd/* "$R/etc/systemd/system/"
 # v2.37：官方事件日历已删除，升级时停用并移除旧的 s03-events 服务（/etc/s03/events.env 与 /var/lib/s03-events/events.json 留给你自己删）
 if [[ -e "$R/etc/systemd/system/s03-events.timer" || -e "$R/etc/systemd/system/s03-events.service" ]]; then
   fake || systemctl disable --now s03-events.timer s03-events.service 2>/dev/null || true
   rm -f "$R/etc/systemd/system/s03-events.timer" "$R/etc/systemd/system/s03-events.service"
 fi
-# v2.41：BlockBeats 数据快照已删除，同样停用并移除 s03-news-data（/etc/s03/blockbeats.env、vibe-trading.env、
-#        /opt/s03/vt-venv、/opt/s03/bb-mcp 留给你自己删）
+# v2.41：BlockBeats 数据快照已删除，同样停用并移除 s03-news-data（/etc/s03/blockbeats.env、/opt/s03/bb-mcp 留给你自己删）
 if [[ -e "$R/etc/systemd/system/s03-news-data.timer" || -e "$R/etc/systemd/system/s03-news-data.service" ]]; then
   fake || systemctl disable --now s03-news-data.timer s03-news-data.service 2>/dev/null || true
   rm -f "$R/etc/systemd/system/s03-news-data.timer" "$R/etc/systemd/system/s03-news-data.service"
@@ -241,8 +251,8 @@ else
     for sk in "$W/$a/skills"/*; do install -D -m 0644 "$sk/SKILL.md" "$R/usr/local/share/s03/hermes-skills/$(basename "$sk")/SKILL.md"; done
   done
   install -d -m 0750 "$R/etc/s03/hermes-templates"
-  install -m 0640 "$H/config.s03.yaml" "$R/etc/s03/hermes-templates/"
-  own "root:$OC_GROUP" "$R/etc/s03/hermes-templates" "$R/etc/s03/hermes-templates/config.s03.yaml"
+  install -m 0640 "$H/config.s03.yaml" "$H/config.vibe-trading.yaml" "$R/etc/s03/hermes-templates/"
+  own "root:$OC_GROUP" "$R/etc/s03/hermes-templates" "$R/etc/s03/hermes-templates/config.s03.yaml" "$R/etc/s03/hermes-templates/config.vibe-trading.yaml"
   if newfile "$E/hermes.env"; then
     # v2.44：用这个账号已经装好的 hermes（绝对路径，systemd 的 PATH 里没有 ~/.local/bin）和它当前的 profile
     sed "s#^S03_HERMES_BIN=.*#S03_HERMES_BIN=$HERMES_BIN#" "$H/hermes.env.example" > "$E/hermes.env"
@@ -310,6 +320,10 @@ fi
 
 say "8/8 自检"
 if ! fake; then sudo -u "$OC_USER" /usr/local/bin/s03ft doctor || true; fi
+if ! fake && [[ $WITH_VT == 1 ]]; then
+  ( cd /srv/s03-research && sudo -u "$OC_USER" env VIBE_TRADING_HOME=/srv/s03-research/.vibe-trading PYTHONPATH=/opt/s03/ft-s03 \
+      /opt/s03/venv/bin/python -P -m fwresearch vt-check ) || echo "Vibe-Trading 自检未通过：看上面 ok=false 的项，先不要启用。说明见 docs/RESEARCH_LAB.md"
+fi
 
 cat <<EOF
 
