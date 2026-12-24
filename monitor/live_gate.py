@@ -7,11 +7,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "user_data" / "strategies"))
 import fw_venue as venue  # noqa: E402
-from s03ft import live_order as book  # noqa: E402
+from s03ft import live_account, live_order as book  # noqa: E402
 
 try:                                                     # 模块 B（v2.81）的风控状态，只读
     from s03ft import live_risk  # noqa: E402
-except ImportError:                                      # pragma: no cover
+except Exception:                                        # noqa: BLE001 - v2.88：不可用时拒绝提交新单，其他功能照常
     live_risk = None
 
 FIELDS = {
@@ -37,11 +37,16 @@ class LiveGate:
                 and show.get("strategy_version") == venue.testnet_version(target, {}, paused=True)
                 and show.get("force_entry_enable") is False and show.get("stoploss_on_exchange") is True)
 
+    @staticmethod
+    def entry_problem(exchange) -> str | None:
+        """v2.88：AgentLive 一定会拒绝开新仓的原因（离线可知的部分），提交时提前拒绝。"""
+        return "风控模块不可用，不开新仓" if live_risk is None else live_account.problem(exchange)
+
     def status(self, now) -> dict:
         """只读：开仓为何被拦、活动单、待执行请求、持续异常、执行库与 freqtrade 未平仓交易的差异。"""
         out = {"entry_blocked": None}
         try:
-            book.policy(now)
+            out["entry_blocked"] = self.entry_problem(book.policy(now)["exchange"])
         except (ValueError, OSError, KeyError) as e:
             out["entry_blocked"] = str(e)[:200] if isinstance(e, ValueError) else f"无法读取：{type(e).__name__}"
         if live_risk is not None:
@@ -94,6 +99,9 @@ class LiveGate:
                     self.journal.write("agent_live_manage", order_id=got["id"], kind=got["kind"], seq=got.get("seq"),
                                        duplicate=got["duplicate"])
                     return {"ok": True, "state": "filled", **got}
+                why = self.entry_problem(b["exchange"])
+                if why:
+                    raise ValueError(why)
                 result = book.submit(body["decision_id"], body["wake_id"], now, b)
             self.journal.write("agent_live_" + op, order_id=result["id"], state=result["state"])
             return {"ok": True, **result}

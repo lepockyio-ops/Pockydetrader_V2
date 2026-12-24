@@ -209,6 +209,12 @@ def _order(entry: dict) -> dict:
             "stop": float(d["stop"]), "risk_scale": float(d["risk_scale"]), "confidence": float(d["confidence"])}
 
 
+def bounds_changed_at() -> datetime:
+    """边界文件最后一次改动的时间。用 ctime：改内容、换文件都会更新，保留旧 mtime 的复制也瞒不过。"""
+    info = (Path(live.LIVE_DIR) / "bounds.json").stat()
+    return datetime.fromtimestamp(max(info.st_mtime, info.st_ctime), UTC)
+
+
 def submit(decision_id: str, wake_id: str, now: datetime, b: dict) -> dict:
     """按编号从影子账本读出已接受的开仓决定，写成一份待执行单。"""
     with closing(sqlite3.connect(Path(shadow_db()).as_uri() + "?mode=ro", uri=True)) as con:
@@ -221,6 +227,10 @@ def submit(decision_id: str, wake_id: str, now: datetime, b: dict) -> dict:
     if d["pair"] not in {p for ps in b["pair_pool"].values() for p in ps} or d["risk_scale"] > b["max_risk_scale"] \
             or d["order_type"] not in b["order_types"]:
         raise ValueError("决定已不在当前边界内")
+    raw = entry["decision"]                      # v2.88：影子核对过的其余边界，提交时再核对一次
+    if ("long" if d["side"] > 0 else "short") not in b["directions"] or d["confidence"] < b["min_confidence"] \
+            or raw["expected_hold_days"] > b["max_hold_days"]:
+        raise ValueError("决定的方向、信心或持有天数已不在当前边界内")
     window = timedelta(minutes=b["limit_valid_min"]) if d["order_type"] == "limit" else timedelta(seconds=IOC_WINDOW_S)
     expires = _stamp(decided + window)
     src = {"entry": entry, "entry_hash": market._hash(entry), "order": d}
@@ -231,6 +241,8 @@ def submit(decision_id: str, wake_id: str, now: datetime, b: dict) -> dict:
         if old:
             _read(old)
             return {"id": decision_id, "state": old["state"], "duplicate": True}
+        if bounds_changed_at() >= decided:       # v2.88：滑点、冷却等没法事后重算，决定之后边界动过就整份作废
+            raise ValueError("边界在这份决定之后改过，等下一次决定")
         if expires <= at:
             raise ValueError("决定已过期")
         if db.execute("SELECT count(*) FROM orders WHERE submitted>=?", (at[:10],)).fetchone()[0] >= b["max_new_per_day"]:

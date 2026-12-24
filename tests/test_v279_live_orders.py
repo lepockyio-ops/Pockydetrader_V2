@@ -15,7 +15,7 @@ import pytest
 from freqtrade.enums import RunMode, State
 from freqtrade.rpc.rpc import RPC
 
-from s03ft import cli, live, live_order as book, live_preflight, testnet
+from s03ft import cli, live, live_account, live_order as book, live_preflight, testnet
 from test_v277_live import BTC, ETH, NOW as DECIDED, bounds, enter, write_bars
 
 BASE = Path(__file__).resolve().parents[1]
@@ -27,6 +27,8 @@ import live_gate  # noqa: E402
 
 pytestmark = pytest.mark.real_defaults
 NOW = DECIDED + timedelta(minutes=1)
+UID, PLAN_UID = "1001", "1002"                          # 假的账户编号（v2.88 账户绑定）
+ALLOW = NS(allow_entry=lambda *a: [], allow_manage=lambda *a: [])
 
 
 def save(path, data):
@@ -49,6 +51,7 @@ def bot(name, ticker, frame):
               _exchange=NS(_api=testnet.offline_api(ex), _api_async=testnet.offline_api(ex), _exchange_ws=None),
               ticker=lambda pair: ticker, get_analyzed_dataframe=lambda *a: (frame, None),
               get_pair_dataframe=lambda *a, **kw: pd.DataFrame())
+    s.dp._exchange._api.fetch_accounts = lambda: [{"id": UID, "info": {"uid": UID}}]
     s.wallets = NS(get_total_stake_amount=lambda: 10000, update=Mock(), get_all_positions=lambda: {})
     s.order_types = s.config["order_types"]
     s.bot_start()
@@ -70,8 +73,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(live, "LIVE_DB", str(root / "shadow.sqlite"))
     monkeypatch.setattr(live, "OWNER_UID", os.getuid())
     monkeypatch.setattr(strategy, "_now", lambda: NOW)
-    if hasattr(strategy, "live_risk"):                 # v2.80 起接模块 B 的风控；这里单测执行库，风控另测
-        monkeypatch.setattr(strategy, "live_risk", None)
+    # 模块 B 的风控另测，这里用放行的假模块（v2.88 起模块不可用 = 拒绝开仓）
+    monkeypatch.setattr(strategy, "live_risk", ALLOW)
+    monkeypatch.setattr(book, "bounds_changed_at", lambda: DECIDED - timedelta(days=1))
     clock = Mock()
     clock.now.return_value = NOW
     monkeypatch.setattr(live_gate, "datetime", clock)
@@ -84,8 +88,13 @@ def env(tmp_path, monkeypatch):
     b = bounds(mode="testnet", pair_pool={"crypto": [BTC, ETH]})
     save(admin / "bounds.json", b)
     (admin / "agent-level").write_text("3", "utf-8")
+    (admin / "account.key").write_text("k" * 40, "utf-8")
+    os.chmod(admin / "account.key", 0o640)
+    save(admin / "account.json", {"exchange": "okx", "account": live_account.fingerprint("okx", UID),
+                                  "forbidden": [live_account.fingerprint("okx", PLAN_UID)]})
     for f in admin.iterdir():
-        os.chmod(f, 0o644)
+        if f.name != "account.key":
+            os.chmod(f, 0o644)
     book.init_book()
     ticker = {"symbol": BTC, "last": 100.1, "timestamp": NOW.timestamp() * 1000}
     frame = pd.DataFrame([dict(date=pd.Timestamp(NOW).floor("1min"), open=100., high=100.2, low=99.9, close=100.1,

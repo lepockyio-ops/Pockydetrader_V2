@@ -64,7 +64,7 @@ def test_trader_role_doc_describes_new_fields():
 # ------------------------------------------------------------------ 2 status 中文摘要
 def test_status_text_summary(env, monkeypatch):
     import live_gate
-    monkeypatch.setattr(live_gate, "live_risk", None)                  # 风控另测（test_status_text_risk_lines）
+    monkeypatch.setattr(live_gate, "live_risk", NS(status=lambda now: {"risk": {}}))                  # 风控另测（test_status_text_risk_lines）
     oid, pid, t = filled(env)
     cfg = env.rpc.get.return_value
     env.rpc.get.side_effect = lambda ep: [] if ep == "status" else cfg
