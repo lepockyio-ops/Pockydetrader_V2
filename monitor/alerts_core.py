@@ -47,7 +47,7 @@ class AlertConfig:
     cooldown_s: int = 15 * 60             # 同一标的、同一规则 15 分钟内只告警一次
     crit_cooldown_s: int = 5 * 60
     max_llm_per_hour: int = 6             # 每小时最多转给 OpenClaw 6 次；critical 不占额度
-    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "live_book_stuck", "ft_status_stale",
+    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "live_book_stuck", "live_entry_recovered", "ft_status_stale",
                                       "bot_stopped", "news_guard_stale",
                                       "funding_extreme", "ref_deviation", "feed_stale")
 
@@ -134,6 +134,7 @@ class AlertEngine:
         self.clock = clock
         self.stats: dict[str, _CoinStats] = {}
         self._last_fire: dict[tuple[str, str], float] = {}
+        self._lost_seen: set[str] = set()                      # v2.93：已报过的答复丢失入场
         self._llm_times: deque[float] = deque()
 
     def _st(self, coin: str) -> _CoinStats:
@@ -304,6 +305,24 @@ class AlertEngine:
             out += self._emit(Alert(i["pair"], "live_book_stuck", SEV_CRIT, i["age_s"], self.cfg.live_book_grace_s, now,
                                     f"临场单 {i['id']}：{self.LIVE_BOOK_TEXT.get(i['kind'], i['kind'])}，已 {int(i['age_s'])} 秒；"
                                     "用 s03ft live-order status 核对", {"order_id": i["id"], "kind": i["kind"]}))
+        return out
+
+    def check_lost_entries(self, results: list[dict], now: float | None = None) -> list[Alert]:
+        """v2.93：AgentLive 处理完一笔答复丢失的入场。每份单只报一次，不套用同标的冷却。"""
+        now = now if now is not None else self.clock()
+        if not self._on("live_entry_recovered"):
+            return []
+        from s03ft import live_order
+        out = []
+        for r in results:
+            if r["id"] in self._lost_seen:
+                continue
+            self._lost_seen.add(r["id"])
+            sev = SEV_CRIT if live_order.LOST_RESULTS[r["event"]] == "closed" else SEV_WARN
+            out.append(Alert(r["pair"], "live_entry_recovered", sev, r.get("gross_pnl"), None, now,
+                             f"临场单 {r['id']} 的入场答复丢失：{live_order.LOST_TEXT[r['event']]}"
+                             + ("。今天（UTC）不再开新仓" if r["event"] == "closed" else ""),
+                             {"order_id": r["id"], "kind": r["event"]}))
         return out
 
     def check_positions(self, positions: list[PositionView], now: float | None = None) -> list[Alert]:

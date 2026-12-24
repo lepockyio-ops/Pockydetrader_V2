@@ -1,4 +1,4 @@
-# 第三阶段模块 A：临场单执行（v2.79–v2.88 开发版）
+# 第三阶段模块 A：临场单执行（v2.79–v2.93 开发版）
 
 v2.79 让交易员 agent 的临场决定在**独立官方模拟盘**上真正下单。没有真钱路径；是否放开真钱是路线图里关卡 3 之后、由你决定的事（v2.84）。
 用户决定 2026-12-22（7 个问题都按推荐）：新建独立实例、只认官方模拟盘、影子记录照常并行、限价和近似 IOC、仓位由框架算、
@@ -98,6 +98,28 @@ sudo -u s03trader /opt/s03/venv/bin/s03ft live-account check
 两个指纹相同就说明两套凭据是同一个账户，`check` 会拒绝。命令不联网、不读凭据；UID 不要发给 agent。
 AgentLive 每个进程读一次账户 UID（只读请求），读不到时每 60 秒（示例值，`ACCOUNT_RETRY_S`）重试，这期间不开新仓。改了密钥要重新算两个指纹。
 
+## 入场答复丢失（v2.93）
+
+用户决定 2026-12-24（4 点都同意）。freqtrade 先向交易所下单，收到答复后才写本地交易。答复丢失时单据停在已占用、本地没有交易，成交的仓位也没有止损。
+AgentLive 每轮发现这种单据就向交易所查清（`s03ft/live_recover.py`），**只撤单或平仓，不重新下单**。
+
+| 查到的结果 | 处理 | 记录 |
+|---|---|---|
+| 挂单中 | 撤单，确认零成交后释放占用 | `unfilled` |
+| 部分成交 | 先撤剩余，再平掉已成交的部分 | `closed` |
+| 全部成交 | 只减仓的市价单平掉。当天（UTC）不再开新仓，次日自动恢复 | `closed` |
+| 已成交，但仓位持续为零 | 可能已被人工平掉，只记录 | `closed_elsewhere` |
+| 连续 5 分钟（示例值，`MISSING_S`）查不到单和仓位 | 当作没有到达，释放占用 | `never_arrived` |
+| 查询失败、多张单、合约、方向、数量、价格、时间或仓位对不上，或占用超过 6 天 | 不动任何单，保留占用，监控报 `unverified` | — |
+
+- 只支持 OKX（`EXCHANGES`），其他交易所仍只告警。先核对账户绑定，账户不对时不处理。
+- freqtrade 本地已有记录的单一律不碰。撤权或暂停后仍会执行，因为只减少风险。bot 停止运行时不执行，启动后接着处理。
+- 每 10 秒（示例值，`RETRY_S`）处理一步。每步先写进执行库的 `lost_entry` 表（只追加，旧库自动补表），重启后不会重复平仓。
+- 这笔盈亏**不在** freqtrade 交易库里，模块 B 的亏损统计看不到，账户权益总开关仍能看到。`live-order status` 显示最近 7 天的结果和毛盈亏，
+  `live-order export` 的 `lost_entry` 字段有成交价和手续费；成交价不明时留空，不估算。
+- 处理完监控发一次 `live_entry_recovered`（平仓为 critical，其余为 warning）。自定义了 `rules_enabled` 的要自己加上它。
+- 超过 120 秒没处理完会先触发 `live_book_stuck`。`[auto_pause]` 含这条规则时 bot 会被暂停，**要你手动恢复**，不会次日自动恢复。
+
 ## 命令
 
 ```
@@ -136,12 +158,13 @@ s03ft live-account fingerprint|check            # v2.88：账户绑定，算指�
 
 ## 模拟盘补充用例（v2.92）
 
-超时和答复丢失、成交与撤单同时发生、重启对账的用例，以及目前的已知缺口，见[补充用例](AGENT_LIVE_ORDER_CASES.md)。
+超时和答复丢失、成交与撤单同时发生、重启对账的用例，以及剩下的缺口，见[补充用例](AGENT_LIVE_ORDER_CASES.md)。
 
 ## 给其他模块
 
 - 执行库表结构见 `s03ft/live_order.py` 的 `SCHEMA`（`orders`、`audit`、`order_history`、`entry_request`），模块 C 只读。
 - v2.85：跟随记录单独放在 `shadow_follow` / `follow_outcome`，不写进 `manage_request`（模块 C 按影子决定逐条核对那张表），库版本仍为 2，旧库首次写入时补表。
+- v2.93：答复丢失的处理记录在 `lost_entry`。这类单据的最终状态是 `cancelled` 或 `closed`，但没有 `order_history`，`live-eval` 会报“执行证据不完整”，是否单独归类由 C 决定。
 - v2.85：`s03ft live-order export`（或 `live_order.export(book, shadow, trades)`）给出逐笔配对的 JSON，字段见上面“运维改进”。
 - 框架新增钩子 `entry_risk_scale(entry_tag)`（默认 1），AgentLive 用它乘上交易员的 `risk_scale` 和风险份额。
 - 风险份额读分配文件的 `live` 键；三方份额（`default` / `plan` / `live`）的写入和熔断接口由模块 B 提供，接好前 AgentLive 只读这个键。

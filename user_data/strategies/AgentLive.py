@@ -16,11 +16,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from freqtrade.persistence import Trade
+from freqtrade.persistence import Order, Trade
 
 import fw_venue as venue
 from framework_base import FrameworkStrategy, decode_plan, guarded_stop
-from s03ft import live_account, live_order as book, market
+from s03ft import live_account, live_order as book, live_recover, market
 
 log = logging.getLogger(__name__)
 try:                                     # 模块 B（v2.81）的风控接口
@@ -121,10 +121,12 @@ class AgentLive(FrameworkStrategy):
         live_account.verify(name, uid)
 
     def _entry_authorization(self, pair, now):
-        """开新仓比管理持仓多两项：账户身份、风控模块可用。"""
+        """开新仓比管理持仓多三项：账户身份、风控模块可用、今天没有自动平过答复丢失的入场（v2.93）。"""
         b = self._authorization(pair, now)
         if live_risk is None:
             raise ValueError("风控模块不可用，不开新仓")
+        if book.lost_halted(now):
+            raise ValueError(book.LOST_HALT)
         self._check_account()
         return b
 
@@ -285,10 +287,26 @@ class AgentLive(FrameworkStrategy):
                     if pair in self.wallets.get_all_positions():
                         raise ValueError("仍有同合约仓位")
                     book.confirm_empty(oid, previous, receipt, _now())
+                elif previous is None and self.config["exchange"]["name"] in live_recover.EXCHANGES:
+                    self._recover_lost(oid, pair)
                 else:
                     log.error("AgentLive 缺少可核对的交易，保留占用：%s", pair)
             except Exception as exc:
                 log.error("AgentLive 对账未确认，保留占用：%s %s", pair, type(exc).__name__)
+
+    def _recover_lost(self, oid, pair):
+        """v2.93：占用后没有本地交易，说明入场答复丢失或请求没发出。查清后撤单或平仓，撤权后也执行。"""
+        self._check_account()                            # 账户不对时查不到单，不能当成没有下单
+        if getattr(self, "_lost", None) is None:
+            self._lost = live_recover.Recovery(self.dp._exchange, self._position,
+                                               lambda order_id: Order.order_by_id(order_id) is not None)
+        result = self._lost.step(oid, _now())
+        if result:
+            log.error("AgentLive 入场答复丢失，处理中：%s %s %s", pair, oid, result)
+
+    def _position(self, pair):
+        self.wallets.update(require_update=True)
+        return self.wallets.get_all_positions().get(pair)
 
     def risk_gate(self, pair, side, risk_scale, now) -> list[str]:
         """模块 B 的开仓风控。v2.88 起模块不可用 = 拒绝（之前是放行）。"""

@@ -131,6 +131,14 @@ CREATE TRIGGER shadow_follow_kept BEFORE DELETE ON shadow_follow BEGIN SELECT RA
 CREATE TRIGGER follow_outcome_fixed BEFORE UPDATE ON follow_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END;
 CREATE TRIGGER follow_outcome_kept BEFORE DELETE ON follow_outcome BEGIN SELECT RAISE(ABORT, '结果只能追加'); END;
 """
+# v2.93：入场答复丢失后的处理记录（s03ft/live_recover.py），只追加。同样单独放表、按需建表，库版本仍为 2。
+LOST_SCHEMA = """
+CREATE TABLE lost_entry(seq INTEGER PRIMARY KEY, id TEXT NOT NULL, at TEXT NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TRIGGER lost_entry_fixed BEFORE UPDATE ON lost_entry BEGIN SELECT RAISE(ABORT, '处理记录只能追加'); END;
+CREATE TRIGGER lost_entry_kept BEFORE DELETE ON lost_entry BEGIN SELECT RAISE(ABORT, '处理记录只能追加'); END;
+"""
+# 处理结束 → 单据的最终状态
+LOST_RESULTS = {"never_arrived": "cancelled", "unfilled": "cancelled", "closed": "closed", "closed_elsewhere": "closed"}
 
 
 def _statements(script):
@@ -138,8 +146,12 @@ def _statements(script):
         yield stmt if stmt.endswith("END") or not stmt.endswith(";") else stmt[:-1]
 
 
+def _has_table(db, name) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
 def _has_follow(db) -> bool:
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shadow_follow'").fetchone() is not None
+    return _has_table(db, "shadow_follow")
 
 
 def init_book() -> None:
@@ -147,7 +159,7 @@ def init_book() -> None:
     path = ROOT / "execution.sqlite"
     path.touch(mode=0o600, exist_ok=False)
     with closing(sqlite3.connect(path)) as db, db:
-        db.executescript(SCHEMA + MANAGE_SCHEMA + FOLLOW_SCHEMA + "PRAGMA user_version=2;")
+        db.executescript(SCHEMA + MANAGE_SCHEMA + FOLLOW_SCHEMA + LOST_SCHEMA + "PRAGMA user_version=2;")
 
 
 @contextmanager
@@ -165,6 +177,9 @@ def _write(now):
             raise ValueError("未知执行库版本")
         if not _has_follow(db):                            # v2.85 之前建的库：按需加跟随表
             for stmt in _statements(FOLLOW_SCHEMA):
+                db.execute(stmt)
+        if not _has_table(db, "lost_entry"):               # v2.93 之前建的库
+            for stmt in _statements(LOST_SCHEMA):
                 db.execute(stmt)
         at = _stamp(now)
         last = db.execute("""SELECT max(at) FROM (
@@ -245,6 +260,8 @@ def submit(decision_id: str, wake_id: str, now: datetime, b: dict) -> dict:
             raise ValueError("边界在这份决定之后改过，等下一次决定")
         if expires <= at:
             raise ValueError("决定已过期")
+        if _lost_halted(db, now):
+            raise ValueError(LOST_HALT)
         if db.execute("SELECT count(*) FROM orders WHERE submitted>=?", (at[:10],)).fetchone()[0] >= b["max_new_per_day"]:
             raise ValueError("已达 UTC 当日开仓上限")
         active = db.execute("SELECT pair,state FROM orders WHERE state IN ('waiting','claimed','cancelling','filled')").fetchall()
@@ -511,6 +528,63 @@ def sync_shadow(now: datetime) -> list[dict]:
     return done
 
 
+# ------------------------------------------------------------------ v2.93 入场答复丢失
+LOST_HALT = "今天自动平过一笔答复丢失的入场，次日（UTC）恢复开仓"
+
+
+def _lost(db, oid=None) -> list[dict]:
+    if not _has_table(db, "lost_entry"):
+        return []
+    q, args = ("WHERE id=? ", (oid,)) if oid else ("", ())
+    return [{**json.loads(r["detail"]), "id": r["id"], "at": r["at"], "event": r["event"]}
+            for r in db.execute(f"SELECT * FROM lost_entry {q}ORDER BY seq", args)]
+
+
+def _lost_halted(db, now) -> bool:
+    return any(e["event"] in ("closing", "closed") and e["at"][:10] == _stamp(now)[:10] for e in _lost(db))
+
+
+def lost_halted(now: datetime) -> bool:
+    with _ro() as db:
+        return _lost_halted(db, now)
+
+
+def _lost_row(db, oid):
+    row = db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+    if not row or row["state"] not in ("claimed", "cancelling") or _latest(db, oid):
+        raise ValueError("不是答复丢失的入场")
+    return row
+
+
+def lost_context(oid: str, now: datetime) -> dict:
+    """已占用、从没有过本地交易证据的单据：下单请求、占用时间和已有的处理记录。"""
+    with _write(now) as (db, _):
+        row = _lost_row(db, oid)
+        d = _read(row)
+        req = db.execute("SELECT amount,rate FROM entry_request WHERE id=?", (oid,)).fetchone()
+        claimed = db.execute("SELECT at FROM audit WHERE id=? AND state='claimed'", (oid,)).fetchone()
+        return {"pair": row["pair"], "side": d["side"], "amount": req["amount"], "rate": req["rate"],
+                "claimed": market._utc(claimed["at"]), "events": _lost(db, oid)}
+
+
+def lost_record(oid: str, event: str, detail: dict, now: datetime) -> None:
+    if event not in LOST_RESULTS and event not in ("found", "closing", "close_sent"):
+        raise ValueError("未知处理记录")
+    with _write(now) as (db, at):
+        row = _lost_row(db, oid)
+        db.execute("INSERT INTO lost_entry(id,at,event,detail) VALUES(?,?,?,?)", (oid, at, event, market._json(detail)))
+        if event in LOST_RESULTS:
+            _move(db, oid, LOST_RESULTS[event], at)
+
+
+def lost_results(now: datetime, within_s: float, path=None) -> list[dict]:
+    """只读：最近 within_s 秒内处理完的答复丢失入场。"""
+    with _ro(path) as db:
+        pairs = {r["id"]: r["pair"] for r in db.execute("SELECT id,pair FROM orders")}
+        return [{**e, "pair": pairs[e["id"]]} for e in _lost(db) if e["event"] in LOST_RESULTS
+                and 0 <= (now - market._utc(e["at"])).total_seconds() <= within_s]
+
+
 def issues(now: datetime, grace_s: float = STUCK_S, path=None) -> list[dict]:
     """只读：持续超过 grace_s 的异常。缺止损、撤单待核对（本地交易消失，等交易所零成交证明）、
     已占用但没有订单证据、撤单中挂单还在、管理请求或跟随平仓没人执行。"""
@@ -570,6 +644,7 @@ def export(book=None, shadow=None, trades=None) -> list[dict]:
             d = _read(row)
             orders.append((dict(row), d, _detail(db, row["id"]), _requests(db, row["id"]) if managed else [],
                            _follow(db, row["id"])))
+        lost = {e["id"]: e for e in _lost(db) if e["event"] in LOST_RESULTS}
     pos = _shadow_positions([o[0]["id"] for o in orders], shadow)
     tids = [o[2]["trade"] for o in orders if o[2]]
     ft, risks = {}, {}
@@ -607,7 +682,7 @@ def export(book=None, shadow=None, trades=None) -> list[dict]:
                     "side": "long" if d["side"] > 0 else "short", "order_type": d["order_type"],
                     "order_price": d["entry_price"], "stop": d["stop"], "risk_scale": d["risk_scale"],
                     "submitted": row["submitted"], "state": row["state"],
-                    "last_order_phase": detail["phase"] if detail else None,
+                    "last_order_phase": detail["phase"] if detail else None, "lost_entry": lost.get(row["id"]),
                     "shadow": shadow_view, "live": live_view, "slippage_bp_vs_shadow": slip,
                     "manage": [{"kind": q["kind"], "decision_id": q["decision_id"], "outcome": q["outcome"]} for q in reqs],
                     "shadow_follow": None if follow is None else {k: follow[k] for k in
@@ -734,6 +809,10 @@ PHASE_TEXT = {"pending": "挂单中", "partial": "部分成交", "verify_cancel"
               "reduced": "已减仓", "stop_missing": "缺止损", "closed": "已平仓", "cancelled": "已撤销", None: "未取证"}
 
 
+LOST_TEXT = {"never_arrived": "没有到达交易所，已释放占用", "unfilled": "没有成交，已撤单",
+             "closed": "已成交，已自动平仓", "closed_elsewhere": "已成交，但仓位已被别处平掉"}
+
+
 def status_text(r: dict) -> str:
     """v2.86：live-order status 的中文摘要（手机上看）。完整内容用 --json。"""
     if not r.get("ok"):
@@ -763,6 +842,9 @@ def status_text(r: dict) -> str:
         lines.append(f"未执行的管理请求 {len(r['pending_requests'])} 条")
     if r.get("issues"):
         lines.append("异常：" + "；".join(f"{i['pair']} {i['kind']} {int(i['age_s'])} 秒" for i in r["issues"]))
+    for e in r.get("lost_entries") or []:
+        pnl = "" if e.get("gross_pnl") is None else f"，毛盈亏 {e['gross_pnl']:.4g} USDT"
+        lines.append(f"答复丢失的入场：{e['pair']} {e['at'][:16]} {LOST_TEXT[e['event']]}{pnl}")
     if r.get("mismatches") is None:
         lines.append("对账：" + (r.get("freqtrade") or "freqtrade 不可用"))
     elif r["mismatches"]:
