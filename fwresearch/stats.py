@@ -104,13 +104,22 @@ def sign_flip_test(r, n_perm: int = 10000, seed: int = 42) -> dict[str, Any]:
 
 
 # ======================================================================== 2. 稳不稳（移植自 validation.py）
-def _path_metrics(pnls: np.ndarray, capital: float, periods_per_year: float) -> dict[str, float]:
+DEGENERATE_STD = 1e-12           # 离散度不超过此值视为 0（上游同值），Sharpe 记为 0，不再除以一个极小数
+
+
+def _sharpe0(x: np.ndarray, periods_per_year: float) -> float:
+    sd = float(x.std())
+    return 0.0 if sd <= DEGENERATE_STD else float(x.mean() / sd * math.sqrt(periods_per_year))
+
+
+def _path_metrics(pnls: np.ndarray, capital: float, periods_per_year: float) -> dict[str, float] | None:
+    """权益曾经不为正时返回 None：此后的百分比收益没有意义（v2.89，上游 d5a0c475）。"""
     equity = np.concatenate(([capital], capital + np.cumsum(pnls)))
-    prev = equity[:-1]
-    rets = np.where(prev != 0, np.diff(equity) / np.where(prev != 0, prev, 1.0), 0.0) if len(equity) > 1 else np.zeros(1)
-    sharpe = float(rets.mean() / (rets.std() + 1e-10) * math.sqrt(periods_per_year))
+    if not np.isfinite(equity).all() or (equity <= 0).any():
+        return None
+    sharpe = _sharpe0(np.diff(equity) / equity[:-1], periods_per_year)
     peak = np.maximum.accumulate(equity)
-    return {"sharpe": sharpe, "max_dd": float(((equity - peak) / np.where(peak > 0, peak, 1.0)).min())}
+    return {"sharpe": sharpe, "max_dd": float(((equity - peak) / peak).min())}
 
 
 def monte_carlo_permutation(r, risk_fraction: float = 0.005, n_sim: int = 1000, seed: int = 42,
@@ -119,13 +128,19 @@ def monte_carlo_permutation(r, risk_fraction: float = 0.005, n_sim: int = 1000, 
     盈亏单位：每笔 R × 单笔风险比例，初始资金 = 1。注意：它检验的是回撤路径，不检验平均优势。"""
     v = _clean(r)
     if v.size < 3:
-        return {"error": "至少需要 3 笔交易", "p_value_sharpe": 1.0}
+        return {"error": "至少需要 3 笔交易"}
     pnls = v * risk_fraction
+    if pnls.std() <= DEGENERATE_STD:                             # 本框架加的：上游只在权益收益率完全相同时才归零
+        return {"error": "每笔结果相同，打乱顺序没有意义"}
     act = _path_metrics(pnls, 1.0, periods_per_year)
+    if act is None:
+        return {"error": "实际路径的权益曾经不为正，无法计算"}
     rng = np.random.default_rng(seed)
     sh, dd = [], []
     for _ in range(n_sim):
         m = _path_metrics(rng.permutation(pnls), 1.0, periods_per_year)
+        if m is None:
+            return {"error": "有随机路径的权益曾经不为正，无法计算"}
         sh.append(m["sharpe"])
         dd.append(m["max_dd"])
     sh_a, dd_a = np.array(sh), np.array(dd)
@@ -145,7 +160,7 @@ def bootstrap_sharpe_ci(returns, n_boot: int = 2000, confidence: float = 0.95, p
         return {"error": "至少需要 5 个观测"}
 
     def sh(x):
-        return float(x.mean() / (x.std() + 1e-10) * math.sqrt(periods_per_year))
+        return _sharpe0(x, periods_per_year)
 
     rng = np.random.default_rng(seed)
     boots = np.array([sh(rng.choice(v, size=v.size, replace=True)) for _ in range(n_boot)])

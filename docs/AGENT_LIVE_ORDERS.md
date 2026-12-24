@@ -1,4 +1,4 @@
-# 第三阶段模块 A：临场单执行（v2.79–v2.80 开发版）
+# 第三阶段模块 A：临场单执行（v2.79–v2.93 开发版）
 
 v2.79 让交易员 agent 的临场决定在**独立官方模拟盘**上真正下单。没有真钱路径；是否放开真钱是路线图里关卡 3 之后、由你决定的事（v2.84）。
 用户决定 2026-12-22（7 个问题都按推荐）：新建独立实例、只认官方模拟盘、影子记录照常并行、限价和近似 IOC、仓位由框架算、
@@ -27,7 +27,7 @@ v2.79 让交易员 agent 的临场决定在**独立官方模拟盘**上真正下
 | 账户风险 | 已有临场单的止损风险只算一次，加本单不超过 `max_open_risk` × 份额；未匹配的持仓、缺少交易所止损都拒绝 |
 | 次数 | 每份决定只尝试一次；当天（UTC）不超过 `max_new_per_day`，活动单不超过 `max_open`；同一合约只能一份；占用中或撤单待核对时不接受下一笔 |
 | 离场 | 止损、框架强制离场（总开关、最长持有等），以及交易员的收紧 / 减仓 / 平仓（v2.80，见下节） |
-| 风控（模块 B） | 占用前调用 `s03ft.live_risk.allow_entry`（当日亏损熔断、连续亏损冷却、单合约冷却）；模块 B 合并前这一步放行 |
+| 风控（模块 B） | 占用前调用 `s03ft.live_risk.allow_entry`（当日亏损熔断、连续亏损冷却、单合约冷却）；v2.88 起模块不可用时拒绝开新仓（之前是放行） |
 
 订单证据（`order_history`）只追加，和第 1.5 步同一套核对规则（见 [AGENT_PLAN 的订单同步与恢复](AGENT_PLAN.md#订单同步与恢复)）：
 `pending` / `partial` / `verify_cancel` / `cancelled` / `stop_missing` / `protected` / `reduced` / `closed`。
@@ -70,6 +70,56 @@ v2.79 让交易员 agent 的临场决定在**独立官方模拟盘**上真正下
 - 补了重启和部分成交的测试：已占用时重启（挂单继续跟踪；本地交易被删且交易所证明零成交才释放；交易所显示有成交则保留；完全没有证据时保留并报 `unverified`）、重启时交易已平仓、限价单部分成交后撤剩余（已成交部分有止损则为 filled，没有则报 `stop_missing`）。现有代码全部通过，没有改逻辑。
 - 不改为交易所原生 IOC：freqtrade 的挂单有效方式按实例统一设定，改了会让限价单也立即撤销，保留近似 IOC。
 
+## 下单安全（v2.88）
+
+用户决定 2026-12-24（按推荐）。共同原则：**有疑问时只拒绝开新仓，已有持仓的止损、收紧、减仓、平仓、对账照常。**
+
+| 项 | 说明 |
+|---|---|
+| 风控不可用 | `live_risk` 导入失败（任何异常）时，AgentLive 仍会启动并管理已有持仓，但不发信号、不下新单，未成交的入场挂单撤掉；临场代理拒绝提交，`live-order status` 显示原因，启动预检在日志里告警 |
+| 提交时重查边界 | 除合约池、风险系数、订单类型、次数外，再核对方向、最低信心、最长持有天数。滑点上限、冷却等无法事后重算，所以边界文件在决定之后有任何改动，这份决定就作废（按文件的修改时间和状态改变时间，取较晚的），等交易员下一次决定 |
+| 账户绑定 | 开新仓前确认当前凭据连的是你指定的账户，并且不是 AgentPlan 等其他 bot 的账户。原有的持仓核对在两边都空仓时查不出混用。目前只支持 OKX，Binance 和 Hyperliquid 一律拒绝开新仓 |
+| 暂停的三个时点 | 补测试：占用前暂停 → 不下单；挂单时暂停 → 下一次检查撤单；暂停后、撤单前成交 → 照常记录，计划止损照常交给 freqtrade 挂到交易所。暂停后已有持仓的保护和平仓照常 |
+
+### 设置账户绑定（你在服务器上操作）
+
+AgentLive 必须用独立的 OKX 子账户，不能和 AgentPlan 共用。UID 是纯数字，单纯的哈希可以被穷举，所以指纹用 HMAC，密钥由你在服务器上生成。
+
+```
+sudo sh -c 'umask 027; openssl rand -hex 32 > /etc/s03/agent-live/account.key'
+sudo chown root:s03trader /etc/s03/agent-live/account.key && sudo chmod 0640 /etc/s03/agent-live/account.key
+sudo /opt/s03/venv/bin/s03ft live-account fingerprint      # 输入 AgentLive 子账户的 UID（不回显）
+sudo /opt/s03/venv/bin/s03ft live-account fingerprint      # 输入 AgentPlan 账户的 UID
+sudo install -o root -g root -m 0644 /opt/s03/ft-s03/deploy/agent-live/account.example.json /etc/s03/agent-live/account.json
+sudo editor /etc/s03/agent-live/account.json               # account 填第一个指纹，forbidden 填第二个
+sudo -u s03trader /opt/s03/venv/bin/s03ft live-account check
+```
+
+两个指纹相同就说明两套凭据是同一个账户，`check` 会拒绝。命令不联网、不读凭据；UID 不要发给 agent。
+AgentLive 每个进程读一次账户 UID（只读请求），读不到时每 60 秒（示例值，`ACCOUNT_RETRY_S`）重试，这期间不开新仓。改了密钥要重新算两个指纹。
+
+## 入场答复丢失（v2.93）
+
+用户决定 2026-12-24（4 点都同意）。freqtrade 先向交易所下单，收到答复后才写本地交易。答复丢失时单据停在已占用、本地没有交易，成交的仓位也没有止损。
+AgentLive 每轮发现这种单据就向交易所查清（`s03ft/live_recover.py`），**只撤单或平仓，不重新下单**。
+
+| 查到的结果 | 处理 | 记录 |
+|---|---|---|
+| 挂单中 | 撤单，确认零成交后释放占用 | `unfilled` |
+| 部分成交 | 先撤剩余，再平掉已成交的部分 | `closed` |
+| 全部成交 | 只减仓的市价单平掉。当天（UTC）不再开新仓，次日自动恢复 | `closed` |
+| 已成交，但仓位持续为零 | 可能已被人工平掉，只记录 | `closed_elsewhere` |
+| 连续 5 分钟（示例值，`MISSING_S`）查不到单和仓位 | 当作没有到达，释放占用 | `never_arrived` |
+| 查询失败、多张单、合约、方向、数量、价格、时间或仓位对不上，或占用超过 6 天 | 不动任何单，保留占用，监控报 `unverified` | — |
+
+- 只支持 OKX（`EXCHANGES`），其他交易所仍只告警。先核对账户绑定，账户不对时不处理。
+- freqtrade 本地已有记录的单一律不碰。撤权或暂停后仍会执行，因为只减少风险。bot 停止运行时不执行，启动后接着处理。
+- 每 10 秒（示例值，`RETRY_S`）处理一步。每步先写进执行库的 `lost_entry` 表（只追加，旧库自动补表），重启后不会重复平仓。
+- 这笔盈亏**不在** freqtrade 交易库里，模块 B 的亏损统计看不到，账户权益总开关仍能看到。`live-order status` 显示最近 7 天的结果和毛盈亏，
+  `live-order export` 的 `lost_entry` 字段有成交价和手续费；成交价不明时留空，不估算。
+- 处理完监控发一次 `live_entry_recovered`（平仓为 critical，其余为 warning）。自定义了 `rules_enabled` 的要自己加上它。
+- 超过 120 秒没处理完会先触发 `live_book_stuck`。`[auto_pause]` 含这条规则时 bot 会被暂停，**要你手动恢复**，不会次日自动恢复。
+
 ## 命令
 
 ```
@@ -81,6 +131,7 @@ s03ft live-order cancel <单据编号>              # 撤未成交的单；已�
 s03ft live-order sync                           # v2.85：跟随影子（通常由 s03-hermes-live 调用）
 s03ft live-order status [--json]                # v2.85：只读汇总与对账；v2.86 起默认中文摘要
 s03ft live-order export                         # v2.85：逐笔导出（离线只读）
+s03ft live-account fingerprint|check            # v2.88：账户绑定，算指纹、离线检查（不联网）
 ```
 
 ## 启用步骤（你在服务器上操作，全部手动）
@@ -101,12 +152,19 @@ s03ft live-order export                         # v2.85：逐笔导出（离线�
 7. 复制 `monitor.example.toml`（v2.85 起含 `live_book` 和 `live_book_stuck`）为 `/etc/s03/agent-live/monitor.toml` 并填合约；三个单元（`s03-freqtrade-live`、`s03-ft-live-gate`、`s03-ft-live-monitor`）复制到 systemd 后手动启动，
    bot 启动后保持暂停，核对无误再解除暂停。
 
+   v2.88 起还要先按上面“设置账户绑定”写好两个文件，否则不开新仓。
+
 停用：边界 `mode` 改回 `shadow`、`enabled=false`，或 `touch /etc/s03/agent-hold`（全局暂停 agent 操作），或停掉三个单元。撤权后已有持仓的保护（止损、对账）照常。
+
+## 模拟盘补充用例（v2.92）
+
+超时和答复丢失、成交与撤单同时发生、重启对账的用例，以及剩下的缺口，见[补充用例](AGENT_LIVE_ORDER_CASES.md)。
 
 ## 给其他模块
 
 - 执行库表结构见 `s03ft/live_order.py` 的 `SCHEMA`（`orders`、`audit`、`order_history`、`entry_request`），模块 C 只读。
 - v2.85：跟随记录单独放在 `shadow_follow` / `follow_outcome`，不写进 `manage_request`（模块 C 按影子决定逐条核对那张表），库版本仍为 2，旧库首次写入时补表。
+- v2.93：答复丢失的处理记录在 `lost_entry`。这类单据的最终状态是 `cancelled` 或 `closed`，但没有 `order_history`，`live-eval` 会报“执行证据不完整”，是否单独归类由 C 决定。
 - v2.85：`s03ft live-order export`（或 `live_order.export(book, shadow, trades)`）给出逐笔配对的 JSON，字段见上面“运维改进”。
 - 框架新增钩子 `entry_risk_scale(entry_tag)`（默认 1），AgentLive 用它乘上交易员的 `risk_scale` 和风险份额。
 - 风险份额读分配文件的 `live` 键；三方份额（`default` / `plan` / `live`）的写入和熔断接口由模块 B 提供，接好前 AgentLive 只读这个键。

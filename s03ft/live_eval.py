@@ -22,7 +22,7 @@ METRICS = {
     "primary": "mean(net R), max drawdown of cumulative closed R",
     "population": "UTC [start,end), created/opened in window, closed before end",
     "order": "close time then id, simultaneous closes netted for drawdown",
-    "shadow": "realized_r including fees, no funding",
+    "shadow": "realized_r including fees, stop slippage and funding (v2.90), limit fills need trade-through",
     "freqtrade": "close_profit_abs / fw_init_risk",
     "secondary": "median,win rate,payoff,profit factor,worst,loss streak,fill rate,wakes,rejections",
     "uncertainty": "per group avg R, resample active UTC close days, 2000 draws, seed 282, central 95%",
@@ -34,20 +34,6 @@ METRICS = {
     "decision": "closed >= min_closed, mean >= min_avg_r, drawdown <= max_drawdown_r",
 }
 _SCOPE = "evaluation-core/1"
-# 已发布文件的逐字节 SHA-256（Git LF / Windows CRLF），只用于识别没有 scope 的旧凭证。
-_LEGACY = {
-    "v2.82/1": {
-        "65b31450032f3cadcd8a4fd02e5b87e29286979d9b29416c0d1974d97574c985",  # #30
-        "6aff94800c3d2ca44991f09a8e49af106f3cdf4f08ad8e933d0caa16611868fb",
-    },
-    "v2.82/2": {
-        "bcb43103a00f5bf74c9fd02f58fabe1a6e9a4410f27d3b1ff8aa171c16e51c23",  # #34
-        "764daa43f17f2f7b962a78e335b29c573feb03b701151ca507b7c3401b811c81",
-        "d25163a3af3edc99ca1db84b07175ac8e5c703f7e7133a8169e98f5f8ea4d649",  # #40
-        "84c117926f0799ea7d7bdaba39f9a51ed1043f367a117dc94acbcc4adc56d1ab",
-    },
-}
-_LEGACY_CORE = "707b199a2e7acebf9a2efcc1d0cabaf59a53370700df2c466c82630edc2ad742"
 REGISTRY = "live-eval.sqlite"
 SCHEMA = """
 CREATE TABLE journal(seq INTEGER PRIMARY KEY, event TEXT NOT NULL, digest TEXT UNIQUE NOT NULL);
@@ -146,7 +132,8 @@ def _config(raw, now):
     _require(all(Path(p).is_absolute() and Path(p).name != REGISTRY and Path(p).resolve() == Path(p)
                  for p in paths) and len(set(paths)) == len(paths), "各组须单独指定快照绝对路径")
     return {**c, "protocol": PROTOCOL, "metrics": METRICS, "fingerprint_scope": _SCOPE,
-            "evaluator_sha256": _engine_digest()}
+            "evaluator_sha256": _engine_digest(),
+            "settlement_sha256": _hash(Path(live.__file__))}      # v2.90：影子结算在 live.py，一并冻结
 
 
 def _link(previous, seq, event):
@@ -203,7 +190,7 @@ def _append(db, head, key, kind, data, now):
 
 
 def _without_id(config):
-    return {k: v for k, v in config.items() if k not in ("id", "fingerprint_scope", "evaluator_sha256")}
+    return {k: v for k, v in config.items() if k not in ("id", "fingerprint_scope", "evaluator_sha256", "settlement_sha256")}
 
 
 def register(directory, raw):
@@ -291,6 +278,9 @@ def _shadow(c, paper=None):
     types = defaultdict(Counter)
     rejected = 0
     with _snapshot(c["shadow"]) as (db, digest):
+        priced = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settlements'").fetchone():
+            priced = dict(db.execute("SELECT position_id, sum(funding_r IS NULL) FROM settlements GROUP BY position_id"))
         for w in db.execute("SELECT wake_id, at, status FROM wakes"):
             at = _time(w["at"])
             if start <= at < end:
@@ -358,6 +348,10 @@ def _shadow(c, paper=None):
     times = sorted(at for at, status in wakes.values() if status == "ok")
     gaps = [(b - a).total_seconds() / 3600 for a, b in zip([start, *times], [*times, end])]
     issues = [] if times and max(gaps) <= c["max_gap_hours"] else ["有效唤醒覆盖不足"]
+    if any(r["id"] not in priced for r in rows):
+        issues.append("有影子平仓按 v2.90 之前的口径结算")
+    if any(priced.get(r["id"]) for r in rows):
+        issues.append("有影子平仓缺资金费数据")
     counts = Counter(status for _, status in wakes.values())
     return {**_summary(rows, c, issues), "sha256": digest, "wakes": dict(counts),
             "wake_ok_rate": _ratio(counts["ok"], len(wakes)), "max_gap_hours": max(gaps),
@@ -410,8 +404,7 @@ def _trades(c, group, trades=None):
                          "r": net, "closed": closed})
     issues = ["初始风险或净盈亏无效"] if missing else []
     if group == "agent" and trades is None:
-        issues.append("缺少 orders 契约核验，仅描述交易库样本" if c["protocol"] == "v2.82/1"
-                      else "未登记执行库，仅描述交易库样本")
+        issues.append("未登记执行库，仅描述交易库样本")
     return {**_summary(rows, c, issues), "sha256": digest, "unclosed": unclosed, "missing_r_ids": sorted(missing)}
 
 
@@ -659,19 +652,10 @@ def _engine_digest():
 
 
 def _compatible(c):
-    protocol = c["protocol"]
-    metrics = METRICS
-    if protocol == "v2.82/1":
-        if "execution" in c:
-            return False
-        metrics = {k: METRICS[k] for k in ("primary", "population", "order", "shadow", "freqtrade",
-                                           "secondary", "uncertainty", "decision")}
-    if c["metrics"] != metrics:
-        return False
-    if "fingerprint_scope" in c:
-        return (protocol == PROTOCOL and c["fingerprint_scope"] == _SCOPE
-                and c["evaluator_sha256"] == _engine_digest())
-    return c["evaluator_sha256"] in _LEGACY.get(protocol, ()) and _engine_digest() == _LEGACY_CORE
+    """取样、计算口径和影子结算代码都与登记时相同才能结算。没有 fingerprint_scope 的旧凭证（v2.90 改口径以前登记）
+    一律用登记时的仓库版本结算。"""
+    return (c["protocol"] == PROTOCOL and c["metrics"] == METRICS and c.get("fingerprint_scope") == _SCOPE
+            and c["evaluator_sha256"] == _engine_digest() and c.get("settlement_sha256") == _hash(Path(live.__file__)))
 
 
 def _evaluate(c):
@@ -696,9 +680,8 @@ def _evaluate(c):
             differences[f"{left}-{right}"] = {
                 k: a[k] - b[k] if a["n"] and b["n"] else None for k in ("avg_r", "max_drawdown_r")}
     return {"groups": groups, "descriptive_deltas": differences, **extra,
-            "notes": ["同池同期独立样本，未逐笔配对。交易库不能单独证明订单来源或官方模拟环境。"
-                      if c["protocol"] == "v2.82/1" else "组间差为独立样本统计，逐笔配对仅见 execution。离线副本不能证明官方模拟环境。",
-                      "影子已扣双边费用，未计资金费。回撤仅按已平仓累计 R 计算。",
+            "notes": ["组间差为独立样本统计，逐笔配对仅见 execution。离线副本不能证明官方模拟环境。",
+                      "影子已扣双边费用、止损滑点和资金费。回撤仅按已平仓累计 R 计算。",
                       "指标结果不授权交易、切换档位或解除锁定。"]}
 
 
@@ -724,6 +707,8 @@ def run(directory, action, key=None, receipt=None):
         else:
             _require(action == ("compare" if "rule" in c else "shadow"), "必须按登记组别结算")
             _require(now >= _time(c["end"]), "评估尚未结束")
+            _require(c.get("settlement_sha256") in (None, _hash(Path(live.__file__))),
+                     "影子结算代码与登记时不同，请使用登记时的版本")
             _require(_compatible(c), "请使用登记时的评估版本")
             result, kind = _evaluate(c), "result"
         digest = _append(db, head, key, kind, result, now)
@@ -988,6 +973,7 @@ def _crosscheck(snapshots, status, exported, risk, at, exchange):
         oid for oid, o in orders.items() if o["state"] in ("waiting", "claimed", "cancelling", "filled")},
         "导出或活动单范围不符")
     managed = book.execute("PRAGMA user_version").fetchone()[0] >= 2
+    lost = {e["id"]: e for e in live_order._lost(book) if e["event"] in live_order.LOST_RESULTS}     # v2.93
     linked, pending, follows = set(), [], []
     for oid, o in orders.items():
         row = rows[oid]
@@ -1007,6 +993,7 @@ def _crosscheck(snapshots, status, exported, risk, at, exchange):
         follow = live_order._follow(book, oid)
         expected = None if not follow else {k: follow[k] for k in ("at", "shadow_status", "shadow_reason", "outcome")}
         _require(row["shadow_follow"] == expected, "跟随记录不符")
+        _require(_dump(row.get("lost_entry")) == _dump(lost.get(oid)), "答复丢失记录不符")
         if oid in active:
             current = active[oid]
             _require(all(current[k] == o[k] for k in ("pair", "state")) and current["requests"] == requests
@@ -1017,7 +1004,8 @@ def _crosscheck(snapshots, status, exported, risk, at, exchange):
                 follows.append(oid)
         trade = trades.get(detail["trade"]) if detail else None
         if trade is None:
-            _require(row["live"] is None and o["state"] not in ("filled", "closed"), "缺少成交记录")
+            # 答复丢失的入场在交易所直接平掉，本地交易库里没有这笔交易
+            _require(row["live"] is None and (o["state"] not in ("filled", "closed") or oid in lost), "缺少成交记录")
             continue
         tid = trade["id"]
         view = row["live"]

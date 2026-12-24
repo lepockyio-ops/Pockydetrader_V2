@@ -3,6 +3,8 @@
 本框架的研究前端由 `fwresearch/` 提供，hyper-trader 与 Pockydetrader 两个模板共用同一份代码。
 统计检验部分移植自 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)（MIT）；**交易逻辑、回测口径和上线门槛由本框架负责**。
 
+> v2.91（用户决定 2026-12-24）：恢复 Vibe-Trading 的 MCP 研究工具（`mcp-guard` 白名单代理、`vt-check`），默认不启用，见[接入 Vibe-Trading 研究工具](#接入-vibe-trading-研究工具v291)；因子库桥接没有恢复。
+>
 > v2.41（用户决定 2026-12-11）：删除 Vibe-Trading 接入（因子库桥接、`vt-check`、MCP 白名单代理 `mcp-guard`）和 BlockBeats 接口 / MCP / 数据快照；
 > 移植的统计检验保留；`fwresearch/blockbeats.py` 改名 `news_rules.py`，新闻守卫规则不变，周期采集只用 Odaily。
 > 下文标了版本号的 Vibe-Trading / BlockBeats 段落是当时的记录，保留作背景，其中的命令已不能用。
@@ -43,6 +45,10 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
    s03ft research plan --idea I-… --pairs BTC,ETH,SOL,BNB,HYPE --years 2022-2025 --variants base,stop_floor,cost2x
    s03ft research run --job BTC-2024-base         # 每格一条，逐笔 R 另存 research/results/trades/
    ```
+   **入场信号检验（v2.94，可选，最先跑）**：登记样本外起点后先看入场时机有没有用，见下文“入场信号检验”：
+   ```bash
+   s03ft research entry-signal --idea I-20261028-001
+   ```
    **预验证（v2.75，组合回测之前）**：先登记样本外起点，再跑 MCPT、参数平原、滚动前推（只用开发段，见下文“预验证关卡”）：
    ```bash
    s03ft research prevalidate --idea I-20261028-001          # 默认三项全跑；--checks plateau,walk_forward 可只跑快的两项
@@ -71,13 +77,33 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
 | 滚动分段（5 段） | 优势是否集中在某一段行情 | 期望 R > 0 的段数占比 ≥ 60% | Vibe-Trading `walk_forward_analysis`，改为逐笔 R |
 | Deflated Sharpe | 扣掉“试了很多次挑最好的”之后还剩多少 | DSR > 0.95（尝试 ≥ 2 次时才判） | Vibe-Trading `multipletesting` |
 | PBO（CSCV） | 挑出的最佳方案在样本外是否仍好于中位数 | < 0.5（方案 ≥ 2 个时报告） | Vibe-Trading `multipletesting` |
-| Monte Carlo 排列 | 回撤路径是否特殊 | 只报告，不判定 | Vibe-Trading `monte_carlo_test` |
-| Bootstrap Sharpe 区间 | 每笔 Sharpe 的不确定性 | 只报告 | Vibe-Trading `bootstrap_sharpe_ci` |
+| Monte Carlo 排列 | 回撤路径是否特殊 | 只报告，不判定；权益曾不为正、每笔结果相同或不足 3 笔时只给原因（v2.89） | Vibe-Trading `monte_carlo_test` |
+| Bootstrap Sharpe 区间 | 每笔 Sharpe 的不确定性 | 只报告；结果全部相同时记为 0（v2.89） | Vibe-Trading `bootstrap_sharpe_ci` |
 
 两点说明：
 
 - **Monte Carlo 排列不检验优势**：打乱交易顺序不会改变平均值，它只说明回撤路径是否偶然。所以“有没有优势”交给 Bootstrap 与符号翻转检验。
 - **尝试次数要如实记录**：DSR 的尝试次数 = 研究矩阵的方案数（不含 `cost2x` 这类压力方案）+ 想法登记簿里其他回测过的想法数。少记会让结论偏乐观。
+
+## 同等持仓对照与样本外重复使用（v2.92）
+
+用户决定 2026-12-24。`s03ft research verdict` 的报告新增两节，**只报告，不改变判定**。
+
+**同等持仓对照**回答“赚的钱是不是只因为一直拿着多单（或空单）”。对照组始终持有策略在每个交易对上的平均净仓位，不择时；
+两者按周相减，再对周差值做 Bootstrap（95%）。整段和样本外段各算一次。
+
+| 结果 | 含义 |
+|---|---|
+| 优于对照 | 入场、离场的时机有贡献 |
+| 分不出高下 | 一直持有同样的仓位可能就能得到相近结果。也可能只是样本太短，不等于策略无效 |
+| 差于对照 | 择时反而少赚 |
+
+- 单位是 R。对照计资金费（缺数据时写明），不计手续费和滑点，对策略偏严。
+- 近似：持仓期间数量不变，按周用日线开盘价估值；与真实盈亏的差额记在平仓那一周，所以策略合计等于真实 R 合计。
+- 缺日线数据、有初始风险未知的交易、不足 20 周（示例值）时不计算，只写原因。
+
+**样本外段重复使用**回答“这段数据真的没看过吗”。否掉一个想法、换个编号再登记同一段时间，单看新想法是事先登记，数据其实已经看过。
+登记时（`lab idea holdout`）和判定报告里都会列出用过这段数据的其他想法，分为登记之前和之后。只按时间段判断，不区分交易对；没有时间段的旧记录写“无法确认”。
 
 ## 研究范围（v2.73）
 
@@ -139,6 +165,29 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
 **时间点**：FRED 的历史值是修订后的最新值（不是当时公布的初值），只能在 `available_from` 之后使用；Yahoo 的复权价会随以后的
 拆股、分红整体改写；永续数据按下载时间记 manifest。SEC 财报数据往后放（季度数据在不到一年的永续样本里只有 2 到 3 个点，
 财报日期已经有 v2.30 接的 Nasdaq 日历）。
+
+## 入场信号检验（v2.94）
+
+用户决定 2026-12-24。`s03ft research entry-signal --idea <id>` 只回答一个问题：**信号出现后的涨跌，是不是比随便挑个时间入场更好？**
+不看止损、止盈、仓位和手续费。信号没用的想法可以早点放弃。**只出报告，不影响预验证和上线判定。**
+
+| 项目 | 做法 |
+|---|---|
+| 信号 | 用 freqtrade 的回测流程算出，含框架的方向、行情状态、选币过滤，不受持仓名额限制。策略里要先写好入场条件；连续多根都有信号只算第一根；下一根开盘价入场 |
+| 持有时间 | 1、3、7、14 天（示例值，`--horizons` 可改） |
+| 对照 | 同一个币、同一个方向，在整段样本内随便挑时间入场的平均收益 |
+| 随机检验 | 把全部币的信号整体循环平移一段随机时间，做 2,000 次。信号的聚集、币与币同涨同跌都保留 |
+| 多重检验 | 四个持有时间一起校正，校正后 p ≤ 0.05（示例值）才下结论 |
+| 样本要求 | 至少 30 次入场、分布在 12 个月；数据不足 180 天的币不参与（都是示例值） |
+| 样本外 | 必须先登记样本外起点。行情先截到起点之前、写进临时目录，策略读不到之后的 K 线；`--start` 晚于起点直接拒绝 |
+| 尝试次数 | 每次运行记入想法登记簿。同一组参数之后再回测，不重复计数 |
+
+- **为什么不和同一个月比**：突破类信号出现在上涨之后，同月更早的时间点吃到了这段上涨，信号却吃不到。在没有任何规律的随机行情上测试，
+  只和同月比时，突破信号几乎总是显得“差于随机”，抄底信号几乎总是显得“优于随机”。和整段比时，各类无效信号被误报为“优于”的比例不超过 5%
+  （300 组合成行情，每类）。
+- **怎么读**：“优于随机入场”只说明时机有用，还要扣成本、通过后面的关卡。“分不出高下”不等于无效，也可能是次数太少。
+  只在大行情阶段出现的信号也可能显得有用，要另看不同年份是否稳定。
+- 结果写到 `research/lab/entry-signal-<想法>-*.json|md`，并作为 `entry_signal` 证据附到想法上。
 
 ## 预验证关卡（v2.75）
 
@@ -209,7 +258,44 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
   内置 55 个 + Vibe-Trading 408 个 = 463 个因子（Vibe-Trading 因子库 v2.41 已删除）；0 个通过 FDR；15 个名义上 reversed（多重检验后不显著），14 个样本不足。
   这个结果符合预期：不到两年的数据、5 个高度相关的币，不足以支持任何因子结论。
 
-## 接入 Vibe-Trading（v2.2–v2.40，已在 v2.41 删除）
+## 接入 Vibe-Trading 研究工具（v2.91）
+
+给研究 agent（`s03-research`）找想法、粗筛用，**默认不启用**，不接交易。用户决定 2026-12-24，推翻 v2.41 的删除；代码从 v2.40 恢复，工具名单按 v0.1.21 的 76 个工具重新核对，放行 24 个。
+
+| 用途 | 放行的工具 |
+|---|---|
+| 找想法 | `web_search`、`read_url`、`read_document`、`list_skills`、`load_skill`、研究目标 4 个（`start_research_goal`、`get_research_goal`、`add_goal_evidence`、`update_research_goal_status`）、多智能体讨论 3 个（`list_desk_presets`、`run_desk`、`desk_runs`，需要大模型 Key） |
+| 行情与宏观 | `get_market_data`、`get_macro_series`（需要 FRED Key）、`search_symbol`、`pattern_recognition` |
+| 因子与粗筛回测 | `factor_analysis`、`alpha_zoo`、`alpha_bench`、`backtest`、`list_runs`、`get_run_result`、`read_run_artifact`、`project`（只读） |
+
+和 v2.40 相比：`run_swarm` 等 3 个改名为 `run_desk`、`list_desk_presets`、`desk_runs`；策略库的 3 个查询工具上游合并成了 `project`。
+没有放行：`trading_*`、`paper_*`、`project_write`、写文件类，以及财报、A 股数据、期权等其余研究工具（要加由用户决定）。
+
+**四层限制**
+
+1. `mcp-guard` 只列出并放行名单里的工具，其余请求在到达 Vibe-Trading 之前就被拒绝；交易、模拟盘、写文件、shell 类即使误加进名单也拒绝。每次调用和拒绝写入 `research/lab/mcp-audit.log`。
+2. 代理给它设 `VIBE_TRADING_DENY_TOOL_PREFIXES`：多智能体讨论在它自己的进程里调用工具，不经过代理，所以在它那边也拦掉交易和模拟盘工具；环境文件里也打不开 shell 工具。
+3. 子进程只拿到白名单环境变量，交易所、钱包、券商相关的变量一律过滤。
+4. agent 配置里再列一次同样的名单。OpenClaw 只有 `s03-research` 能用；Hermes 的唤醒只有 `s03-research` 且 `S03_VT_MCP=1` 才带上，但**启用后你平时和这个 agent 对话时也会有这些工具**（Hermes 不能按角色收窄）。
+
+**启用步骤**（由你在服务器上做；会升级框架，8 周测试结束前不要做）
+
+```bash
+sudo bash deploy/install.sh --with-vibe-trading   # 建 /opt/s03/vt-venv（约 1 GB），装 vibe-trading-ai==0.1.21，最后自动自检
+sudo editor /etc/s03/vibe-trading.env             # 可选：大模型 Key、FRED Key；agent 账号能读，不要放交易所密钥
+s03ft lab vt-check                                # 全部 ok 才继续
+```
+
+- Hermes：把 `/etc/s03/hermes-templates/config.vibe-trading.yaml` 追加到 `~/.hermes/config.yaml`，`enabled` 改成 `true`，运行 `hermes doctor`；要在唤醒研究任务时使用，再把 `/etc/s03/hermes.env` 的 `S03_VT_MCP` 改成 `1`。
+- OpenClaw：合并 `openclaw.s03.json5` 里 `mcp` 一段，`enabled` 改成 `true`，运行 `openclaw doctor`。
+- 停用：`enabled` 改回 `false`。
+
+**使用限制**：它的回测按“下一根开盘调仓”成交、不模拟止损单，行情是 OKX 现货、日线按 UTC+8 切日，所以只用于找想法，不能作为上线证据。`backtest` 会运行 agent 写的 Python 代码，权限等于 agent 账号。
+
+**验证记录（2026-12-24，v0.1.21，开发机）**：`vt-check` 全部通过：握手成功，24 个工具都在；`trading_account` 被拒；`alpha_zoo` 可用（478 个因子加载成功）；上游自己的拒绝名单生效；注入的假密钥没有传过去。
+没有验证：真实的 Hermes / OpenClaw 上的配置、配了大模型之后的 `run_desk`、服务器上的安装。
+
+## 接入 Vibe-Trading（v2.2–v2.40 的记录，v2.41 删除）
 
 ```bash
 sudo bash deploy/install.sh --with-vibe-trading   # 建 /opt/s03/vt-venv，安装 vibe-trading-ai==0.1.18 与 s03-vt-mcp
@@ -525,6 +611,7 @@ hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑
 
 | 命令 | 作用 |
 |---|---|
+| `s03ft research entry-signal --idea <id> [--start 20220101] [--horizons 1,3,7,14]` | v2.94 入场信号检验：和随机入场比较（只用样本内，只报告） |
 | `s03ft research prevalidate --idea <id> [--checks mcpt,plateau,walk_forward] [--start 20220101] [--n-perm N]` | v2.75 预验证：MCPT、参数平原、滚动前推（只用开发段）；阈值文件 `user_data/fw_prevalidate.json` 由你设定 |
 | `s03ft lab factors [--universe crypto-top|ndx100|us-perps|us-perps-long] [--coins …] [--mode auto|cross_section|time_series] [--horizon N] [--library core|alpha158|alpha101|haa|all] [--no-dup-check]` | 筛因子（v2.73 默认加密池前 30，跨币种比较；v2.74 默认做换皮检测，`--library` 加入已知因子库），输出 `research/lab/factors-<范围>-*.json|md` |
 | `s03ft lab universe fetch|import|show` | v2.73：纳斯达克 100 成分股快照 |

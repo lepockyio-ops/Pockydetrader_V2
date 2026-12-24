@@ -162,6 +162,34 @@ class Validation(unittest.TestCase):
                 self.assertFalse(ev.collect("okx", self.bundle)["ok"])
                 (self.bundle / (name + ".json")).write_bytes(raw)
 
+    def test_lost_entry_closed_without_local_trade(self):
+        """v2.93：答复丢失后自动平仓的单据没有本地交易。有处理记录才接受，导出缺这条记录就拒绝。"""
+        s = self.study(export=True)
+        with closing(sqlite3.connect(s.book)) as book, book:
+            for (name,) in book.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+                book.execute(f"DROP TRIGGER {name}")
+            book.execute("DELETE FROM order_history")
+            book.executescript(live_order.LOST_SCHEMA)
+        s.sql("DELETE FROM trades", path=s.agent)
+        s.sql("ALTER TABLE trades ADD COLUMN exit_reason TEXT", path=s.agent)
+
+        def crosscheck(change=lambda row: None):
+            rows = live_order.export(s.book, s.shadow, s.agent)
+            change(rows[0])
+            account = dict(errors=[], killed=False, halt=None, streak_until=None)
+            status = dict(orders=[], pending_requests=[], pending_follow=[], issues=[], mismatches=[],
+                          risk=dict(account, set=True, pair_cooldowns={}))
+            risk = dict(risk={"enabled": True}, account=account, closed_trades=0, pair_cooldowns={})
+            with ev._snapshot(str(s.book)) as (b, _), ev._snapshot(str(s.agent)) as (a, _), ev._snapshot(str(s.shadow)) as (p, _):
+                return ev._crosscheck({"execution": b, "agent": a, "shadow": p}, status, dict(rows=rows), risk,
+                                      datetime(2027, 1, 2, 2, tzinfo=UTC), "okx")
+        with self.assertRaisesRegex(ValueError, "缺少成交记录"):
+            crosscheck()
+        s.sql("INSERT INTO lost_entry(id,at,event,detail) VALUES ('abcdef123456','2027-01-01T01:00:00Z','closed','{}')", path=s.book)
+        self.assertEqual(crosscheck()[0]["order_without_trade"], 0)
+        with self.assertRaisesRegex(ValueError, "答复丢失"):
+            crosscheck(lambda row: row.update(lost_entry=None))
+
     def test_bad_ci_or_stuck_is_failure(self):
         self.archive()
         self.change("ci", lambda d: d["payload"]["pytest"].update(validation_skipped=1))

@@ -145,7 +145,7 @@ v2.85 的跟随摘要只覆盖登记窗口内纳入评估的订单。分别列�
 | 固定文件 | payload 来源 | 交叉检查 |
 |---|---|---|
 | `order-status.json` | `live-order status --json` | 活动单、管理请求、跟随、持续异常、与未平仓交易双向对账。mismatches 为 null 表示无法对账 |
-| `order-export.json` | `live-order export` | 整份执行库的决定编号、唤醒、方向、阶段、管理和跟随，对照影子持仓及 AgentLive 交易编号、标签、价格、时间、盈亏金额和离场原因 |
+| `order-export.json` | `live-order export` | 整份执行库的决定编号、唤醒、方向、阶段、管理、跟随和答复丢失处理（v2.93），对照影子持仓及 AgentLive 交易编号、标签、价格、时间、盈亏金额和离场原因 |
 | `risk-status.json` | `live-risk status` | 只保留 ok、risk.enabled、account 的 errors/killed/halt/streak_until、closed_trades、pair_cooldowns。核对状态摘要、熔断日期和已平仓数。不要放风控配置 |
 | `ci.json` | GitHub Actions 运行元数据和该次 pytest 摘要 | 仓库、提交、运行完成且成功、全量测试、失败与错误数、验收测试实跑和跳过数 |
 

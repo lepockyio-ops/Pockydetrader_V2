@@ -29,6 +29,7 @@ STDIN_MODES = {"s03-plan-trader": ("analyze", "check"), "s03-operator": ("weekly
 MAX_PLAN_INPUT = 65536
 MAX_INPUT = {"s03-live-trader": 262144}            # v2.78：一次唤醒可能带多个交易对的快照
 TOOLSETS = "terminal,file,delegation,skills,todo"
+VT_SERVER = "vibe-trading"                         # v2.91：config.yaml 里 mcp_servers 的名字；只给 s03-research，且要 S03_VT_MCP=1
 MAX_MSG = 8000
 MAX_SEND = 3500
 
@@ -167,6 +168,9 @@ def main(argv=None, env=None, run=subprocess.run, stdin=None) -> int:
             return 1
     try:
         toolsets = "delegation" if observer or reports or planner else TOOLSETS
+        # --toolsets 点名了才会启动对应的 MCP 服务器，其他角色的唤醒不点名，拿不到这些工具
+        if role == "s03-research" and env.get("S03_VT_MCP", "").strip() == "1":
+            toolsets += "," + VT_SERVER
         r = run(hermes_cmd(env, "chat", "--oneshot", "-Q", "--toolsets", toolsets, "--query-file", "-"),
                 input=build_prompt(role, msg, role_text), capture_output=True, text=True, cwd=workdir, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:

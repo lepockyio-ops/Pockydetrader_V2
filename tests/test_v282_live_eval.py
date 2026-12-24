@@ -44,6 +44,8 @@ class Evaluation(unittest.TestCase):
         self.sql("""INSERT INTO positions VALUES (?,?,?,?,?,'limit',?,NULL,100,?,?,?,90,1,?,?,?,NULL,?,?,1,?)""",
                  (key, key, PAIR, side, status, START, START if filled else None, 100 if filled else None,
                   100 - 10 * side, int(status != "closed"), r, at, START, confidence, events))
+        if status == "closed":                      # v2.90：每次平仓有一行费用明细
+            self.sql("INSERT INTO settlements VALUES (NULL,?,?,'stop',1,100,0,0,0)", (key, at))
 
     def ft(self, group, risk="2", strategy="MartinLukPullback"):
         file = self.root / (strategy + ".py")
@@ -259,51 +261,33 @@ class Evaluation(unittest.TestCase):
             self.settle(receipt)
 
     def legacy(self, version, digest):
+        """v2.90 以前的凭证：没有 fingerprint_scope 和 settlement_sha256。"""
         c = ev._config(self.config, BEFORE)
-        del c["fingerprint_scope"]
+        del c["fingerprint_scope"], c["settlement_sha256"]
         c.update(protocol=version, evaluator_sha256=digest)
-        if version == "v2.82/1":
-            c["metrics"] = {k: v for k, v in c["metrics"].items()
-                            if k not in ("matching", "paired", "execution", "latency", "evidence")}
         with ev._registry(self.directory, write=True, create=True) as (db, _, head):
             return ev._append(db, head, "test", "register", c, BEFORE)
 
-    def test_legacy_v1_preserves_unpaired_report_and_receipt(self):
+    def test_receipts_before_v290_need_their_own_version(self):
+        """v2.90 改了影子成交口径，旧窗口（含服务器上正在跑的）不能用新代码结算，登记也不会被改动。"""
         self.position()
-        self.ft("rule")
-        self.ft("agent", "3", "AgentLive")
-        receipt = self.legacy("v2.82/1", "65b31450032f3cadcd8a4fd02e5b87e29286979d9b29416c0d1974d97574c985")
-        before = self.settle(receipt, "verify")
-        self.assertTrue(before["evaluator_compatible"])
-        self.assertFalse(ev._compatible(dict(before["registration"]["data"], execution="added")))
-        result = self.settle(receipt, "compare")
-        self.assertNotIn("execution", result)
-        self.assertIn("缺少 orders 契约核验，仅描述交易库样本", result["groups"]["agent"]["issues"])
-        self.assertEqual(self.settle(receipt, "report")["registration"], before["registration"])
-
-    def test_legacy_v2_execution_and_duplicate(self):
-        self.setup_book()
-        self.execution(first=True)
-        receipt = self.legacy(ev.PROTOCOL, "bcb43103a00f5bf74c9fd02f58fabe1a6e9a4410f27d3b1ff8aa171c16e51c23")
+        receipt = self.legacy(ev.PROTOCOL, "d25163a3af3edc99ca1db84b07175ac8e5c703f7e7133a8169e98f5f8ea4d649")     # #40
+        original = self.db.read_bytes()
+        self.assertFalse(self.settle(receipt, "verify")["evaluator_compatible"])
+        with self.assertRaisesRegex(ValueError, "评估版本"):
+            self.settle(receipt)
+        self.assertEqual(self.db.read_bytes(), original)
         with patch.object(ev, "_now", return_value=BEFORE), self.assertRaisesRegex(ValueError, "重复登记"):
             ev.register(self.directory, dict(self.config, id="copy"))
-        with patch.object(ev, "_engine_digest", return_value="changed"), self.assertRaisesRegex(ValueError, "评估版本"):
-            self.settle(receipt, "compare")
-        self.assertEqual(self.settle(receipt, "compare")["execution"]["summary"]["delta_r"]["n"], 1)
 
-    def test_known_file_hashes_are_protocol_specific(self):
+    def test_compatibility_needs_every_frozen_field(self):
         c = ev._config(self.config, BEFORE)
         self.assertEqual(c["fingerprint_scope"], "evaluation-core/1")
-        self.assertEqual(c["evaluator_sha256"], ev._LEGACY_CORE)
-        for change in (dict(fingerprint_scope=None), dict(protocol="unknown"), dict(metrics={}),
-                       dict(fingerprint_scope="unknown")):
-            self.assertFalse(ev._compatible(dict(c, **change)))
-        del c["fingerprint_scope"]
-        self.assertFalse(ev._compatible(c))
-        for digest in ev._LEGACY[ev.PROTOCOL]:
-            self.assertTrue(ev._compatible(dict(c, evaluator_sha256=digest)))
-        for digest in ev._LEGACY["v2.82/1"]:
-            self.assertFalse(ev._compatible(dict(c, evaluator_sha256=digest)))
+        self.assertTrue(ev._compatible(c))
+        for key in ("fingerprint_scope", "protocol", "metrics", "evaluator_sha256", "settlement_sha256"):
+            self.assertFalse(ev._compatible(dict(c, **{key: "unknown"})), key)
+        for key in ("fingerprint_scope", "settlement_sha256"):
+            self.assertFalse(ev._compatible({k: v for k, v in c.items() if k != key}), key)
 
     def test_unknown_file_cannot_settle_or_mutate_journal(self):
         receipt = self.legacy(ev.PROTOCOL, "0" * 64)

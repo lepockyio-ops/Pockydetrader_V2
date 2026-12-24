@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.86 开发版 · 含 v2.82 评估兼容与 v2.83 离线证据采集（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.94 开发版 · 含 v2.83 离线证据采集（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -195,8 +195,16 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.82（逐笔归因） | [临场评估协议](AGENT_LIVE_EVAL.md) 第 2 版。事前登记独立执行库快照 `execution` 后，`live-eval compare` 按决策编号、交易编号和标签核对配对净 R、入场价差、成交证据延时及管理结果。旧登记仍按原评估器结算。只读，不改交易配置。 |
 | v2.83（模块 C 模拟盘验收） | 新增 `s03ft live-eval validate` 和 `validation-report`。按交易所核验代码、离线测试、实机功能、持续运行四层材料，校验 v2.82 登记链与四份快照，区分跟随信号和实际成交。Bitget 保留未接入、未验收状态。工具只读，无交易权限。见[验收手册](AGENT_LIVE_VALIDATION.md) |
 | v2.85 开发版 | 第三阶段模块 A 改进（用户决定 2026-12-22，4 项都做）：`s03ft live-order sync` 在影子持仓结束（纸面止损、平仓、到期、撤销）后让临场单跟着处理（已成交 → 跟随记录 `shadow_follow`，AgentLive 以 `al_shadow_exit` 平仓，不混进 `manage_request`；等待 → 撤销；已占用 → 撤单中），只减少风险，撤权后也执行，`s03-hermes-live` 每次唤醒转交完后调用；`live-order status` 只读汇总开仓拦截原因、风控、活动单、未执行请求、异常和执行库与交易库的不一致；监控新增 `live_book` 配置和 `live_book_stuck` 告警（宽限 120 秒，示例值，模板加入 `[auto_pause]`）；`live-order export` 离线逐笔导出决定 ↔ 影子 ↔ 交易，含相对影子的滑点和临场 R |
-| v2.82–v2.83（模块 C 加固） | [评估协议](AGENT_LIVE_EVAL.md)兼容已知历史凭证，未结算实验用 `live-eval verify` 检查计算版本。[模拟盘验收](AGENT_LIVE_VALIDATION.md)新增 `live-eval collect`，离线核对订单状态、导出、风控、CI 和结算快照。仍需逐家实测与人工验收 |
+| v2.82–v2.83（模块 C 加固） | [评估协议](AGENT_LIVE_EVAL.md)把评估器哈希改为只覆盖计算代码，以后增加验收命令不影响已登记的窗口；用 `live-eval verify` 检查能否结算，v2.90 以前登记的窗口仍须用原版本结算。[模拟盘验收](AGENT_LIVE_VALIDATION.md)新增 `live-eval collect`，离线核对订单状态、导出、风控、CI 和结算快照。仍需逐家实测与人工验收 |
 | v2.86 开发版 | 第三阶段模块 A 加固（用户决定 2026-12-22，按推荐）：`live-order list` 和交易员输入的 `live_orders` 每份单据加 `manageable`、`issues`；`live-order status` 默认输出中文摘要（`--json` 为完整内容）；补齐重启（已占用、零成交撤单、交易所显示有成交、无证据、已平仓）和限价单部分成交的测试，现有逻辑全部通过；不改为交易所原生 IOC |
+| v2.87 开发版 | 第三阶段模块 A·影子模式上线体检（用户决定 2026-12-22，按推荐）：新增 `s03ft live-doctor --agent-user <账号>`，只读检查档位与边界文件（含属主和权限）、`/etc/s03/live.env`（行情目录、1h 周期）、合约池 1 小时 K 线是否新鲜、财报与新闻文件（按边界是否用到决定是否必需；是否过期；agent 账号能否读，按属主、属组、权限位判断，有 ACL 给警告）、影子账本目录可写、唤醒脚本、交易员角色、定时器单元；定时器没启用只给警告。不改文件、不启用定时器、不联网、不切换账号；有一项不通过退出码为 1 |
+| v2.88 开发版 | 第三阶段模块 A·下单安全（用户决定 2026-12-24，按推荐）：风控模块导入失败时 AgentLive 和临场代理拒绝开新仓（之前放行），已有持仓照常管理；`live-order submit` 再核对方向、最低信心、最长持有天数，边界文件在决定之后改过则整份决定作废；新增账户身份绑定（`/etc/s03/agent-live/account.key`、`account.json`，HMAC 指纹，`s03ft live-account fingerprint` / `check`），只支持 OKX，其他交易所不开新仓；补暂停前、挂单中、暂停后成交三个时点的测试。不影响 AgentPlan 和影子模式。**升级后没有这两个文件，AgentLive 不开新仓** |
+| v2.89 开发版 | 统计检验修复（用户决定 2026-12-24）：移植 Vibe-Trading 上游 `d5a0c475`、`26e9cb94`。`bootstrap_sharpe_ci` 在结果全部相同时 Sharpe 记为 0（之前约 50 亿）；`monte_carlo_permutation` 在不足 3 笔、权益曾不为正、每笔结果相同时只返回原因，不给 p 值；研究报告写明没有计算的原因。两项都只报告、不参与判定，上线判定不变 |
+| v2.90 开发版 | 影子成交口径（用户决定 2026-12-24，借鉴 Vibe-Trading 的保守成交规则）：止损成交再按边界的 `max_slippage_bp` 变差；按已下载费率计入资金费，没覆盖整段持仓时留空、标记并在之后补上；限价要被价格穿过才成交。账本新增 `settlements` 表（逐次平仓的费用明细），`positions` 的列不变，旧账本自动补表；`live report` 把旧口径平仓单独列出。评估登记增加 `settlement_sha256`，影子平仓缺资金费或按旧口径结算时列为证据不足。**升级后旧窗口不能结算，先在原版本结算完再升级** |
+| v2.91 开发版 | 恢复 Vibe-Trading 的 MCP 研究工具（用户决定 2026-12-24，推翻 v2.41 的删除）：从 v2.40 取回 `mcp-guard`、`vt-check`、`s03-vt-mcp` 和 `install.sh --with-vibe-trading`，固定 0.1.21，名单按现在的 76 个工具重新核对，放行 24 个。新增：代理拒绝 resources / prompts 等其他请求；用 `VIBE_TRADING_DENY_TOOL_PREFIXES` 管住多智能体讨论内部的调用；Hermes 配置片段 `config.vibe-trading.yaml` 和 `S03_VT_MCP`（只有 s03-research 的唤醒会带上）。默认不启用；因子库桥接没有恢复。README 路线图新增“Vibe-Trading 接入路线” |
+| v2.92 开发版 | 研究判定两项提示与验收用例（用户决定 2026-12-24，参考 claude-trading-skills 与 nautilus_trader，代码自写）：`s03ft research verdict` 的报告新增同等持仓对照（`fwresearch/exposure.py`，按周配对，整段与样本外段各一次）和样本外段是否被别的想法看过（`IdeaBook.holdout_reuse`），`lab idea holdout` 登记时也会提示。两项都只报告，不改变判定。新增 `docs/AGENT_LIVE_ORDER_CASES.md`：19 条临场单模拟盘补充用例，并写明入场答复丢失时仓位没有止损的已知缺口。交易代码没有改 |
+| v2.93 开发版 | 临场单入场答复丢失的自动处理（用户决定 2026-12-24，4 点都同意）：新增 `s03ft/live_recover.py`，AgentLive 发现已占用但本地没有交易时向 OKX 查单，没成交撤单、已成交用只减仓市价单平掉、连续 5 分钟（示例值）查不到才释放，对不上不动任何单。自动平仓后当天（UTC）不再开新仓。执行库新增只追加的 `lost_entry` 表，`live-order status` / `export` 显示结果，监控新增 `live_entry_recovered` 告警。只在 AgentLive 生效，AgentPlan 没有改 |
+| v2.94 开发版 | 入场信号检验（用户决定 2026-12-24，思路参考 jesse，代码自写）：新增 `s03ft research entry-signal --idea <id>`（`research/entry_signal.py`、`fwresearch/entry_signal.py`），用 freqtrade 算出策略的原始入场信号，看 1、3、7、14 天（示例值）后的收益是否好过同币、同方向的随机入场，按多个持有时间校正。先把行情截到样本外起点之前，策略读不到样本外数据。只出报告，不影响预验证和上线判定。原定和“同月份”比，测试发现会误判突破类和抄底类信号，改为和整段样本内数据比 |
 
 ## 来源
 

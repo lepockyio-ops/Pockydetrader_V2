@@ -1,0 +1,5 @@
+{
+  "exchange": "okx",
+  "account": "<AgentLive 账户 UID 的指纹：s03ft live-account fingerprint>",
+  "forbidden": ["<AgentPlan 账户 UID 的指纹>"]
+}
