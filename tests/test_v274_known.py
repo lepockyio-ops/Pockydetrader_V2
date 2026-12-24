@@ -19,8 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # ------------------------------------------------------------------ 库的组成
 def test_library_sizes_and_ids():
-    assert {k: len(v) for k, v in known.LIBRARIES.items()} == {"alpha158": 158, "alpha101": 82, "haa": 82}
-    assert len(known.KNOWN) == 322 and not set(known.KNOWN) & set(zoo.REGISTRY)
+    assert {k: len(v) for k, v in known.LIBRARIES.items()} == {"alpha158": 158, "alpha101": 82, "haa": 82,
+                                                                 "gtja191": 185, "academic": 7}
+    assert len(known.KNOWN) == 514 and not set(known.KNOWN) & set(zoo.REGISTRY)
     # 没收录的都写明了原因：HAA 4 个缺数据，Alpha101 19 个需要行业或市值
     assert sum(k.startswith("haa_") for k in known.SKIPPED) == 4
     assert sum(k.startswith("alpha101_") for k in known.SKIPPED) == 19
