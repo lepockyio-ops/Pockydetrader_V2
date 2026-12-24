@@ -45,6 +45,10 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
    s03ft research plan --idea I-… --pairs BTC,ETH,SOL,BNB,HYPE --years 2022-2025 --variants base,stop_floor,cost2x
    s03ft research run --job BTC-2024-base         # 每格一条，逐笔 R 另存 research/results/trades/
    ```
+   **入场信号检验（v2.94，可选，最先跑）**：登记样本外起点后先看入场时机有没有用，见下文“入场信号检验”：
+   ```bash
+   s03ft research entry-signal --idea I-20261028-001
+   ```
    **预验证（v2.75，组合回测之前）**：先登记样本外起点，再跑 MCPT、参数平原、滚动前推（只用开发段，见下文“预验证关卡”）：
    ```bash
    s03ft research prevalidate --idea I-20261028-001          # 默认三项全跑；--checks plateau,walk_forward 可只跑快的两项
@@ -161,6 +165,29 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
 **时间点**：FRED 的历史值是修订后的最新值（不是当时公布的初值），只能在 `available_from` 之后使用；Yahoo 的复权价会随以后的
 拆股、分红整体改写；永续数据按下载时间记 manifest。SEC 财报数据往后放（季度数据在不到一年的永续样本里只有 2 到 3 个点，
 财报日期已经有 v2.30 接的 Nasdaq 日历）。
+
+## 入场信号检验（v2.94）
+
+用户决定 2026-12-24。`s03ft research entry-signal --idea <id>` 只回答一个问题：**信号出现后的涨跌，是不是比随便挑个时间入场更好？**
+不看止损、止盈、仓位和手续费。信号没用的想法可以早点放弃。**只出报告，不影响预验证和上线判定。**
+
+| 项目 | 做法 |
+|---|---|
+| 信号 | 用 freqtrade 的回测流程算出，含框架的方向、行情状态、选币过滤，不受持仓名额限制。策略里要先写好入场条件；连续多根都有信号只算第一根；下一根开盘价入场 |
+| 持有时间 | 1、3、7、14 天（示例值，`--horizons` 可改） |
+| 对照 | 同一个币、同一个方向，在整段样本内随便挑时间入场的平均收益 |
+| 随机检验 | 把全部币的信号整体循环平移一段随机时间，做 2,000 次。信号的聚集、币与币同涨同跌都保留 |
+| 多重检验 | 四个持有时间一起校正，校正后 p ≤ 0.05（示例值）才下结论 |
+| 样本要求 | 至少 30 次入场、分布在 12 个月；数据不足 180 天的币不参与（都是示例值） |
+| 样本外 | 必须先登记样本外起点。行情先截到起点之前、写进临时目录，策略读不到之后的 K 线；`--start` 晚于起点直接拒绝 |
+| 尝试次数 | 每次运行记入想法登记簿。同一组参数之后再回测，不重复计数 |
+
+- **为什么不和同一个月比**：突破类信号出现在上涨之后，同月更早的时间点吃到了这段上涨，信号却吃不到。在没有任何规律的随机行情上测试，
+  只和同月比时，突破信号几乎总是显得“差于随机”，抄底信号几乎总是显得“优于随机”。和整段比时，各类无效信号被误报为“优于”的比例不超过 5%
+  （300 组合成行情，每类）。
+- **怎么读**：“优于随机入场”只说明时机有用，还要扣成本、通过后面的关卡。“分不出高下”不等于无效，也可能是次数太少。
+  只在大行情阶段出现的信号也可能显得有用，要另看不同年份是否稳定。
+- 结果写到 `research/lab/entry-signal-<想法>-*.json|md`，并作为 `entry_signal` 证据附到想法上。
 
 ## 预验证关卡（v2.75）
 
@@ -584,6 +611,7 @@ hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑
 
 | 命令 | 作用 |
 |---|---|
+| `s03ft research entry-signal --idea <id> [--start 20220101] [--horizons 1,3,7,14]` | v2.94 入场信号检验：和随机入场比较（只用样本内，只报告） |
 | `s03ft research prevalidate --idea <id> [--checks mcpt,plateau,walk_forward] [--start 20220101] [--n-perm N]` | v2.75 预验证：MCPT、参数平原、滚动前推（只用开发段）；阈值文件 `user_data/fw_prevalidate.json` 由你设定 |
 | `s03ft lab factors [--universe crypto-top|ndx100|us-perps|us-perps-long] [--coins …] [--mode auto|cross_section|time_series] [--horizon N] [--library core|alpha158|alpha101|haa|all] [--no-dup-check]` | 筛因子（v2.73 默认加密池前 30，跨币种比较；v2.74 默认做换皮检测，`--library` 加入已知因子库），输出 `research/lab/factors-<范围>-*.json|md` |
 | `s03ft lab universe fetch|import|show` | v2.73：纳斯达克 100 成分股快照 |
