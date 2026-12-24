@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.96 开发版 · 含 v2.83 离线证据采集（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.100 开发版 · 含 v2.83 离线证据采集（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -208,6 +208,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.94 开发版 | 入场信号检验（用户决定 2026-12-24，思路参考 jesse，代码自写）：新增 `s03ft research entry-signal --idea <id>`（`research/entry_signal.py`、`fwresearch/entry_signal.py`），用 freqtrade 算出策略的原始入场信号，看 1、3、7、14 天（示例值）后的收益是否好过同币、同方向的随机入场，按多个持有时间校正。先把行情截到样本外起点之前，策略读不到样本外数据。只出报告，不影响预验证和上线判定。原定和“同月份”比，测试发现会误判突破类和抄底类信号，改为和整段样本内数据比 |
 | v2.95 开发版 | 交易计划入场答复丢失的自动处理（用户决定 2026-12-24，规则沿用 v2.93）：`s03ft/live_recover.py` 改为临场单和交易计划共用，AgentPlan 发现已占用但本地没有交易时向 OKX 查单，没成交撤单、已成交用只减仓市价单平掉、连续 5 分钟（示例值）查不到才释放，对不上不动任何单。自动平仓后当天（UTC）不再提交和开新仓。计划执行库新增只追加的 `lost_entry` 表（旧库自动补表），`gate plan list` 多返回 `lost_entries`、`entry_blocked`，监控新增 `plan_book` 配置 |
 | v2.96 开发版 | 三方分风险份额（用户决定 2026-12-24，按推荐）：边界 `allocation` 可加 `live` 区间，`s03ft gate allocate` 可带 `--live-share`，三方合计 ≤ 1，调高限幅、调低不限。分配文件里已有的 `live` 不会被两方分配或自动回退丢掉（丢了 AgentLive 会变回 1）；基准配置的 `allocation` 可写 `live`；`agent operator-report` 分过临场单份额时一并比较临场单账户。不写 `live` 时行为不变 |
+| v2.100 开发版 | 已知因子库新增两个来源（用户决定 2026-12-24，按推荐）：`fwresearch/factors/gtja191.py`（国泰君安 191 中的 185 个）和 `fwresearch/factors/academic.py`（7 个学术因子），公式重写、代码自写。缺 A 股指数、市值或财务数据的不收录，也不用价格代理。`--library all` 与换皮检测默认包含它们，候选从 377 个增加到 569 个，结果不能直接和旧版的 `all` 比较显著个数。只影响研究工具，不改变策略和下单 |
 
 ## 来源
 

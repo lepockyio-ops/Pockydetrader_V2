@@ -218,13 +218,15 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
 
 1. **换皮检测（默认开启）**：`lab factors` 对每个候选算出与已知因子的最大相关，表里多三列：`dup_of`（最像的已知因子）、
    `dup_corr`（平均相关，带符号）、`dup_flag`（|相关| ≥ 0.7）。0.7 是**示例值**，只作提示，不是剔除规则。
-2. **作为普通候选**：`--library alpha158,alpha101,haa`（或 `all`）把它们加进候选，和内置 55 个一起检验、一起做 BH 多重检验。
+2. **作为普通候选**：`--library alpha158,alpha101,haa,gtja191,academic`（或 `all`）把它们加进候选，和内置 55 个一起检验、一起做 BH 多重检验。
 
 | 库 | 收录 | 没收录 |
 |---|---|---|
 | `alpha158` | Microsoft Qlib Alpha158 全部 158 个（K 线形态 9、价格 4、滚动 29 类 × 窗口 5/10/20/30/60） | — |
 | `alpha101` | Kakushadze (2015) "101 Formulaic Alphas" 中 82 个 | 19 个需要行业中性化或市值（48、56、58、59、63、67、69、70、76、79、80、82、87、89、90、91、93、97、100） |
 | `haa` | Hyper-Alpha-Arena 内置 86 个中的 82 个（注册表 18 + 表达式 64） | CVD、持仓量变化、主动买入比、盘口深度 4 个需要逐笔或盘口数据 |
+| `gtja191`（v2.100） | 国泰君安 191 因子中的 185 个 | 75、149、181、182 需要 A 股指数；30 需要风格因子收益；143 是没有初值的递归，结果取决于数据起点 |
+| `academic`（v2.100） | 低贝塔、动量（跳过最近一个月）、52 周高点、短期反转、非流动性、收益偏度、相关性重构，共 7 个 | 市场、规模、价值、盈利、投资 5 个需要市值或财务数据（不用价格代理冒充） |
 
 - **只复用公式，不复制代码**（来源与许可见 `fwresearch/NOTICE.md`）。论文里的小数窗口按论文约定向下取整；
   `adv{d}` 为平均成交额（vwap × volume）；K 线没有逐笔 VWAP，`vwap` 用典型价 (H+L+C)/3 近似，用到的因子在 notes 里注明。
@@ -239,6 +241,13 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
   - 候选越多，BH 多重检验越严：`--library all` 时显著的因子会比只用 `core` 少，这是预期行为。
 - 选项：`--dup-against alpha158,haa`（只和部分库比较）、`--dup-threshold 0.8`、`--no-dup-check`（省时间）。
 - 每个已知因子都有防前视测试（截断前后结果一致），也检查不产生 ±inf。
+- **v2.100 的注意点**：
+  - 国泰君安 191 是为 A 股写的，其中 105 个的数值或排名随报价单位变化（价格或成交量的水平值，notes 里逐个注明）。
+    比如收盘价差：BTC 的价差天然比低价币大，排序很大程度上在比币价高低。这类因子显著时，先确认它不是在按价格高低挑标的。
+  - 研报排印有歧义处（17、36、165、166、183 等）的读法写在 notes 里。与 Vibe-Trading `3177e15` 的实现在合成数据上逐值对照过，
+    差异只来自平滑的预热方式、并列排名的舍入，以及 159（它最后一项的乘数与研报不同，这里按研报）。
+  - `all` 现在包含这两个库：候选从 377 个增加到 569 个，多重检验更严，结果不能直接和 v2.94 及以前的 `all` 比较显著个数。
+    要复现旧口径用 `--library core,alpha158,alpha101,haa --dup-against alpha158,alpha101,haa`。
 
 ## 因子检验的口径
 
@@ -613,7 +622,7 @@ hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑
 |---|---|
 | `s03ft research entry-signal --idea <id> [--start 20220101] [--horizons 1,3,7,14]` | v2.94 入场信号检验：和随机入场比较（只用样本内，只报告） |
 | `s03ft research prevalidate --idea <id> [--checks mcpt,plateau,walk_forward] [--start 20220101] [--n-perm N]` | v2.75 预验证：MCPT、参数平原、滚动前推（只用开发段）；阈值文件 `user_data/fw_prevalidate.json` 由你设定 |
-| `s03ft lab factors [--universe crypto-top|ndx100|us-perps|us-perps-long] [--coins …] [--mode auto|cross_section|time_series] [--horizon N] [--library core|alpha158|alpha101|haa|all] [--no-dup-check]` | 筛因子（v2.73 默认加密池前 30，跨币种比较；v2.74 默认做换皮检测，`--library` 加入已知因子库），输出 `research/lab/factors-<范围>-*.json|md` |
+| `s03ft lab factors [--universe crypto-top|ndx100|us-perps|us-perps-long] [--coins …] [--mode auto|cross_section|time_series] [--horizon N] [--library core|alpha158|alpha101|haa|gtja191|academic|all] [--no-dup-check]` | 筛因子（v2.73 默认加密池前 30，跨币种比较；v2.74 默认做换皮检测，`--library` 加入已知因子库），输出 `research/lab/factors-<范围>-*.json|md` |
 | `s03ft lab universe fetch|import|show` | v2.73：纳斯达克 100 成分股快照 |
 | `s03ft lab usdata perps|perp-data|stocks|fred|cboe|review|show` | v2.76：美股数据层（交易所美股永续、正股长样本、FRED、VIX；手动命令） |
 | `s03ft lab stats --trades <csv> --holdout-start <日期>` | 对一份逐笔交易做统计检验（不指定样本外段 → 证据不足） |
