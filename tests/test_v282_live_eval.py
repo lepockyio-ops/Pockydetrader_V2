@@ -44,6 +44,8 @@ class Evaluation(unittest.TestCase):
         self.sql("""INSERT INTO positions VALUES (?,?,?,?,?,'limit',?,NULL,100,?,?,?,90,1,?,?,?,NULL,?,?,1,?)""",
                  (key, key, PAIR, side, status, START, START if filled else None, 100 if filled else None,
                   100 - 10 * side, int(status != "closed"), r, at, START, confidence, events))
+        if status == "closed":                      # v2.90：每次平仓有一行费用明细
+            self.sql("INSERT INTO settlements VALUES (NULL,?,?,'stop',1,100,0,0,0)", (key, at))
 
     def ft(self, group, risk="2", strategy="MartinLukPullback"):
         file = self.root / (strategy + ".py")
