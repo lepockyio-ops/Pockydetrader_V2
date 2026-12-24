@@ -47,7 +47,7 @@ class AlertConfig:
     cooldown_s: int = 15 * 60             # 同一标的、同一规则 15 分钟内只告警一次
     crit_cooldown_s: int = 5 * 60
     max_llm_per_hour: int = 6             # 每小时最多转给 OpenClaw 6 次；critical 不占额度
-    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "live_book_stuck", "live_entry_recovered", "ft_status_stale",
+    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "live_book_stuck", "live_entry_recovered", "live_locked", "ft_status_stale",
                                       "bot_stopped", "news_guard_stale",
                                       "funding_extreme", "ref_deviation", "feed_stale")
 
@@ -325,6 +325,16 @@ class AlertEngine:
                              + ("。今天（UTC）不再开新仓" if r["event"] == "closed" else ""),
                              {"order_id": r["id"], "kind": r["event"]}))
         return out
+
+    def check_live_lock(self, lock: dict | None, now: float | None = None) -> list[Alert]:
+        """v2.97：临场单被自动锁定。每次锁定只报一次（按锁定时间区分）。"""
+        now = now if now is not None else self.clock()
+        if lock is None or not self._on("live_locked") or lock["at"] == getattr(self, "_lock_seen", 0):
+            return []
+        self._lock_seen = lock["at"]
+        return [Alert("临场单", "live_locked", SEV_CRIT, None, None, now,
+                      f"临场单已自动锁定，不再开新仓，已有持仓照常管理。原因：{'；'.join(lock['reasons'])}。核对后由你解锁",
+                      {"at": lock["at"]})]
 
     def check_positions(self, positions: list[PositionView], now: float | None = None) -> list[Alert]:
         now = now if now is not None else self.clock()

@@ -121,12 +121,17 @@ class AgentLive(FrameworkStrategy):
         live_account.verify(name, uid)
 
     def _entry_authorization(self, pair, now):
-        """开新仓比管理持仓多三项：账户身份、风控模块可用、今天没有自动平过答复丢失的入场（v2.93）。"""
+        """开新仓比管理持仓多三项：账户身份、风控模块可用、今天没有自动平过答复丢失的入场（v2.93）。
+        v2.97 起还要没有被自动锁定；挂着没成交的入场单也用它复查，所以锁定后会撤掉。"""
         b = self._authorization(pair, now)
         if live_risk is None:
             raise ValueError("风控模块不可用，不开新仓")
         if book.lost_halted(now):
             raise ValueError(book.LOST_HALT)
+        from s03ft import live_guard                     # 放在这里：模块坏了只拒绝开新仓，不影响管理已有持仓
+        stopped = live_guard.entry_problems(now)
+        if stopped:
+            raise ValueError("；".join(stopped))
         self._check_account()
         return b
 

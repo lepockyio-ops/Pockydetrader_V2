@@ -126,6 +126,7 @@ AgentLive 每轮发现这种单据就向交易所查清（`s03ft/live_recover.py
 s03ft live-order submit <决定编号> <唤醒编号>   # 通常由 s03-hermes-live 调用
 s03ft live-order manage <决定编号> <唤醒编号>   # v2.80：收紧 / 减仓 / 平仓，通常由 s03-hermes-live 调用
 s03ft live-order list                           # 活动单（只读）
+s03ft live-order guard                          # v2.97：自动回退检查，由 s03-live-guard.timer 调用，只会停止开新仓
 s03ft live-order show <单据编号>
 s03ft live-order cancel <单据编号>              # 撤未成交的单；已成交不能用它平仓
 s03ft live-order sync                           # v2.85：跟随影子（通常由 s03-hermes-live 调用）

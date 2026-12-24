@@ -1,0 +1,13 @@
+[Unit]
+Description=v2.97：临场单自动回退检查（回撤、缺止损、对账异常；只会停止开新仓，不平仓）
+
+[Service]
+Type=oneshot
+User=@AGENT_USER@
+Group=@AGENT_GROUP@
+EnvironmentFile=-/etc/s03/hermes.env
+ExecStart=/usr/local/bin/s03ft live-order guard
+TimeoutStartSec=120
+ProtectSystem=full
+ReadWritePaths=@AGENT_HOME@
+PrivateTmp=yes

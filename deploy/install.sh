@@ -232,11 +232,11 @@ if [[ $AGENT == openclaw ]]; then
   fake || systemctl disable --now s03-hermes-alerts.path 2>/dev/null || true
   rm -rf "$SD/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.service"
   fake || systemctl disable --now s03-wake-trader.timer s03-trader-check.timer s03-reports-fetch.timer s03-wake-forward.timer \
-    s03-wake-plan.timer s03-plan-check.timer s03-plan-report.timer s03-wake-operator.timer s03-agent-guard.timer s03-wake-live.timer 2>/dev/null || true
+    s03-wake-plan.timer s03-plan-check.timer s03-plan-report.timer s03-wake-operator.timer s03-agent-guard.timer s03-wake-live.timer s03-live-guard.timer 2>/dev/null || true
   rm -f "$SD/s03-wake-trader.service" "$SD/s03-wake-trader.timer" "$SD/s03-trader-check.service" "$SD/s03-trader-check.timer"
   rm -f "$SD/s03-reports-fetch.service" "$SD/s03-reports-fetch.timer" "$SD/s03-reports-extract.service"
   rm -f "$SD/s03-wake-forward.service" "$SD/s03-wake-forward.timer"
-  for u in s03-wake-plan s03-plan-check s03-plan-report s03-wake-operator s03-agent-guard s03-wake-live; do rm -f "$SD/$u.service" "$SD/$u.timer"; done
+  for u in s03-wake-plan s03-plan-check s03-plan-report s03-wake-operator s03-agent-guard s03-wake-live s03-live-guard; do rm -f "$SD/$u.service" "$SD/$u.timer"; done
   for u in s03-wake-daily.service s03-wake-weekly.service s03-notify-ops@.service s03-ft-monitor.service; do rm -f "$SD/$u.d/hermes.conf"; done
 else
   say "6/8 Hermes：在你已经装好的 Hermes agent（账号 $OC_USER）上配置，主 agent 调度 + 角色子 agent（v2.44）"
@@ -301,6 +301,9 @@ else
   # 熔断状态目录归 s03trader，agent 只读，不能放在 agent 可写的 /var/lib/s03-live
   install -m 0644 "$SRC/deploy/agent-live/risk.example.json" "$R/etc/s03/agent-live/risk.example.json"
   install -d -m 2750 "$R/var/lib/s03-live-risk"; own "s03trader:$OC_GROUP" "$R/var/lib/s03-live-risk"
+  # v2.97：临场单自动回退与锁定。只放示例和定时器，不创建 guard.json（由你写），不启用定时器
+  install -m 0644 "$SRC/deploy/agent-live/guard.example.json" "$R/etc/s03/agent-live/guard.example.json"
+  sub "$H/systemd/s03-live-guard.service" "$SD/s03-live-guard.service"; install -m 0644 "$H/systemd/s03-live-guard.timer" "$SD/"
   fake || systemctl daemon-reload
 fi
 

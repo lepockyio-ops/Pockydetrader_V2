@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "user_data" / "strategies"))
 import fw_venue as venue  # noqa: E402
-from s03ft import live_account, live_order as book  # noqa: E402
+from s03ft import live_account, live_guard, live_order as book  # noqa: E402
 
 try:                                                     # 模块 B（v2.81）的风控状态，只读
     from s03ft import live_risk  # noqa: E402
@@ -21,6 +21,7 @@ FIELDS = {
     "cancel": {"op", "order_id"},
     "list": {"op"},
     "sync": {"op"},                                      # v2.85：影子持仓结束后跟着撤单或请求平仓（只减少风险）
+    "guard": {"op"},                                     # v2.97：自动回退检查（只会停止开新仓）
     "status": {"op"},                                    # v2.85：只读汇总与对账
 }
 
@@ -42,6 +43,22 @@ class LiveGate:
         """v2.88：AgentLive 一定会拒绝开新仓的原因（离线可知的部分），提交时提前拒绝。"""
         return "风控模块不可用，不开新仓" if live_risk is None else live_account.problem(exchange)
 
+    def guard(self, now) -> dict:
+        """v2.97：回撤、缺止损或对账异常时锁定临场单。没到交易所的等待单一并取消；挂着的入场单由 AgentLive 撤。"""
+        def anomalies():
+            return book.issues(now) + book.reconcile(book.list_orders(now), self.ft.get("status"))
+
+        got = live_guard.check(now, book.ROOT / "user_data/fw_kill.json", anomalies)
+        if got.get("new"):
+            self.journal.write("agent_live_lock", reasons=got["reasons"], drawdown_pct=got["drawdown_pct"])
+        if got["locked"]:
+            got["cancelled"] = []
+            for o in book.list_orders(now):
+                if o["state"] == "waiting":
+                    book.show(o["id"], now, cancel=True)
+                    got["cancelled"].append(o["id"])
+        return got
+
     def status(self, now) -> dict:
         """只读：开仓为何被拦、活动单、待执行请求、持续异常、执行库与 freqtrade 未平仓交易的差异。"""
         out = {"entry_blocked": None}
@@ -61,6 +78,7 @@ class LiveGate:
         orders = book.list_orders(now)                   # 会给旧库补表，放在下面的只读查询之前
         if out["entry_blocked"] is None and book.lost_halted(now):
             out["entry_blocked"] = book.LOST_HALT
+        out["guard"] = live_guard.status(now)
         out["lost_entries"] = book.lost_results(now, 7 * 86400)
         out["orders"] = orders
         out["pending_requests"] = [{"id": o["id"], **r} for o in orders for r in o["requests"] if r["outcome"] is None]
@@ -86,6 +104,8 @@ class LiveGate:
                 return {"ok": True, "orders": book.list_orders(now)}
             if op == "status":
                 return {"ok": True, **self.status(now)}
+            if op == "guard":
+                return {"ok": True, **self.guard(now)}
             if op == "sync":
                 done = book.sync_shadow(now)
                 for d in done:
@@ -103,8 +123,9 @@ class LiveGate:
                                        duplicate=got["duplicate"])
                     return {"ok": True, "state": "filled", **got}
                 why = self.entry_problem(b["exchange"])
+                why = [why] if why else live_guard.entry_problems(now)
                 if why:
-                    raise ValueError(why)
+                    raise ValueError("；".join(why))
                 result = book.submit(body["decision_id"], body["wake_id"], now, b)
             self.journal.write("agent_live_" + op, order_id=result["id"], state=result["state"])
             return {"ok": True, **result}

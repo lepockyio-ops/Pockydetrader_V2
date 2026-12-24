@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "window_days": 14,
+  "max_dd_pct": 5.0,
+  "max_data_age_min": 5,
+  "max_check_age_min": 15
+}

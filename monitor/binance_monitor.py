@@ -294,6 +294,13 @@ class BinanceMonitor:
             self.journal.write("error", where="plan_book" if plan else "live_book", error=type(e).__name__)
             return []
 
+    def live_lock(self, now: float) -> dict | None:
+        """v2.97：临场单的锁定标记（只读）。没锁定返回 None。"""
+        from datetime import datetime, timezone
+
+        from s03ft import live_guard
+        return live_guard.status(datetime.fromtimestamp(now, timezone.utc))["locked"]
+
     def auto_pause(self, a: Alert) -> bool:
         """v2.46（A13）：告警类型在 [auto_pause] rules 里 → 调 freqtrade stopentry 暂停新开仓。返回是否已暂停。
         同一类告警 cooldown_s 内只调用一次；调用失败写日志，不影响告警本身。"""
@@ -586,6 +593,7 @@ class BinanceMonitor:
                     if self.cfg.live_book:
                         self.handle(self.engine.check_live_book(self.live_book_issues(now), now))
                         self.handle(self.engine.check_lost_entries(self.lost_entries(now), now))
+                        self.handle(self.engine.check_live_lock(self.live_lock(now), now))
                     if self.cfg.plan_book:
                         self.handle(self.engine.check_live_book(self.live_book_issues(now, True), now, plan=True))
                         self.handle(self.engine.check_lost_entries(self.lost_entries(now, True), now, plan=True))

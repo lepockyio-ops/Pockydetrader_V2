@@ -820,6 +820,8 @@ def status_text(r: dict) -> str:
     risk = r.get("risk") or {}
     blocked = [r["entry_blocked"]] if r.get("entry_blocked") else []
     blocked += list(risk.get("entry_blocked") or []) + list(risk.get("errors") or [])
+    guard = r.get("guard") or {}
+    blocked += list(guard.get("entry_blocked") or [])
     if risk.get("error"):
         blocked.append(risk["error"])
     if risk.get("halt"):
@@ -827,6 +829,8 @@ def status_text(r: dict) -> str:
     if risk.get("streak_until"):
         blocked.append(f"连续亏损冷却到 {risk['streak_until']}")
     lines = ["开仓：" + ("被拦 — " + "；".join(blocked) if blocked else "允许")]
+    if guard.get("locked"):
+        lines.append(f"已锁定（{guard['locked']['at']}）：" + "；".join(guard["locked"]["reasons"]))
     orders = r.get("orders") or []
     lines.append(f"活动单 {len(orders)} 份" + ("：" if orders else ""))
     for o in orders:
@@ -856,7 +860,7 @@ def status_text(r: dict) -> str:
 
 def add_parser(sub, emit):
     p = sub.add_parser("live-order", help="v2.79 临场单（第三阶段模块 A）：只把编号交给本机临场代理，限独立官方模拟盘")
-    p.add_argument("action", choices=["submit", "manage", "show", "cancel", "list", "sync", "status", "export"])
+    p.add_argument("action", choices=["submit", "manage", "show", "cancel", "list", "sync", "guard", "status", "export"])
     p.add_argument("ids", nargs="*", help="submit / manage：决定编号 唤醒编号；show / cancel：单据编号")
     p.add_argument("--book", help="export：执行库路径（默认独立实例的 execution.sqlite）")
     p.add_argument("--shadow", help="export：影子账本路径")
@@ -864,10 +868,10 @@ def add_parser(sub, emit):
     p.add_argument("--json", action="store_true")
 
     def command(a):
-        need = {"submit": 2, "manage": 2, "show": 1, "cancel": 1, "list": 0, "sync": 0, "status": 0, "export": 0}[a.action]
+        need = {"submit": 2, "manage": 2, "show": 1, "cancel": 1, "list": 0, "sync": 0, "guard": 0, "status": 0, "export": 0}[a.action]
         if len(a.ids) != need:
             return emit({"ok": False, "error": "用法：live-order submit|manage 决定编号 唤醒编号 / show|cancel 单据编号 / "
-                                               "list|sync|status / export [--book --shadow --trades]"}, True)
+                                               "list|sync|guard|status / export [--book --shadow --trades]"}, True)
         if a.action == "export":                         # v2.85：离线只读，不经过临场代理
             try:
                 return emit({"ok": True, "rows": export(a.book, a.shadow, a.trades)}, True)
@@ -875,7 +879,7 @@ def add_parser(sub, emit):
                 return emit({"ok": False, "error": f"导出失败：{type(e).__name__}", "detail": str(e)[:200]}, True)
         if a.action in ("submit", "manage"):
             body = {"op": a.action, "decision_id": a.ids[0], "wake_id": a.ids[1]}
-        elif a.action in ("list", "sync", "status"):
+        elif a.action in ("list", "sync", "guard", "status"):
             body = {"op": a.action}
         else:
             body = {"op": a.action, "order_id": a.ids[0]}
