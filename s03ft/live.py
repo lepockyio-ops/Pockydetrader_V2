@@ -284,6 +284,15 @@ def earnings_for(pair: str, now: _dt.datetime, ahead_h: float, behind_h: float =
     return sorted(t.isoformat() for sym, t, _typ, _vis in info["events"] if sym in names and lo <= t <= hi)
 
 
+def earnings_problem(now: _dt.datetime, path: str | None = None) -> str | None:
+    """v2.81.3：财报文件不能用的原因（未配置、不存在、损坏、超过框架默认的 3 天）；能用为 None。"""
+    _strategies()
+    import fw_assets as A
+
+    path = path if path is not None else os.environ.get("S03_EQUITY_EVENTS_FILE", "")
+    return A.events_status({**A.CLASS_DEFAULTS, "events_file": path}, now)[0] if path else "未配置个股事件文件"
+
+
 def news_events(now: _dt.datetime, path: str | None = None) -> list[dict]:
     _strategies()
     import fw_news as N
@@ -454,7 +463,7 @@ def _today_entries(con, now) -> int:
 
 
 def check_enter(b: dict, d: dict, con, now: _dt.datetime, price: tuple[float, _dt.datetime] | None,
-                news: list[dict], earnings: list[str]) -> list[str]:
+                news: list[dict], earnings: list[str], earnings_problem: str | None = None) -> list[str]:
     """开仓决定按边界逐条核对，返回全部不符合的原因（空 = 接受）。"""
     rej = []
     pair, side = d["pair"], ENTER[d["action"]]
@@ -497,6 +506,8 @@ def check_enter(b: dict, d: dict, con, now: _dt.datetime, price: tuple[float, _d
         s = _us_session(now)
         if not s["is_open"] and not b["us_closed_entry"]:
             rej.append("美股休市时不开仓（us_closed_entry = false）")
+        if earnings_problem and b["earnings_block_h"] > 0:        # v2.81.3：数据不可用不等于没有财报；0 = 不限制财报
+            rej.append(f"财报数据不可用，美股不开仓：{earnings_problem}")
         if earnings:
             rej.append(f"财报前后 {b['earnings_block_h']} 小时内不开仓（{earnings[0]}）")
     if news:
@@ -656,9 +667,9 @@ def record(b: dict, level: str | None, payload: dict, con: sqlite3.Connection, n
             pev = json.dumps(events.get(pair) or [], ensure_ascii=False)
             pos = None
             if kind == "enter":
-                earn = (earnings_for(pair, now, b["earnings_block_h"], b["earnings_block_h"], events_file)
-                        if asset_class(b, pair) == "us_equity" else [])
-                rej = check_enter(b, d, con, now, price, news, earn)
+                us = asset_class(b, pair) == "us_equity"
+                earn = earnings_for(pair, now, b["earnings_block_h"], b["earnings_block_h"], events_file) if us else []
+                rej = check_enter(b, d, con, now, price, news, earn, earnings_problem(now, events_file) if us else None)
             elif kind in MANAGE:
                 pos = con.execute("select * from positions where id = ?", (d["position_id"],)).fetchone()
                 rej = check_manage(b, d, pos, price)

@@ -229,6 +229,45 @@ def test_us_equity_closed_market_and_earnings(con, data, tmp_path):
     assert "财报" in " ".join(r["rejections"])
 
 
+def test_unusable_earnings_data_blocks_us_entries_only(con, data, tmp_path):
+    """v2.81.3：财报文件不可用时不能当作“没有财报”。"""
+    now = datetime(2026, 12, 22, 16, 5, tzinfo=UTC)                          # 周二盘中
+    write_bars(data, NVDA, "1h", [200.0] * 50, now.replace(minute=0))
+    n = iter(range(1, 100))
+
+    def why(path, b=None, pair=NVDA):
+        payload = {"wake_id": f"u{next(n)}", "events": {}, "decisions": [enter(pair=pair, stop=190.0 if pair == NVDA else 95.0)]}
+        r = live.record(b or bounds(), "3", payload, con, now, data, news_file="", events_file=str(path))["results"][0]
+        return " ".join(r["rejections"])
+
+    def cal(name, generated):
+        p = tmp_path / name
+        p.write_text(json.dumps({"generated_at": generated, "events": []}))
+        return p
+    bad = tmp_path / "bad.json"
+    bad.write_text("坏的", "utf-8")
+    assert "未配置" in why("") and "不存在" in why(tmp_path / "none.json") and "无效" in why(bad)
+    assert "过期" in why(cal("old.json", "2026-12-19T16:00:00Z"))
+    assert "财报" not in why("", pair=BTC)
+    assert "财报" not in why("", bounds(earnings_block_h=0))
+    assert "财报" not in why(cal("ok.json", "2026-12-22T06:40:00Z"))
+
+
+def test_earnings_file_is_readable_by_agent_account(tmp_path):
+    """v2.81.3：财报文件由 s03trader 生成、影子模式的 agent 账号读取，所以目录要能进入、文件要对其他用户可读。"""
+    import subprocess
+    import sys
+    root = Path(__file__).resolve().parents[1]
+    unit = (root / "deploy/systemd/s03-equity-events.service").read_text("utf-8")
+    conf = dict(x.split("=", 1) for x in unit.splitlines() if "=" in x and not x.startswith("#"))
+    assert conf["StateDirectory"] == "s03-events" and int(conf["StateDirectoryMode"], 8) & 0o005 == 0o005
+    out = tmp_path / "equity_events.json"
+    code = f"import os, equity_events as e; os.umask(0o{conf['UMask']}); e.write_atomic({str(out)!r}, {{'events': []}})"
+    subprocess.run([sys.executable, "-c", code], cwd=root / "monitor", check=True)
+    mode = os.stat(out).st_mode & 0o777
+    assert mode & 0o004 and not mode & 0o022                                # 其他用户可读，但只有属主能写
+
+
 def test_tighten_reduce_exit(con, data):
     b = bounds()
     pid = rec(b, con, data, [enter()])["results"][0]["position_id"]
