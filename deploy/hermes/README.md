@@ -25,6 +25,7 @@
 | 4 个技能（`deploy/openclaw/workspaces/*/skills/`） | `/usr/local/share/s03/hermes-skills/` | 与 OpenClaw 版同一份；里面的 `sessions_spawn` 在 Hermes 里用 `delegate_task` |
 | `deploy/hermes/skills/s03-dispatch/` | `/usr/local/share/s03/hermes-skills/` | v2.44：你平时和这个 agent 对话时提到 S03，它也按上面的调度流程走 |
 | `deploy/hermes/config.s03.yaml` | `/etc/s03/hermes-templates/`（由你追加进 `~/.hermes/config.yaml`） | 只放 S03 必需项：技能目录、无人值守 deny、S03 命令黑名单、`delegation`（最多 4 个并行、2 层）；不关掉你日常用的工具 |
+| `deploy/hermes/config.vibe-trading.yaml` | `/etc/s03/hermes-templates/` | v2.91 可选：Vibe-Trading 研究工具的 `mcp_servers` 片段，默认 `enabled: false`。启用步骤见 [RESEARCH_LAB](../../docs/RESEARCH_LAB.md#接入-vibe-trading-研究工具v291) |
 | `deploy/bin/s03-hermes-wake` | `/usr/local/lib/s03/` | 用你现有的 agent 跑 `hermes chat --oneshot`（`S03_HERMES_PROFILE` 留空就不加 `-p`），只开 `terminal,file,delegation,skills,todo`；有 `S03_HERMES_DELIVER` 时用 `hermes send` 发出结果 |
 | `deploy/bin/s03-hermes-alerts` + `s03-hermes-alerts.path` | `/usr/local/lib/s03/`、systemd | 监控把告警写进 `/var/lib/s03-agent-alerts`，有新文件就唤醒（任务类型 s03-analyst），每次最多 5 条 |
 | `deploy/hermes/systemd/*.service.d/hermes.conf` | systemd drop-in | 每日、每周、服务故障的唤醒改为以 agent 用户运行 `s03-hermes-wake` |

@@ -10,7 +10,29 @@
     allowRequestSessionKey: false,
   },
 
-  // v2.41（用户决定 2026-12-11）：删除 Vibe-Trading 与 BlockBeats 的 MCP 服务器；本片段不再配置任何 MCP 服务器。
+  // 研究前端：Vibe-Trading 的 MCP 服务器，只给 s03-research 用（v2.41 删除，v2.91 恢复，用户决定 2026-12-24）。
+  // 两层限制：toolFilter 只列研究工具；启动命令本身是 fwresearch 的 mcp-guard 白名单代理，交易类工具一律拒绝。
+  // MCP 服务器在 Gateway 主机上运行（不在研究沙箱里）。没有安装 /opt/s03/vt-venv 时保持 enabled: false。
+  mcp: {
+    servers: {
+      "vibe-trading": {
+        enabled: false,                                     // install.sh --with-vibe-trading 装好、s03ft lab vt-check 通过后改为 true
+        command: "/usr/local/lib/s03/s03-vt-mcp",           // 包装脚本：读 /etc/s03/vibe-trading.env，经 mcp-guard 启动
+        args: [],
+        cwd: "/srv/s03-research",
+        // 不写 codex.agents 时，OpenClaw 会把这个服务器投射给所有 Codex 运行时的 agent（schema 说明，2026.10.8）
+        codex: { agents: ["s03-research"] },
+        toolFilter: {
+          include: [
+            "add_goal_evidence", "alpha_bench", "alpha_zoo", "backtest", "desk_runs", "factor_analysis",
+            "get_macro_series", "get_market_data", "get_research_goal", "get_run_result", "list_desk_presets",
+            "list_runs", "list_skills", "load_skill", "pattern_recognition", "project", "read_document",
+            "read_run_artifact", "read_url", "run_desk", "search_symbol", "start_research_goal",
+            "update_research_goal_status", "web_search"],
+        },
+      },
+    },
+  },
 
   agents: {
     ownership: "explicit",
@@ -28,7 +50,7 @@
         skills: ["s03ft-ops"],
         tools: {
           allow: ["exec", "message"],
-          deny: ["read", "write", "edit", "apply_patch", "process", "browser", "gateway", "sessions_spawn"],
+          deny: ["vibe-trading__*", "read", "write", "edit", "apply_patch", "process", "browser", "gateway", "sessions_spawn"],
         },
       },
       // 告警分析：只能 s03ft gate status / pause
@@ -39,7 +61,7 @@
         skills: ["s03ft-alert"],
         tools: {
           allow: ["exec", "message"],
-          deny: ["read", "write", "edit", "apply_patch", "process", "browser", "gateway", "sessions_spawn"],
+          deny: ["vibe-trading__*", "read", "write", "edit", "apply_patch", "process", "browser", "gateway", "sessions_spawn"],
         },
       },
       // 研究：沙箱内的研究副本；可派生子 agent。沙箱镜像需装好 s03ft 与 freqtrade 2026.10（核对）
@@ -49,7 +71,9 @@
         sandbox: { mode: "all", scope: "agent", workspaceAccess: "rw" },
         skills: ["s03ft-research"],
         tools: {
-          allow: ["read", "write", "edit", "exec", "sessions_spawn"],
+          allow: ["vibe-trading__*", "read", "write", "edit", "exec", "sessions_spawn"],   // MCP 工具的规范名是 <服务器>__<工具>
+          // 研究 agent 跑在沙箱里：沙箱还有一道工具闸门，不放行的话 MCP 工具会在发给模型前被过滤（v2.2 doctor 实测告警）
+          sandbox: { tools: { alsoAllow: ["vibe-trading__*"] } },
           deny: ["process", "browser", "gateway", "message"],
         },
         subagents: { model: "<便宜的模型 id>", allowAgents: ["s03-research"] },   // allowAgents 取值格式（核对）
@@ -62,7 +86,7 @@
         skills: ["s03ft-review"],
         tools: {
           allow: ["read", "write", "sessions_spawn", "message"],
-          deny: ["exec", "process", "edit", "apply_patch", "browser", "gateway"],
+          deny: ["vibe-trading__*", "exec", "process", "edit", "apply_patch", "browser", "gateway"],
         },
         subagents: { model: "<便宜的模型 id>", allowAgents: ["s03-review"] },
       },

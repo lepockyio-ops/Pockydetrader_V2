@@ -31,7 +31,8 @@ metadata: { "openclaw": { "requires": { "bins": ["s03ft", "freqtrade"] } } }
 
 ## 研究前端：找想法 → 筛因子 → 回测 → 统计检验
 所有数字只能来自程序输出（`research/lab/*.json|md`）。
-1. **找想法**：从 Pocky 给的主题、工作区里的文档、筛因子报告和新闻存档汇总出发（v2.41 起没有外部 MCP 工具）。
+1. **找想法**：从 Pocky 给的主题、工作区里的文档、筛因子报告和新闻存档汇总出发。有 `vibe-trading` 工具时（v2.91，默认没有）可以用它读网页、查宏观数据和因子库；
+   它的回测只作粗筛，不能作为证据；登记时 `--ref` 写研究目标 id 或网址。
    并行时派生找想法子 agent（`tasks/idea-scout.md`），每个只负责一个主题。合格的想法用
    `s03ft lab idea add --title … --hypothesis … --mechanism … --falsification … --source agent --ref <文档名或报告路径>` 登记。
 2. **筛因子**：`s03ft lab factors …`。只有 alive / reversed 且 `fdr_significant = True` 才算候选；把报告挂到想法上

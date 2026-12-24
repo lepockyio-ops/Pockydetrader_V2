@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.90 开发版 · 含 v2.83 模拟盘验收工具（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.91 开发版 · 含 v2.83 模拟盘验收工具（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -200,6 +200,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.88 开发版 | 第三阶段模块 A·下单安全（用户决定 2026-12-24，按推荐）：风控模块导入失败时 AgentLive 和临场代理拒绝开新仓（之前放行），已有持仓照常管理；`live-order submit` 再核对方向、最低信心、最长持有天数，边界文件在决定之后改过则整份决定作废；新增账户身份绑定（`/etc/s03/agent-live/account.key`、`account.json`，HMAC 指纹，`s03ft live-account fingerprint` / `check`），只支持 OKX，其他交易所不开新仓；补暂停前、挂单中、暂停后成交三个时点的测试。不影响 AgentPlan 和影子模式。**升级后没有这两个文件，AgentLive 不开新仓** |
 | v2.89 开发版 | 统计检验修复（用户决定 2026-12-24）：移植 Vibe-Trading 上游 `d5a0c475`、`26e9cb94`。`bootstrap_sharpe_ci` 在结果全部相同时 Sharpe 记为 0（之前约 50 亿）；`monte_carlo_permutation` 在不足 3 笔、权益曾不为正、每笔结果相同时只返回原因，不给 p 值；研究报告写明没有计算的原因。两项都只报告、不参与判定，上线判定不变 |
 | v2.90 开发版 | 影子成交口径（用户决定 2026-12-24，借鉴 Vibe-Trading 的保守成交规则）：止损成交再按边界的 `max_slippage_bp` 变差；按已下载费率计入资金费，没覆盖整段持仓时留空、标记并在之后补上；限价要被价格穿过才成交。账本新增 `settlements` 表（逐次平仓的费用明细），`positions` 的列不变，旧账本自动补表；`live report` 把旧口径平仓单独列出。评估登记增加 `settlement_sha256`，影子平仓缺资金费或按旧口径结算时列为证据不足。**升级后旧窗口不能结算，先在原版本结算完再升级** |
+| v2.91 开发版 | 恢复 Vibe-Trading 的 MCP 研究工具（用户决定 2026-12-24，推翻 v2.41 的删除）：从 v2.40 取回 `mcp-guard`、`vt-check`、`s03-vt-mcp` 和 `install.sh --with-vibe-trading`，固定 0.1.21，名单按现在的 76 个工具重新核对，放行 24 个。新增：代理拒绝 resources / prompts 等其他请求；用 `VIBE_TRADING_DENY_TOOL_PREFIXES` 管住多智能体讨论内部的调用；Hermes 配置片段 `config.vibe-trading.yaml` 和 `S03_VT_MCP`（只有 s03-research 的唤醒会带上）。默认不启用；因子库桥接没有恢复。README 路线图新增“Vibe-Trading 接入路线” |
 
 ## 来源
 

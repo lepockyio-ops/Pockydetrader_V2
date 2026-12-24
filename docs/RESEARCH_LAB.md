@@ -3,6 +3,8 @@
 本框架的研究前端由 `fwresearch/` 提供，hyper-trader 与 Pockydetrader 两个模板共用同一份代码。
 统计检验部分移植自 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)（MIT）；**交易逻辑、回测口径和上线门槛由本框架负责**。
 
+> v2.91（用户决定 2026-12-24）：恢复 Vibe-Trading 的 MCP 研究工具（`mcp-guard` 白名单代理、`vt-check`），默认不启用，见[接入 Vibe-Trading 研究工具](#接入-vibe-trading-研究工具v291)；因子库桥接没有恢复。
+>
 > v2.41（用户决定 2026-12-11）：删除 Vibe-Trading 接入（因子库桥接、`vt-check`、MCP 白名单代理 `mcp-guard`）和 BlockBeats 接口 / MCP / 数据快照；
 > 移植的统计检验保留；`fwresearch/blockbeats.py` 改名 `news_rules.py`，新闻守卫规则不变，周期采集只用 Odaily。
 > 下文标了版本号的 Vibe-Trading / BlockBeats 段落是当时的记录，保留作背景，其中的命令已不能用。
@@ -209,7 +211,44 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
   内置 55 个 + Vibe-Trading 408 个 = 463 个因子（Vibe-Trading 因子库 v2.41 已删除）；0 个通过 FDR；15 个名义上 reversed（多重检验后不显著），14 个样本不足。
   这个结果符合预期：不到两年的数据、5 个高度相关的币，不足以支持任何因子结论。
 
-## 接入 Vibe-Trading（v2.2–v2.40，已在 v2.41 删除）
+## 接入 Vibe-Trading 研究工具（v2.91）
+
+给研究 agent（`s03-research`）找想法、粗筛用，**默认不启用**，不接交易。用户决定 2026-12-24，推翻 v2.41 的删除；代码从 v2.40 恢复，工具名单按 v0.1.21 的 76 个工具重新核对，放行 24 个。
+
+| 用途 | 放行的工具 |
+|---|---|
+| 找想法 | `web_search`、`read_url`、`read_document`、`list_skills`、`load_skill`、研究目标 4 个（`start_research_goal`、`get_research_goal`、`add_goal_evidence`、`update_research_goal_status`）、多智能体讨论 3 个（`list_desk_presets`、`run_desk`、`desk_runs`，需要大模型 Key） |
+| 行情与宏观 | `get_market_data`、`get_macro_series`（需要 FRED Key）、`search_symbol`、`pattern_recognition` |
+| 因子与粗筛回测 | `factor_analysis`、`alpha_zoo`、`alpha_bench`、`backtest`、`list_runs`、`get_run_result`、`read_run_artifact`、`project`（只读） |
+
+和 v2.40 相比：`run_swarm` 等 3 个改名为 `run_desk`、`list_desk_presets`、`desk_runs`；策略库的 3 个查询工具上游合并成了 `project`。
+没有放行：`trading_*`、`paper_*`、`project_write`、写文件类，以及财报、A 股数据、期权等其余研究工具（要加由用户决定）。
+
+**四层限制**
+
+1. `mcp-guard` 只列出并放行名单里的工具，其余请求在到达 Vibe-Trading 之前就被拒绝；交易、模拟盘、写文件、shell 类即使误加进名单也拒绝。每次调用和拒绝写入 `research/lab/mcp-audit.log`。
+2. 代理给它设 `VIBE_TRADING_DENY_TOOL_PREFIXES`：多智能体讨论在它自己的进程里调用工具，不经过代理，所以在它那边也拦掉交易和模拟盘工具；环境文件里也打不开 shell 工具。
+3. 子进程只拿到白名单环境变量，交易所、钱包、券商相关的变量一律过滤。
+4. agent 配置里再列一次同样的名单。OpenClaw 只有 `s03-research` 能用；Hermes 的唤醒只有 `s03-research` 且 `S03_VT_MCP=1` 才带上，但**启用后你平时和这个 agent 对话时也会有这些工具**（Hermes 不能按角色收窄）。
+
+**启用步骤**（由你在服务器上做；会升级框架，8 周测试结束前不要做）
+
+```bash
+sudo bash deploy/install.sh --with-vibe-trading   # 建 /opt/s03/vt-venv（约 1 GB），装 vibe-trading-ai==0.1.21，最后自动自检
+sudo editor /etc/s03/vibe-trading.env             # 可选：大模型 Key、FRED Key；agent 账号能读，不要放交易所密钥
+s03ft lab vt-check                                # 全部 ok 才继续
+```
+
+- Hermes：把 `/etc/s03/hermes-templates/config.vibe-trading.yaml` 追加到 `~/.hermes/config.yaml`，`enabled` 改成 `true`，运行 `hermes doctor`；要在唤醒研究任务时使用，再把 `/etc/s03/hermes.env` 的 `S03_VT_MCP` 改成 `1`。
+- OpenClaw：合并 `openclaw.s03.json5` 里 `mcp` 一段，`enabled` 改成 `true`，运行 `openclaw doctor`。
+- 停用：`enabled` 改回 `false`。
+
+**使用限制**：它的回测按“下一根开盘调仓”成交、不模拟止损单，行情是 OKX 现货、日线按 UTC+8 切日，所以只用于找想法，不能作为上线证据。`backtest` 会运行 agent 写的 Python 代码，权限等于 agent 账号。
+
+**验证记录（2026-12-24，v0.1.21，开发机）**：`vt-check` 全部通过：握手成功，24 个工具都在；`trading_account` 被拒；`alpha_zoo` 可用（478 个因子加载成功）；上游自己的拒绝名单生效；注入的假密钥没有传过去。
+没有验证：真实的 Hermes / OpenClaw 上的配置、配了大模型之后的 `run_desk`、服务器上的安装。
+
+## 接入 Vibe-Trading（v2.2–v2.40 的记录，v2.41 删除）
 
 ```bash
 sudo bash deploy/install.sh --with-vibe-trading   # 建 /opt/s03/vt-venv，安装 vibe-trading-ai==0.1.18 与 s03-vt-mcp
