@@ -21,7 +21,7 @@ METRICS = {
     "primary": "mean(net R), max drawdown of cumulative closed R",
     "population": "UTC [start,end), created/opened in window, closed before end",
     "order": "close time then id, simultaneous closes netted for drawdown",
-    "shadow": "realized_r including fees, no funding",
+    "shadow": "realized_r including fees, stop slippage and funding (v2.90), limit fills need trade-through",
     "freqtrade": "close_profit_abs / fw_init_risk",
     "secondary": "median,win rate,payoff,profit factor,worst,loss streak,fill rate,wakes,rejections",
     "uncertainty": "per group avg R, resample active UTC close days, 2000 draws, seed 282, central 95%",
@@ -129,7 +129,8 @@ def _config(raw, now):
         paths.append(src["db"])
     _require(all(Path(p).is_absolute() and Path(p).name != REGISTRY and Path(p).resolve() == Path(p)
                  for p in paths) and len(set(paths)) == len(paths), "各组须单独指定快照绝对路径")
-    return {**c, "protocol": PROTOCOL, "metrics": METRICS, "evaluator_sha256": _hash(Path(__file__))}
+    return {**c, "protocol": PROTOCOL, "metrics": METRICS, "evaluator_sha256": _hash(Path(__file__)),
+            "settlement_sha256": _hash(Path(live.__file__))}      # v2.90：影子结算在 live.py，一并冻结
 
 
 def _link(previous, seq, event):
@@ -274,6 +275,9 @@ def _shadow(c, paper=None):
     types = defaultdict(Counter)
     rejected = 0
     with _snapshot(c["shadow"]) as (db, digest):
+        priced = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settlements'").fetchone():
+            priced = dict(db.execute("SELECT position_id, sum(funding_r IS NULL) FROM settlements GROUP BY position_id"))
         for w in db.execute("SELECT wake_id, at, status FROM wakes"):
             at = _time(w["at"])
             if start <= at < end:
@@ -341,6 +345,10 @@ def _shadow(c, paper=None):
     times = sorted(at for at, status in wakes.values() if status == "ok")
     gaps = [(b - a).total_seconds() / 3600 for a, b in zip([start, *times], [*times, end])]
     issues = [] if times and max(gaps) <= c["max_gap_hours"] else ["有效唤醒覆盖不足"]
+    if any(r["id"] not in priced for r in rows):
+        issues.append("有影子平仓按 v2.90 之前的口径结算")
+    if any(priced.get(r["id"]) for r in rows):
+        issues.append("有影子平仓缺资金费数据")
     counts = Counter(status for _, status in wakes.values())
     return {**_summary(rows, c, issues), "sha256": digest, "wakes": dict(counts),
             "wake_ok_rate": _ratio(counts["ok"], len(wakes)), "max_gap_hours": max(gaps),
@@ -628,6 +636,7 @@ def _execution(c, groups, paper, trades):
 def _evaluate(c):
     _require(c["protocol"] == PROTOCOL and c["metrics"] == METRICS and c["evaluator_sha256"] == _hash(Path(__file__)),
              "请使用登记时的评估版本")
+    _require(c.get("settlement_sha256") == _hash(Path(live.__file__)), "影子结算代码与登记时不同，请使用登记时的版本")
     paired = "execution" in c
     paper, trades = {}, {}
     groups = {"shadow": _shadow(c, paper if paired else None)}
@@ -650,7 +659,7 @@ def _evaluate(c):
                 k: a[k] - b[k] if a["n"] and b["n"] else None for k in ("avg_r", "max_drawdown_r")}
     return {"groups": groups, "descriptive_deltas": differences, **extra,
             "notes": ["组间差为独立样本统计，逐笔配对仅见 execution。离线副本不能证明官方模拟环境。",
-                      "影子已扣双边费用，未计资金费。回撤仅按已平仓累计 R 计算。",
+                      "影子已扣双边费用、止损滑点和资金费。回撤仅按已平仓累计 R 计算。",
                       "指标结果不授权交易、切换档位或解除锁定。"]}
 
 

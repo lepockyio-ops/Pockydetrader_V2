@@ -266,7 +266,8 @@ def test_stop_settles_on_later_bar_with_gap_at_open(con, data):
     assert out["stopped"] == [pid]
     pos = dict(con.execute("select * from positions where id = ?", (pid,)).fetchone())
     fill = 100 * (1 + b["max_slippage_bp"] / 1e4)
-    expect = (94.0 - fill) / (fill - 95.0) - b["shadow"]["fee_bp"] / 1e4 * (fill + 94.0) / (fill - 95.0)
+    px = 94.0 * (1 - b["max_slippage_bp"] / 1e4)                      # v2.90：止损再计入滑点上限
+    expect = (px - fill) / (fill - 95.0) - b["shadow"]["fee_bp"] / 1e4 * (fill + px) / (fill - 95.0)
     assert pos["status"] == "closed" and pos["close_reason"] == "stop" and pos["realized_r"] == pytest.approx(expect)
 
 
@@ -280,7 +281,7 @@ def test_limit_fills_only_after_decision_then_expires(con, data):
     assert live.update(b, con, NOW + timedelta(minutes=1), data)["filled"] == []
     # 决定所在那根（15:00–16:00）也不算；16:00 开始的那根触及限价才成交
     write_bars(data, BTC, "1h", [100.0] * 199 + [99.2, 99.8, 99.8], end + timedelta(hours=2),
-               lows=[99.9] * 199 + [99.0, 99.0, 99.4])
+               lows=[99.9] * 199 + [99.0, 99.0, 99.4])                # 99.4 < 99.5：穿过
     out = live.update(b, con, end + timedelta(hours=2, minutes=1), data)
     assert out["filled"] == [pend["position_id"]]
     assert live.positions(con)[0]["entry_price"] == 99.5
