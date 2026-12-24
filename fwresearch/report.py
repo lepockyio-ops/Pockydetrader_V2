@@ -63,7 +63,7 @@ def _dup_lines(res: dict[str, Any]) -> list[str]:
     out = []
     libs = res.get("libraries") or []
     if len(libs) > 1:
-        out.append(f"- 候选因子库：{', '.join(libs)}（alpha158 / alpha101 / haa 为公开因子按原公式重写，见 NOTICE.md）")
+        out.append(f"- 候选因子库：{', '.join(libs)}（alpha158 / alpha101 / haa / gtja191 / academic 为公开因子按原公式重写，见 NOTICE.md）")
     r = res.get("redundancy")
     if r:
         out.append(f"- 换皮检测：与 {r['n_known']} 个已知因子（{', '.join(r['libraries'])}）比较，取 {r['n_dates']} 个时间点；"

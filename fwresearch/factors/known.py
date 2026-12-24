@@ -1,16 +1,18 @@
 """已知因子库（v2.74，“因子真值表”）：把公开的经典因子按原公式重写，用来
 
 1. 判断新候选是不是已有因子“换皮”（见 redundancy.py：与已知因子的最大相关）；
-2. 作为普通候选参加筛选（`lab factors --library alpha158,alpha101,haa`）。
+2. 作为普通候选参加筛选（`lab factors --library alpha158,alpha101,haa,gtja191,academic`）。
 
-三个来源（都只复用公式，不复制代码；见 NOTICE.md）：
+五个来源（都只复用公式，不复制代码；见 NOTICE.md）：
 - alpha158_*：Microsoft Qlib Alpha158 的 158 个特征（Apache-2.0 的公式），窗口 5/10/20/30/60，与 Qlib 默认一致。
 - alpha101_*：Kakushadze (2015) "101 Formulaic Alphas" 中不需要行业中性化（IndNeutralize）和市值（cap）的 82 个。
   论文的小数窗口按论文约定向下取整；adv{d} 为过去 d 根的平均成交额（vwap×volume）。
 - haa_*：Hyper-Alpha-Arena（Apache-2.0）的 86 个内置因子中只用 OHLCV（和资金费率）就能算的 82 个
   （22 个注册表因子 + 64 个表达式因子；CVD、持仓量变化、主动买入比、盘口深度 4 个需要逐笔或盘口数据，没有收录，见 SKIPPED）。
+- gtja191_*（v2.100）：国泰君安 191 因子中的 185 个，见 gtja191.py。
+- academic_*（v2.100）：只用价格和成交量的 7 个学术因子，见 academic.py。
 
-vwap：panel 有 "vwap" 列就用它，否则用典型价 (H+L+C)/3 近似（加密 K 线没有逐笔 VWAP）。用到 vwap 的因子在 notes 里注明。
+vwap：panel 有 "vwap" 列就用它，否则用典型价 (H+L+C)/3 近似（加密 K 线没有逐笔 VWAP）。用到 vwap 的因子在 notes 里注明（gtja191 见模块说明）。
 原式里为防除零加的常数（如 +0.0001、+1e-12）照抄；分母为 0 时本框架统一给 NaN（ops.safe_div），不给 inf。
 """
 from __future__ import annotations
@@ -18,6 +20,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from fwresearch.factors import academic, gtja191
 from fwresearch.factors import ops as o
 from fwresearch.factors import ta
 from fwresearch.factors.zoo import Factor, Panel
@@ -26,6 +29,8 @@ SOURCES = {
     "alpha158": "Microsoft Qlib Alpha158（Apache-2.0，公式重写）",
     "alpha101": "Kakushadze (2015) 101 Formulaic Alphas（公式重写）",
     "haa": "Hyper-Alpha-Arena 内置因子（Apache-2.0，公式重写；原实现基于 pandas_ta）",
+    "gtja191": "国泰君安 (2017)《基于短周期价量特征的多因子选股体系》191 因子（公式重写）",
+    "academic": "学术因子：低贝塔、动量、52 周高点、非流动性等（公式重写）",
 }
 SKIPPED = {
     "haa_cvd_ratio": "需要逐笔主动买卖量（CVD），K 线数据没有",
@@ -34,6 +39,8 @@ SKIPPED = {
     "haa_depth_ratio": "需要盘口深度快照",
     **{f"alpha101_{i:03d}": "需要行业中性化（IndNeutralize）或市值（cap）"
        for i in (48, 56, 58, 59, 63, 67, 69, 70, 76, 79, 80, 82, 87, 89, 90, 91, 93, 97, 100)},
+    **{f"gtja191_{i:03d}": why for i, why in gtja191.SKIPPED.items()},
+    **{f"academic_{k}": why for k, why in academic.SKIPPED.items()},
 }
 VWAP_NOTE = "vwap 缺省时用 (H+L+C)/3 近似"
 
@@ -800,12 +807,14 @@ def _haa() -> None:
 _alpha158()
 _alpha101()
 _haa()
+gtja191.register(lambda i, theme, formula, fn, notes: _reg("gtja191", f"{i:03d}", theme, formula, fn, notes=notes))
+academic.register(lambda name, theme, formula, fn, cols, notes: _reg("academic", name, theme, formula, fn, cols, notes))
 
 LIBRARIES = {lib: [f for f in KNOWN.values() if f.source == lib] for lib in SOURCES}
 
 
 def library(names: list[str] | None) -> list[Factor]:
-    """按库名取因子；all = 三个库全部。"""
+    """按库名取因子；all = 全部库。"""
     names = list(SOURCES) if not names or "all" in names else names
     bad = [n for n in names if n not in SOURCES]
     if bad:

@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.98 开发版 · 含 v2.83 离线证据采集（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.100 开发版 · 含 v2.83 离线证据采集（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -210,6 +210,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.96 开发版 | 三方分风险份额（用户决定 2026-12-24，按推荐）：边界 `allocation` 可加 `live` 区间，`s03ft gate allocate` 可带 `--live-share`，三方合计 ≤ 1，调高限幅、调低不限。分配文件里已有的 `live` 不会被两方分配或自动回退丢掉（丢了 AgentLive 会变回 1）；基准配置的 `allocation` 可写 `live`；`agent operator-report` 分过临场单份额时一并比较临场单账户。不写 `live` 时行为不变 |
 | v2.97 开发版 | 临场单自动回退与锁定（用户决定 2026-12-24，按推荐）：新增 `s03ft/live_guard.py` 和 `s03ft live-order guard`（`s03-live-guard.timer` 每 5 分钟，示例值，默认不启用）。`/etc/s03/agent-live/guard.json` 由你写，没有它行为不变。回撤超限或缺止损立即锁定，对账异常连续两次检查都在才锁定；锁定后不开新仓、撤未成交的入场单，已有持仓照常管理。只由你删除 `/var/lib/s03-live-risk/guard-lock.json` 解锁。监控新增 `live_locked` 告警 |
 | v2.98 开发版 | 临场单逐单确认（用户决定 2026-12-24，按推荐；只用于官方模拟盘，没有真钱路径）：新增 `s03ft/live_confirm.py` 和 `s03ft live-confirm list / yes / no`（yes、no 只能用 root 运行）。`/etc/s03/agent-live/confirm.json` 由你写，没有它行为不变。启用后发信号、定价、占用三步都要有绑定这份单内容的确认，确认不绕过任何检查；减少风险的操作不需要确认。监控新增 `live_confirm_needed` 告警 |
+| v2.100 开发版 | 已知因子库新增两个来源（用户决定 2026-12-24，按推荐）：`fwresearch/factors/gtja191.py`（国泰君安 191 中的 185 个）和 `fwresearch/factors/academic.py`（7 个学术因子），公式重写、代码自写。缺 A 股指数、市值或财务数据的不收录，也不用价格代理。`--library all` 与换皮检测默认包含它们，候选从 377 个增加到 569 个，结果不能直接和旧版的 `all` 比较显著个数。只影响研究工具，不改变策略和下单 |
 
 ## 来源
 
