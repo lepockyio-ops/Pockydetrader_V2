@@ -58,7 +58,10 @@ class LiveGate:
                                "pair_cooldowns": r.get("pair_cooldowns", {})}
             except Exception as e:                       # noqa: BLE001 - 只读汇总，不影响其他部分
                 out["risk"] = {"error": f"风控状态不可读：{type(e).__name__}"}
-        orders = book.list_orders(now)
+        orders = book.list_orders(now)                   # 会给旧库补表，放在下面的只读查询之前
+        if out["entry_blocked"] is None and book.lost_halted(now):
+            out["entry_blocked"] = book.LOST_HALT
+        out["lost_entries"] = book.lost_results(now, 7 * 86400)
         out["orders"] = orders
         out["pending_requests"] = [{"id": o["id"], **r} for o in orders for r in o["requests"] if r["outcome"] is None]
         out["pending_follow"] = [o["id"] for o in orders if o.get("shadow_follow") and o["shadow_follow"]["outcome"] is None]

@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.92 开发版 · 含 v2.83 模拟盘验收工具（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.93 开发版 · 含 v2.83 模拟盘验收工具（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -202,6 +202,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.90 开发版 | 影子成交口径（用户决定 2026-12-24，借鉴 Vibe-Trading 的保守成交规则）：止损成交再按边界的 `max_slippage_bp` 变差；按已下载费率计入资金费，没覆盖整段持仓时留空、标记并在之后补上；限价要被价格穿过才成交。账本新增 `settlements` 表（逐次平仓的费用明细），`positions` 的列不变，旧账本自动补表；`live report` 把旧口径平仓单独列出。评估登记增加 `settlement_sha256`，影子平仓缺资金费或按旧口径结算时列为证据不足。**升级后旧窗口不能结算，先在原版本结算完再升级** |
 | v2.91 开发版 | 恢复 Vibe-Trading 的 MCP 研究工具（用户决定 2026-12-24，推翻 v2.41 的删除）：从 v2.40 取回 `mcp-guard`、`vt-check`、`s03-vt-mcp` 和 `install.sh --with-vibe-trading`，固定 0.1.21，名单按现在的 76 个工具重新核对，放行 24 个。新增：代理拒绝 resources / prompts 等其他请求；用 `VIBE_TRADING_DENY_TOOL_PREFIXES` 管住多智能体讨论内部的调用；Hermes 配置片段 `config.vibe-trading.yaml` 和 `S03_VT_MCP`（只有 s03-research 的唤醒会带上）。默认不启用；因子库桥接没有恢复。README 路线图新增“Vibe-Trading 接入路线” |
 | v2.92 开发版 | 研究判定两项提示与验收用例（用户决定 2026-12-24，参考 claude-trading-skills 与 nautilus_trader，代码自写）：`s03ft research verdict` 的报告新增同等持仓对照（`fwresearch/exposure.py`，按周配对，整段与样本外段各一次）和样本外段是否被别的想法看过（`IdeaBook.holdout_reuse`），`lab idea holdout` 登记时也会提示。两项都只报告，不改变判定。新增 `docs/AGENT_LIVE_ORDER_CASES.md`：19 条临场单模拟盘补充用例，并写明入场答复丢失时仓位没有止损的已知缺口。交易代码没有改 |
+| v2.93 开发版 | 临场单入场答复丢失的自动处理（用户决定 2026-12-24，4 点都同意）：新增 `s03ft/live_recover.py`，AgentLive 发现已占用但本地没有交易时向 OKX 查单，没成交撤单、已成交用只减仓市价单平掉、连续 5 分钟（示例值）查不到才释放，对不上不动任何单。自动平仓后当天（UTC）不再开新仓。执行库新增只追加的 `lost_entry` 表，`live-order status` / `export` 显示结果，监控新增 `live_entry_recovered` 告警。只在 AgentLive 生效，AgentPlan 没有改 |
 
 ## 来源
 

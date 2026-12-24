@@ -278,6 +278,19 @@ class BinanceMonitor:
             self.journal.write("error", where="live_book", error=type(e).__name__)
             return []
 
+    LOST_WINDOW_S = 3600      # 示例值：只报最近一小时内处理完的；监控重启后最多重报一次
+
+    def lost_entries(self, now: float) -> list[dict]:
+        """v2.93：只读执行库里刚处理完的答复丢失入场。读不到时写错误日志。"""
+        from datetime import datetime, timezone
+
+        from s03ft import live_order
+        try:
+            return live_order.lost_results(datetime.fromtimestamp(now, timezone.utc), self.LOST_WINDOW_S, self.cfg.live_book)
+        except Exception as e:                                   # noqa: BLE001
+            self.journal.write("error", where="live_book", error=type(e).__name__)
+            return []
+
     def auto_pause(self, a: Alert) -> bool:
         """v2.46（A13）：告警类型在 [auto_pause] rules 里 → 调 freqtrade stopentry 暂停新开仓。返回是否已暂停。
         同一类告警 cooldown_s 内只调用一次；调用失败写日志，不影响告警本身。"""
@@ -569,6 +582,7 @@ class BinanceMonitor:
                         self.handle(self.engine.check_partial_entries(partial, now))
                     if self.cfg.live_book:
                         self.handle(self.engine.check_live_book(self.live_book_issues(now), now))
+                        self.handle(self.engine.check_lost_entries(self.lost_entries(now), now))
                     if ft_ok:
                         if state is not None:
                             n_open = sum(1 for t in trades if t.get("is_open"))
