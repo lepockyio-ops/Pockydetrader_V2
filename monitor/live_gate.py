@@ -78,6 +78,11 @@ class LiveGate:
         orders = book.list_orders(now)                   # 会给旧库补表，放在下面的只读查询之前
         if out["entry_blocked"] is None and book.lost_halted(now):
             out["entry_blocked"] = book.LOST_HALT
+        try:
+            out["confirm"] = book.confirm_view(now)
+        except (ValueError, OSError) as e:
+            out["confirm"] = {"required": True, "orders": [], "error": str(e)[:200] if type(e) is ValueError else type(e).__name__}
+            out["entry_blocked"] = out["entry_blocked"] or f"逐单确认设定不可用：{out['confirm']['error']}"
         out["guard"] = live_guard.status(now)
         out["lost_entries"] = book.lost_results(now, 7 * 86400)
         out["orders"] = orders

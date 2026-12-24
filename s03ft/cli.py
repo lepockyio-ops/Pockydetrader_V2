@@ -677,6 +677,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     live_order.add_parser(sub, emit)                             # v2.79：临场单（模块 A，限官方模拟盘）
     from s03ft import live_doctor; live_doctor.add_parser(sub, emit)   # noqa: E702  v2.87：影子模式上线体检（模块 A，只读）
+    from s03ft import live_confirm; live_confirm.add_parser(sub, emit)   # noqa: E702  v2.98：逐单确认（yes / no 只能由 root 运行）
     from s03ft import live_account; live_account.add_parser(sub, emit)   # noqa: E702  v2.88：账户绑定（模块 A，不联网）
     from s03ft import live_risk; live_risk.add_parser(sub, emit)   # noqa: E702  v2.81：模块 B 熔断与冷却（只读查询）
     live_eval.add_parser(sub, emit)

@@ -301,6 +301,8 @@ else
   # 熔断状态目录归 s03trader，agent 只读，不能放在 agent 可写的 /var/lib/s03-live
   install -m 0644 "$SRC/deploy/agent-live/risk.example.json" "$R/etc/s03/agent-live/risk.example.json"
   install -d -m 2750 "$R/var/lib/s03-live-risk"; own "s03trader:$OC_GROUP" "$R/var/lib/s03-live-risk"
+  # v2.98：临场单逐单确认。只放示例，不创建 confirm.json（由你写）
+  install -m 0644 "$SRC/deploy/agent-live/confirm.example.json" "$R/etc/s03/agent-live/confirm.example.json"
   # v2.97：临场单自动回退与锁定。只放示例和定时器，不创建 guard.json（由你写），不启用定时器
   install -m 0644 "$SRC/deploy/agent-live/guard.example.json" "$R/etc/s03/agent-live/guard.example.json"
   sub "$H/systemd/s03-live-guard.service" "$SD/s03-live-guard.service"; install -m 0644 "$H/systemd/s03-live-guard.timer" "$SD/"

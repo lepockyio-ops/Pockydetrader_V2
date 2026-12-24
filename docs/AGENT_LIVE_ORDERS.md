@@ -120,6 +120,31 @@ AgentLive 每轮发现这种单据就向交易所查清（`s03ft/live_recover.py
 - 处理完监控发一次 `live_entry_recovered`（平仓为 critical，其余为 warning）。自定义了 `rules_enabled` 的要自己加上它。
 - 超过 120 秒没处理完会先触发 `live_book_stuck`。`[auto_pause]` 含这条规则时 bot 会被暂停，**要你手动恢复**，不会次日自动恢复。
 
+## 逐单确认（v2.98）
+
+用户决定 2026-12-24（按推荐）。启用后，交易员的每份新开仓都要等你本人确认，AgentLive 才会下单。**只用于独立官方模拟盘，没有真钱路径。**默认不启用：没有 `/etc/s03/agent-live/confirm.json` 时行为不变。
+
+| 你的答复 | 结果 |
+|---|---|
+| `yes` | 下一根 1 分钟 K 线起按原流程执行。授权、边界、风控、自动锁定、最新价和到期时间照样重查，价格超出决定的滑点范围就不下单 |
+| `no` | 取消这份单。已经 `yes` 但还没执行的也可以改成 `no` |
+| 没答复 | 到期自动作废。限价单按边界的 `limit_valid_min`，IOC 单按 `ioc_wait_min` |
+
+- 收紧止损、减仓、平仓不需要确认，因为只减少风险。
+- 答复是 root 拥有的文件，绑定这份单的内容。agent 账号、临场代理和 AgentLive 都写不了。**如果你给 agent 账号开了免密 sudo，它就能代你确认，这项保护不成立。**
+- 影子记录照常进行，你拒绝或没答复的单在影子账本里仍会有结果。启用后模拟盘的成绩包含你的取舍，不再是交易员自己的成绩，评估时要分开看。
+- 有单等确认时监控发一次 `live_confirm_needed`（自定义了 `rules_enabled` 的要自己加上）。
+
+```bash
+sudo install -o root -g root -m 0644 /etc/s03/agent-live/confirm.example.json /etc/s03/agent-live/confirm.json
+sudo editor /etc/s03/agent-live/confirm.json      # enabled 改为 true；ioc_wait_min 示例值 30（分钟），未经数据验证
+sudo s03ft live-confirm list                      # 等待中的单：方向、价格、止损、理由、失效条件、到期时间
+sudo s03ft live-confirm yes <单据编号>            # 会再显示一遍并要求输入 y
+sudo s03ft live-confirm no <单据编号>
+```
+
+真钱试点（v2.84）仍没有开发，要等关卡 3 由你决定。
+
 ## 命令
 
 ```

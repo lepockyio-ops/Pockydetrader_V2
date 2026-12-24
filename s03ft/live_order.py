@@ -20,7 +20,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from s03ft import live, market, plans, testnet
+from s03ft import live, live_confirm, market, plans, testnet
 
 ROOT = Path(os.environ.get("S03_LIVE_ROOT", "/var/lib/s03-ft-live"))
 HOLD = Path("/etc/s03/agent-hold")
@@ -247,6 +247,9 @@ def submit(decision_id: str, wake_id: str, now: datetime, b: dict) -> dict:
             or raw["expected_hold_days"] > b["max_hold_days"]:
         raise ValueError("决定的方向、信心或持有天数已不在当前边界内")
     window = timedelta(minutes=b["limit_valid_min"]) if d["order_type"] == "limit" else timedelta(seconds=IOC_WINDOW_S)
+    ask = live_confirm.load_settings()
+    if ask and d["order_type"] != "limit":       # v2.98：要等你确认，IOC 单的等待时间改用你设定的值；下单前仍按最新价核对滑点
+        window = timedelta(minutes=ask["ioc_wait_min"])
     expires = _stamp(decided + window)
     src = {"entry": entry, "entry_hash": market._hash(entry), "order": d}
     with _write(now) as (db, at):
@@ -336,6 +339,12 @@ def inspect(pair, now, b, *, oid=None, price=None, claim=False, pending=False, p
                 or (price is not None and invalid(d, price))):
             _move(db, row["id"], "cancelling" if pending else "invalidated", at)
             return None
+        if not pending and live_confirm.load_settings():         # v2.98：发信号、定价、占用都要有你的确认；已挂出的单不再问
+            said = live_confirm.answer(row["id"], _confirm_key(row))
+            if said == "no":
+                _move(db, row["id"], "cancelled", at)
+            if said != "yes":
+                return None
         if claim:
             held = db.execute("SELECT id,pair FROM orders WHERE state='filled'").fetchall()
             if len(held) >= b["max_open"] or sorted((r["id"], r["pair"]) for r in held) != sorted(positions):
@@ -349,6 +358,29 @@ def inspect(pair, now, b, *, oid=None, price=None, claim=False, pending=False, p
             _move(db, oid, "claimed", at)
             db.execute("INSERT INTO entry_request VALUES(?,?,?,?)", (oid, tag, amount, rate))
         return row["id"], d
+
+
+def _confirm_key(row) -> str:
+    """你确认的是哪份内容：来源、边界和到期时间任何一项变了，旧的确认就对不上。"""
+    return market._hash([row["id"], row["source"], row["bounds_hash"], row["expires"]])
+
+
+def confirm_view(now: datetime, path=None) -> dict:
+    """v2.98（只读）：是否要逐单确认，以及还没到期的等待单。"""
+    if live_confirm.load_settings() is None:
+        return {"required": False, "orders": []}
+    out = []
+    with _ro(path) as db:
+        for row in db.execute("SELECT * FROM orders WHERE state='waiting' AND expires>? ORDER BY submitted", (_stamp(now),)):
+            d, raw = _read(row), json.loads(row["source"])["entry"]["decision"]
+            key = _confirm_key(row)
+            try:
+                said = live_confirm.answer(row["id"], key)
+            except ValueError as e:
+                said = str(e)
+            out.append({"id": row["id"], "key": key, **d, "reason": raw["reason"], "invalidation": raw["invalidation"],
+                        "expires": row["expires"], "answer": said})
+    return {"required": True, "orders": out}
 
 
 def waiting_order(oid: str) -> dict | None:
@@ -831,6 +863,9 @@ def status_text(r: dict) -> str:
     lines = ["开仓：" + ("被拦 — " + "；".join(blocked) if blocked else "允许")]
     if guard.get("locked"):
         lines.append(f"已锁定（{guard['locked']['at']}）：" + "；".join(guard["locked"]["reasons"]))
+    asked = [o for o in (r.get("confirm") or {}).get("orders") or [] if o["answer"] is None]
+    if asked:
+        lines.append(f"等你确认 {len(asked)} 份（s03ft live-confirm list）：" + "；".join(f"{o['id']} {o['pair']}" for o in asked))
     orders = r.get("orders") or []
     lines.append(f"活动单 {len(orders)} 份" + ("：" if orders else ""))
     for o in orders:

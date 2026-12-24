@@ -47,7 +47,7 @@ class AlertConfig:
     cooldown_s: int = 15 * 60             # 同一标的、同一规则 15 分钟内只告警一次
     crit_cooldown_s: int = 5 * 60
     max_llm_per_hour: int = 6             # 每小时最多转给 OpenClaw 6 次；critical 不占额度
-    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "live_book_stuck", "live_entry_recovered", "live_locked", "ft_status_stale",
+    rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "live_book_stuck", "live_entry_recovered", "live_locked", "live_confirm_needed", "ft_status_stale",
                                       "bot_stopped", "news_guard_stale",
                                       "funding_extreme", "ref_deviation", "feed_stale")
 
@@ -335,6 +335,23 @@ class AlertEngine:
         return [Alert("临场单", "live_locked", SEV_CRIT, None, None, now,
                       f"临场单已自动锁定，不再开新仓，已有持仓照常管理。原因：{'；'.join(lock['reasons'])}。核对后由你解锁",
                       {"at": lock["at"]})]
+
+    def check_live_confirm(self, orders: list[dict], now: float | None = None) -> list[Alert]:
+        """v2.98：有临场单等用户确认。每份只报一次；用 critical 是因为有时限，不能被每小时转发上限挡掉。"""
+        now = now if now is not None else self.clock()
+        if not self._on("live_confirm_needed"):
+            return []
+        seen = self.__dict__.setdefault("_confirm_seen", set())
+        out = []
+        for o in orders:
+            if o["answer"] is None and o["id"] not in seen:
+                seen.add(o["id"])
+                out.append(Alert(o["pair"], "live_confirm_needed", SEV_CRIT, o["entry_price"], None, now,
+                                 f"模拟盘临场单 {o['id']} 等用户本人确认：{'做多' if o['side'] > 0 else '做空'} {o['entry_price']:g}，"
+                                 f"止损 {o['stop']:g}，风险系数 {o['risk_scale']:g}，{o['expires'][:16]}（UTC）前有效。"
+                                 "用户运行 sudo s03ft live-confirm yes（或 no）加单据编号；agent 不能代为确认",
+                                 {"order_id": o["id"]}))
+        return out
 
     def check_positions(self, positions: list[PositionView], now: float | None = None) -> list[Alert]:
         now = now if now is not None else self.clock()
