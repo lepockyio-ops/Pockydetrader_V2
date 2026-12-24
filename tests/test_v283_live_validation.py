@@ -48,7 +48,7 @@ class Validation(unittest.TestCase):
         for name in ev._cases("okx"):
             self.record(name)
 
-    def study(self, minimum=0, protect=True, follow=None):
+    def study(self, minimum=0, protect=True, follow=None, export=False):
         # 复用 v2.82 样例，经正式登记和结算入口生成实际哈希链，不伪造最终结果。
         source = fixtures.Evaluation()
         source.setUp()
@@ -67,6 +67,9 @@ class Validation(unittest.TestCase):
             source.sql("ALTER TABLE trades ADD COLUMN exit_reason TEXT", path=source.agent)
             source.sql("UPDATE trades SET exit_reason=?", ("stop_loss" if follow == "other" else "al_shadow_exit",),
                        source.agent)
+        if export:
+            source.sql("ALTER TABLE trades ADD COLUMN close_rate REAL", path=source.agent)
+            source.sql("UPDATE trades SET close_rate=96", path=source.agent)
         source.config["min_avg_r"] = minimum
         result = source.compare()
         self.manifest["study"] = {"id": "test", "receipt": result["receipt"], "head": result["head"]}
@@ -77,6 +80,183 @@ class Validation(unittest.TestCase):
 
     def check(self):
         return ev.validate("okx", self.bundle)
+
+    def archive(self, follow="closed"):
+        source = self.study(follow=follow, export=True)
+        for case in set(ev._cases("okx")) - {"tests", "reconcile", "follow"}:
+            self.record(case)
+        # 使用模块 A 的正式离线导出格式。状态命令本身可能开启写事务，故只合成其归档输出。
+        rows = live_order.export(source.book, source.shadow, source.agent)
+        account = dict(errors=[], killed=False, halt=None, streak_until=None)
+        payloads = {
+            "order-status": dict(ok=True, orders=[], pending_requests=[], pending_follow=[], issues=[], mismatches=[],
+                                 risk=dict(account, set=True, pair_cooldowns={})),
+            "order-export": dict(ok=True, rows=rows),
+            "risk-status": dict(ok=True, risk={"enabled": True}, account=account, closed_trades=1, pair_cooldowns={}),
+            "ci": dict(id=123, repository={"full_name": "lepockyio-ops/Pockydetrader_V2"}, head_sha="a" * 40,
+                       status="completed", conclusion="success", pytest=dict(full_suite=True, passed=100, failures=0,
+                                                                           errors=0, validation_passed=10, validation_skipped=0)),
+        }
+        for name, payload in payloads.items():
+            envelope = dict(exchange="okx", revision="a" * 40, instance="test-01", receipt=self.manifest["study"]["receipt"],
+                            at="2027-01-02T02:00:00Z", payload=payload)
+            (self.bundle / (name + ".json")).write_text(json.dumps(envelope), encoding="utf-8")
+
+    def change(self, name, transform):
+        path = self.bundle / (name + ".json")
+        raw = path.read_bytes()
+        data = json.loads(raw)
+        transform(data)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return raw
+
+    def seal(self):
+        result = ev.collect("okx", self.bundle)
+        self.assertTrue(result["ok"], result)
+        (self.bundle / "collection.json").write_text(json.dumps(result), encoding="utf-8")
+        return result
+
+    def test_collect_cli_read_only_and_report(self):
+        self.archive()
+        before = {p: ev._hash(p) for p in self.bundle.iterdir()}
+        with patch.object(live_order, "_write", side_effect=AssertionError), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["live-eval", "collect", "--exchange", "okx", "--bundle", str(self.bundle)]), 0)
+        self.assertEqual(before, {p: ev._hash(p) for p in self.bundle.iterdir()})
+        result = json.loads(out.getvalue())
+        self.assertFalse(result["live_authorized"])
+        self.assertEqual(result["orders"], 1)
+        self.assertEqual(result["risk"]["closed_trades"], 1)
+        self.assertEqual(set(result["observed"]), {"tests", "reconcile", "follow"})
+        self.assertFalse(self.check()["ok"])
+        self.assertEqual(self.seal(), result)
+        report = ev.validation_report(self.root)
+        self.assertEqual(report["passed"], ["okx"])
+        self.assertEqual(report["venues"]["okx"]["checks"]["follow"]["source"], "collection.json")
+        self.assertFalse(report["live_authorized"])
+
+    def test_conflicting_inputs_and_unavailable_reconciliation(self):
+        self.archive()
+        for name, change in [
+            ("ci", lambda d: d.update(exchange="binance")),
+            ("ci", lambda d: d["payload"].update(head_sha="b" * 40)),
+            ("ci", lambda d: d["payload"]["pytest"].update(validation_skipped=False)),
+            ("order-status", lambda d: d.update(instance="another")),
+            ("order-status", lambda d: d["payload"].update(mismatches=None)),
+            ("order-status", lambda d: d["payload"].update(orders=[{"id": "extra"}])),
+            ("order-export", lambda d: d.update(receipt="b" * 64)),
+            ("order-export", lambda d: d.update(revision="b" * 40)),
+            ("order-export", lambda d: d["payload"]["rows"].clear()),
+            ("order-export", lambda d: d["payload"]["rows"].append(d["payload"]["rows"][0])),
+            ("order-export", lambda d: d["payload"]["rows"][0]["live"].update(close_rate=111)),
+            ("order-export", lambda d: d["payload"]["rows"][0].update(shadow_follow=None)),
+            ("order-export", lambda d: d["payload"]["rows"][0]["shadow"].update(realized_r=999)),
+            ("order-status", lambda d: d["payload"].update(pending_follow=["missing"])),
+            ("risk-status", lambda d: d.update(at=fixtures.START)),
+            ("risk-status", lambda d: d.update(at="2027-01-06T00:00:00Z")),
+            ("risk-status", lambda d: d["payload"]["risk"].update(enabled=False)),
+            ("risk-status", lambda d: d["payload"]["account"].update(killed=True)),
+            ("risk-status", lambda d: d["payload"].update(closed_trades=0)),
+        ]:
+            with self.subTest(name=name, change=change):
+                raw = self.change(name, change)
+                self.assertFalse(ev.collect("okx", self.bundle)["ok"])
+                (self.bundle / (name + ".json")).write_bytes(raw)
+
+    def test_lost_entry_closed_without_local_trade(self):
+        """v2.93：答复丢失后自动平仓的单据没有本地交易。有处理记录才接受，导出缺这条记录就拒绝。"""
+        s = self.study(export=True)
+        with closing(sqlite3.connect(s.book)) as book, book:
+            for (name,) in book.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+                book.execute(f"DROP TRIGGER {name}")
+            book.execute("DELETE FROM order_history")
+            book.executescript(live_order.LOST_SCHEMA)
+        s.sql("DELETE FROM trades", path=s.agent)
+        s.sql("ALTER TABLE trades ADD COLUMN exit_reason TEXT", path=s.agent)
+
+        def crosscheck(change=lambda row: None):
+            rows = live_order.export(s.book, s.shadow, s.agent)
+            change(rows[0])
+            account = dict(errors=[], killed=False, halt=None, streak_until=None)
+            status = dict(orders=[], pending_requests=[], pending_follow=[], issues=[], mismatches=[],
+                          risk=dict(account, set=True, pair_cooldowns={}))
+            risk = dict(risk={"enabled": True}, account=account, closed_trades=0, pair_cooldowns={})
+            with ev._snapshot(str(s.book)) as (b, _), ev._snapshot(str(s.agent)) as (a, _), ev._snapshot(str(s.shadow)) as (p, _):
+                return ev._crosscheck({"execution": b, "agent": a, "shadow": p}, status, dict(rows=rows), risk,
+                                      datetime(2027, 1, 2, 2, tzinfo=UTC), "okx")
+        with self.assertRaisesRegex(ValueError, "缺少成交记录"):
+            crosscheck()
+        s.sql("INSERT INTO lost_entry(id,at,event,detail) VALUES ('abcdef123456','2027-01-01T01:00:00Z','closed','{}')", path=s.book)
+        self.assertEqual(crosscheck()[0]["order_without_trade"], 0)
+        with self.assertRaisesRegex(ValueError, "答复丢失"):
+            crosscheck(lambda row: row.update(lost_entry=None))
+
+    def test_bad_ci_or_stuck_is_failure(self):
+        self.archive()
+        self.change("ci", lambda d: d["payload"]["pytest"].update(validation_skipped=1))
+        self.change("order-status", lambda d: d["payload"].update(issues=[{"kind": "stuck"}]))
+        self.record("tests")
+        self.seal()
+        report = self.check()
+        for name in ("tests", "reconcile"):
+            self.assertEqual(report["checks"][name]["status"], ev.FAIL)
+        self.assertFalse(report["ok"])
+
+    def test_no_inference_of_risk_enforcement_or_follow_fill(self):
+        self.archive(follow="other")
+        self.manifest["checks"].pop("risk")
+        self.write()
+        self.seal()
+        for name in ("risk", "follow"):
+            self.assertEqual(self.check()["checks"][name]["status"], ev.ABSENT)
+
+    def test_halt_and_cooldowns_are_only_observations(self):
+        self.archive()
+        halt = dict(day="2027-01-02", at=fixtures.END, loss_pct=2)
+        changes = dict(halt=halt, streak_until="2027-01-03T00:00:00Z")
+        pairs = {fixtures.PAIR: changes["streak_until"]}
+        self.change("order-status", lambda d: d["payload"]["risk"].update(**changes, pair_cooldowns=pairs))
+        self.change("risk-status", lambda d: d["payload"]["account"].update(changes))
+        self.change("risk-status", lambda d: d["payload"].update(pair_cooldowns=pairs))
+        facts = self.seal()
+        self.assertTrue(facts["risk"]["halt"])
+        self.assertTrue(facts["risk"]["streak_active"])
+        self.assertEqual(facts["risk"]["pair_cooldowns"], 1)
+        self.assertNotIn("risk", facts["observed"])
+        self.assertNotIn(fixtures.PAIR, json.dumps(facts))
+
+    def test_manual_failure_survives_auto_pass(self):
+        self.archive()
+        self.record("tests", observed=dict(ev._cases("okx")["tests"], errors=1))
+        self.seal()
+        self.assertEqual(self.check()["checks"]["tests"]["status"], ev.FAIL)
+
+    def test_seal_binds_raw_sources_and_manifest(self):
+        self.archive()
+        self.all_cases()
+        self.seal()
+        self.assertTrue(self.check()["ok"])
+        for name in (*ev._SOURCES, "evidence", "collection"):
+            with self.subTest(name=name):
+                path = self.bundle / (name + ".json")
+                raw = path.read_bytes()
+                path.unlink()
+                self.assertFalse(self.check()["ok"])
+                path.write_bytes(raw)
+                if name == "collection":
+                    self.change(name, lambda d: d.update(orders=123))
+                else:
+                    path.write_bytes(raw + b" ")
+                self.assertFalse(self.check()["ok"])
+                path.write_bytes(raw)
+
+    def test_collect_errors_redacted_and_no_bitget_reads(self):
+        with patch.object(ev, "_evidence_path", side_effect=AssertionError):
+            self.assertFalse(ev.collect("bitget", self.bundle)["ok"])
+        self.archive()
+        self.change("order-export", lambda d: d.update(at="do-not-echo"))
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["live-eval", "collect", "--exchange", "okx", "--bundle", str(self.bundle)]), 1)
+        self.assertNotIn("do-not-echo", out.getvalue())
 
     def test_contract(self):
         self.assertEqual(set(testnet.EXCHANGES), set(ev.VENUES) - {"bitget"})

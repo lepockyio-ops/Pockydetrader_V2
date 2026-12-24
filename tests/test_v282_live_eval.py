@@ -257,8 +257,56 @@ class Evaluation(unittest.TestCase):
 
     def test_evaluator_must_match(self):
         receipt = self.register()
-        with patch.object(ev, "_hash", return_value="different"), self.assertRaisesRegex(ValueError, "评估版本"):
+        with patch.object(ev, "_engine_digest", return_value="different"), self.assertRaisesRegex(ValueError, "评估版本"):
             self.settle(receipt)
+
+    def legacy(self, version, digest):
+        """v2.90 以前的凭证：没有 fingerprint_scope 和 settlement_sha256。"""
+        c = ev._config(self.config, BEFORE)
+        del c["fingerprint_scope"], c["settlement_sha256"]
+        c.update(protocol=version, evaluator_sha256=digest)
+        with ev._registry(self.directory, write=True, create=True) as (db, _, head):
+            return ev._append(db, head, "test", "register", c, BEFORE)
+
+    def test_receipts_before_v290_need_their_own_version(self):
+        """v2.90 改了影子成交口径，旧窗口（含服务器上正在跑的）不能用新代码结算，登记也不会被改动。"""
+        self.position()
+        receipt = self.legacy(ev.PROTOCOL, "d25163a3af3edc99ca1db84b07175ac8e5c703f7e7133a8169e98f5f8ea4d649")     # #40
+        original = self.db.read_bytes()
+        self.assertFalse(self.settle(receipt, "verify")["evaluator_compatible"])
+        with self.assertRaisesRegex(ValueError, "评估版本"):
+            self.settle(receipt)
+        self.assertEqual(self.db.read_bytes(), original)
+        with patch.object(ev, "_now", return_value=BEFORE), self.assertRaisesRegex(ValueError, "重复登记"):
+            ev.register(self.directory, dict(self.config, id="copy"))
+
+    def test_compatibility_needs_every_frozen_field(self):
+        c = ev._config(self.config, BEFORE)
+        self.assertEqual(c["fingerprint_scope"], "evaluation-core/1")
+        self.assertTrue(ev._compatible(c))
+        for key in ("fingerprint_scope", "protocol", "metrics", "evaluator_sha256", "settlement_sha256"):
+            self.assertFalse(ev._compatible(dict(c, **{key: "unknown"})), key)
+        for key in ("fingerprint_scope", "settlement_sha256"):
+            self.assertFalse(ev._compatible({k: v for k, v in c.items() if k != key}), key)
+
+    def test_unknown_file_cannot_settle_or_mutate_journal(self):
+        receipt = self.legacy(ev.PROTOCOL, "0" * 64)
+        original = self.db.read_bytes()
+        self.assertFalse(self.settle(receipt, "verify")["evaluator_compatible"])
+        with self.assertRaisesRegex(ValueError, "评估版本"):
+            self.settle(receipt)
+        self.assertEqual(self.db.read_bytes(), original)
+        self.assertEqual(self.settle(receipt, "abort")["state"], "abort")
+
+    def test_auxiliary_changes_do_not_change_new_receipts(self):
+        receipt = self.register()
+        with patch.object(ev, "_cases", side_effect=AssertionError), patch.object(ev, "add_parser", None):
+            self.assertTrue(self.settle(receipt, "verify")["evaluator_compatible"])
+        with patch.object(live, "ORDER_TYPES", ("changed",)):
+            self.assertFalse(self.settle(receipt, "verify")["evaluator_compatible"])
+        self.settle(receipt)
+        with patch.object(ev, "_engine_digest", side_effect=AssertionError):
+            self.assertEqual(self.settle(receipt, "verify")["final"]["kind"], "result")
 
     def test_window_start_offset_and_future_entry(self):
         self.position("late", r=99)
