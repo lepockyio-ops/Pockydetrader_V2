@@ -17,6 +17,9 @@
 | `factors/evaluate.py` | `agent/src/factors/factor_analysis_core.py`、`bench_runner.py` | 截面 Rank IC、IC 统计、alive / reversed / dead 分类阈值、不重叠的 h 期前向收益 |
 | `factors/ops.py` | `agent/src/factors/base.py` | 时间序列算子的语义（NaN 传播、禁止负位移） |
 
+v2.89 跟进上游两处修复（对照提交 `3177e15`，v0.1.21）：`d5a0c475`（无法计算时只返回错误，不给 p 值占位；权益不为正时拒绝计算）、
+`26e9cb94`（离散度为 0 时 Sharpe 记为 0）。
+
 MIT 许可全文：
 
 ```

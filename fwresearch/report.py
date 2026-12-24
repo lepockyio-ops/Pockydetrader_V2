@@ -143,6 +143,8 @@ def stats_md(res: dict[str, Any], title: str = "统计检验报告") -> str:
         m = res["monte_carlo_path"]
         lines += [f"Monte Carlo 排列（只检验回撤路径，不检验优势）：实际最大回撤 {m['actual_max_dd']}，"
                   f"随机顺序的中位数 {m['simulated_max_dd_median']}、最差 5% {m['simulated_max_dd_p5']}。"]
+    elif "monte_carlo_path" in res:
+        lines += [f"Monte Carlo 排列：没有计算（{res['monte_carlo_path']['error']}）。"]
     if res.get("checks", {}).get("segment_consistency", {}).get("windows"):
         lines += ["", "## 分段一致性", "", _md_table(res["checks"]["segment_consistency"]["windows"],
                                                    ["window", "start", "end", "trades", "expectancy_R", "sum_R", "win_rate"])]

@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.88 开发版 · 含 v2.83 模拟盘验收工具（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.89 开发版 · 含 v2.83 模拟盘验收工具（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -198,6 +198,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.86 开发版 | 第三阶段模块 A 加固（用户决定 2026-12-22，按推荐）：`live-order list` 和交易员输入的 `live_orders` 每份单据加 `manageable`、`issues`；`live-order status` 默认输出中文摘要（`--json` 为完整内容）；补齐重启（已占用、零成交撤单、交易所显示有成交、无证据、已平仓）和限价单部分成交的测试，现有逻辑全部通过；不改为交易所原生 IOC |
 | v2.87 开发版 | 第三阶段模块 A·影子模式上线体检（用户决定 2026-12-22，按推荐）：新增 `s03ft live-doctor --agent-user <账号>`，只读检查档位与边界文件（含属主和权限）、`/etc/s03/live.env`（行情目录、1h 周期）、合约池 1 小时 K 线是否新鲜、财报与新闻文件（按边界是否用到决定是否必需；是否过期；agent 账号能否读，按属主、属组、权限位判断，有 ACL 给警告）、影子账本目录可写、唤醒脚本、交易员角色、定时器单元；定时器没启用只给警告。不改文件、不启用定时器、不联网、不切换账号；有一项不通过退出码为 1 |
 | v2.88 开发版 | 第三阶段模块 A·下单安全（用户决定 2026-12-24，按推荐）：风控模块导入失败时 AgentLive 和临场代理拒绝开新仓（之前放行），已有持仓照常管理；`live-order submit` 再核对方向、最低信心、最长持有天数，边界文件在决定之后改过则整份决定作废；新增账户身份绑定（`/etc/s03/agent-live/account.key`、`account.json`，HMAC 指纹，`s03ft live-account fingerprint` / `check`），只支持 OKX，其他交易所不开新仓；补暂停前、挂单中、暂停后成交三个时点的测试。不影响 AgentPlan 和影子模式。**升级后没有这两个文件，AgentLive 不开新仓** |
+| v2.89 开发版 | 统计检验修复（用户决定 2026-12-24）：移植 Vibe-Trading 上游 `d5a0c475`、`26e9cb94`。`bootstrap_sharpe_ci` 在结果全部相同时 Sharpe 记为 0（之前约 50 亿）；`monte_carlo_permutation` 在不足 3 笔、权益曾不为正、每笔结果相同时只返回原因，不给 p 值；研究报告写明没有计算的原因。两项都只报告、不参与判定，上线判定不变 |
 
 ## 来源
 

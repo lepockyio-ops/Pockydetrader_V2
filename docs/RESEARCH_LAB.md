@@ -71,8 +71,8 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
 | 滚动分段（5 段） | 优势是否集中在某一段行情 | 期望 R > 0 的段数占比 ≥ 60% | Vibe-Trading `walk_forward_analysis`，改为逐笔 R |
 | Deflated Sharpe | 扣掉“试了很多次挑最好的”之后还剩多少 | DSR > 0.95（尝试 ≥ 2 次时才判） | Vibe-Trading `multipletesting` |
 | PBO（CSCV） | 挑出的最佳方案在样本外是否仍好于中位数 | < 0.5（方案 ≥ 2 个时报告） | Vibe-Trading `multipletesting` |
-| Monte Carlo 排列 | 回撤路径是否特殊 | 只报告，不判定 | Vibe-Trading `monte_carlo_test` |
-| Bootstrap Sharpe 区间 | 每笔 Sharpe 的不确定性 | 只报告 | Vibe-Trading `bootstrap_sharpe_ci` |
+| Monte Carlo 排列 | 回撤路径是否特殊 | 只报告，不判定；权益曾不为正、每笔结果相同或不足 3 笔时只给原因（v2.89） | Vibe-Trading `monte_carlo_test` |
+| Bootstrap Sharpe 区间 | 每笔 Sharpe 的不确定性 | 只报告；结果全部相同时记为 0（v2.89） | Vibe-Trading `bootstrap_sharpe_ci` |
 
 两点说明：
 
