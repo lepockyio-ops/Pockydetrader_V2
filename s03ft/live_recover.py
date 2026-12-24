@@ -1,4 +1,5 @@
-"""v2.93（第三阶段模块 A）：入场答复丢失后的自动处理（用户决定 2026-12-24）。只由 AgentLive 在自己的循环里调用。
+"""入场答复丢失后的自动处理（用户决定 2026-12-24）：v2.93 用于临场单（AgentLive），v2.95 起也用于交易计划（AgentPlan）。
+只由这两个策略在自己的循环里调用，各用各的执行库（live_order / plan_execution，接口相同）。
 
 freqtrade 先向交易所下单，收到答复后才写本地交易。答复丢失时，执行库有占用、本地没有交易，成交的仓位也就没有止损。
 这里向交易所查清这张单，只做减少风险的事：没成交就撤单，已成交就用只减仓的市价单平掉。不会重新下单。
@@ -13,7 +14,7 @@ import logging
 import math
 from datetime import datetime, timedelta
 
-from s03ft import live_order as book, market
+from s03ft import live_order, market
 
 log = logging.getLogger(__name__)
 EXCHANGES = ("okx",)          # 其他交易所仍只告警
@@ -36,10 +37,10 @@ def _orders(ex, pair, since) -> list[dict]:
 
 
 class Recovery:
-    """每个 AgentLive 进程一个。计时只在内存里：重启后重新数满 MISSING_S，只会更保守。"""
+    """每个策略进程一个。计时只在内存里：重启后重新数满 MISSING_S，只会更保守。"""
 
-    def __init__(self, ex, position, known):
-        self.ex, self.position, self.known = ex, position, known
+    def __init__(self, ex, position, known, book=live_order):
+        self.ex, self.position, self.known, self.book = ex, position, known, book
         self.tried: dict[str, datetime] = {}
         self.absent: dict[str, datetime] = {}
 
@@ -76,7 +77,7 @@ class Recovery:
         return o
 
     def _step(self, oid, now):
-        c = book.lost_context(oid, now)
+        c = self.book.lost_context(oid, now)
         if now - c["claimed"] > MAX_AGE:
             raise ValueError("占用太久，交易所记录可能已不完整")
         pair, events = c["pair"], c["events"]
@@ -88,28 +89,28 @@ class Recovery:
                     raise ValueError("有仓位但找不到对应的入场单")
                 if not self._absent_long(oid, now):
                     return "checking"
-                book.lost_record(oid, "never_arrived", {}, now)
+                self.book.lost_record(oid, "never_arrived", {}, now)
                 return "never_arrived"
             self.absent.pop(oid, None)
             entry = o["id"]
-            book.lost_record(oid, "found", {"order": entry, "amount": o["amount"], "price": o["price"]}, now)
+            self.book.lost_record(oid, "found", {"order": entry, "amount": o["amount"], "price": o["price"]}, now)
         o = self.ex.fetch_order(entry, pair)
         if o["status"] == "open":
             try:
                 self.ex.cancel_order(entry, pair)
             except Exception as exc:                       # noqa: BLE001 - 可能刚成交或答复丢失，以重新查询为准
-                log.warning("AgentLive 撤单未确认，重新查询：%s %s", pair, type(exc).__name__)
+                log.warning("答复丢失的入场撤单未确认，重新查询：%s %s", pair, type(exc).__name__)
             o = self.ex.fetch_order(entry, pair)
             if o["status"] == "open":
                 return "cancelling"
         filled = market._number(o["filled"])
-        if o["id"] != entry or filled < 0 or o["status"] not in book.CANCELLED | {"closed"}:
+        if o["id"] != entry or filled < 0 or o["status"] not in live_order.CANCELLED | {"closed"}:
             raise ValueError("入场单状态无法确认")
         pos = self.position(pair)
         if filled == 0:
             if o["status"] == "closed" or pos is not None:
                 raise ValueError("入场单零成交，但状态或仓位对不上")
-            book.lost_record(oid, "unfilled", {"order": entry}, now)
+            self.book.lost_record(oid, "unfilled", {"order": entry}, now)
             return "unfilled"
         closing = any(e["event"] == "closing" for e in events)
         if pos is not None:
@@ -118,18 +119,18 @@ class Recovery:
             if pos.side != ("long" if c["side"] > 0 else "short") or size > filled * (1 + 1e-9) \
                     or not (closing or _same(size, filled)):
                 raise ValueError("仓位方向或数量与入场单不符")
-            book.lost_record(oid, "closing", {"amount": size}, now)      # 先记录再下单：答复再丢也不会漏记
+            self.book.lost_record(oid, "closing", {"amount": size}, now)      # 先记录再下单：答复再丢也不会漏记
             got = self.ex.create_order(pair=pair, ordertype="market", side="sell" if c["side"] > 0 else "buy",
                                        amount=size, rate=o.get("average") or o["price"],
                                        leverage=pos.leverage or 1.0, reduceOnly=True, initial_order=False)
-            book.lost_record(oid, "close_sent", {"order": got["id"]}, now)
+            self.book.lost_record(oid, "close_sent", {"order": got["id"]}, now)
             return "closing"
         exits = [self.ex.fetch_order(e["order"], pair) for e in events if e["event"] == "close_sent"]
         done = bool(exits) and _same(sum(market._number(x["filled"]) for x in exits), filled)
         if not done and not self._absent_long(oid, now):   # 仓位查询可能滞后，或平仓答复丢失
             return "checking"
         result = "closed" if closing else "closed_elsewhere"
-        book.lost_record(oid, result, _bill(c["side"], o, exits if done else []), now)
+        self.book.lost_record(oid, result, _bill(c["side"], o, exits if done else []), now)
         return result
 
 
