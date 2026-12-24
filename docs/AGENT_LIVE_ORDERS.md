@@ -134,6 +134,10 @@ s03ft live-account fingerprint|check            # v2.88：账户绑定，算指�
 
 停用：边界 `mode` 改回 `shadow`、`enabled=false`，或 `touch /etc/s03/agent-hold`（全局暂停 agent 操作），或停掉三个单元。撤权后已有持仓的保护（止损、对账）照常。
 
+## 模拟盘补充用例（v2.92）
+
+超时和答复丢失、成交与撤单同时发生、重启对账的用例，以及目前的已知缺口，见[补充用例](AGENT_LIVE_ORDER_CASES.md)。
+
 ## 给其他模块
 
 - 执行库表结构见 `s03ft/live_order.py` 的 `SCHEMA`（`orders`、`audit`、`order_history`、`entry_request`），模块 C 只读。

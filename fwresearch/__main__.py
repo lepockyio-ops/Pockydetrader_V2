@@ -528,6 +528,7 @@ def prevalidate_summary(path: Path, fingerprint: str | None) -> dict:
 
 
 def cmd_verdict(a) -> int:
+    from fwresearch import exposure
     from fwresearch.stats import cluster_stop_trades, final_verdict, stop_slip_trades
 
     manifest, states, required = load_portfolio_results(a.results, a.current_fingerprint or None)
@@ -599,6 +600,9 @@ def cmd_verdict(a) -> int:
                      "candidate_trials": {k: v for k, v in mt.items() if k != "pbo"}}
     res["prevalidate"] = prevalidate_summary(Path(a.results).parent / "prevalidate" / a.idea / "latest.json",
                                              a.current_fingerprint or None)   # v2.75：只显示，不改变判定
+    # v2.92：同等持仓对照、样本外段是否被别的想法看过。都只报告，不改变判定（用户决定 2026-12-24）
+    res["exposure_control"] = exposure.report(base["trades"], a.data_dir, list(manifest.get("pairs") or []), d0, d1, ho)
+    res["holdout_reuse"] = book.holdout_reuse(a.idea)
     res["stress_waivers"] = manifest.get("stress_waivers") or {}
     res["notes"] = list(base.get("notes") or [])                    # v2.51：研究提示（幸存者偏差等），写进报告，不影响判定
     res["experiment"] = {k: manifest.get(k) for k in ("experiment_id", "strategy", "timerange", "pairs")}
@@ -614,7 +618,10 @@ def cmd_verdict(a) -> int:
     paths = _save(a.out_dir, f"verdict-{_stamp()}", res, report.verdict_md(res))
     print(json.dumps({"verdict": res["verdict"], "failed": res["failed"], "missing": res["missing"],
                       "required_stress": required, "pbo": res["pbo"].get("pbo"), "n_trials": n_trials,
-                      "coverage": res["base"].get("coverage"), **paths},
+                      "coverage": res["base"].get("coverage"),
+                      "exposure_control": {k: v.get("status") or v.get("error") if isinstance(v, dict) else v
+                                           for k, v in res["exposure_control"].items()},
+                      "holdout_seen_by": res["holdout_reuse"].get("prior"), **paths},
                      ensure_ascii=False, default=_json_default))
     return 0
 
@@ -724,7 +731,10 @@ def cmd_idea(a) -> int:
         print(json.dumps(book.get(a.id).__dict__, ensure_ascii=False, indent=1, default=str))
     elif a.op == "holdout":
         it = book.set_holdout(a.id, a.start, a.by)
-        print(json.dumps({"id": it.id, "holdout_start": it.holdout_start, "registered_at": it.holdout_registered_at},
+        reuse = book.holdout_reuse(it.id)                            # v2.92：别的想法已经看过这段数据时提示，不拦截
+        warn = {"warning": f"这段样本外数据已被 {'、'.join(reuse['prior'])} 的回测看过：不再是没看过的数据，"
+                           "结论要打折；可以换更晚的起点，或用模拟盘的新数据验证"} if reuse["prior"] else {}
+        print(json.dumps({"id": it.id, "holdout_start": it.holdout_start, "registered_at": it.holdout_registered_at, **warn},
                          ensure_ascii=False))
     elif a.op == "trials":
         print(json.dumps({"n_trials": book.n_trials()}))
@@ -857,6 +867,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--matrix-results", default="research/results", help="研究矩阵结果目录（PBO 与尝试次数来自这里）")
     v.add_argument("--risk", type=float, default=0.005)
     v.add_argument("--trial-sharpe-std", type=float, default=None)
+    v.add_argument("--data-dir", default="", help="v2.92 同等持仓对照用的行情目录（user_data/data/<交易所>/futures）；由研究脚本传入")
     v.add_argument("--ideas", default="research/ideas.jsonl")
     v.add_argument("--out-dir", default="research/lab")
     v.set_defaults(fn=cmd_verdict)

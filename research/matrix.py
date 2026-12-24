@@ -1059,7 +1059,8 @@ def main() -> int:
     if a.cmd == "verdict":
         fp = fingerprint()["id"]                             # 清单或运行属于旧版本时，fwresearch verdict 直接拒绝（v2.8）
         args = [sys.executable, "-m", "fwresearch", "verdict", "--idea", a.idea, "--results", str(PORTFOLIO),
-                "--matrix-results", str(RES), "--current-fingerprint", fp, "--ideas", str(IDEAS)] + \
+                "--matrix-results", str(RES), "--current-fingerprint", fp, "--ideas", str(IDEAS),
+                "--data-dir", str(Path("user_data/data") / exchange_and_pairs()[0] / "futures")] + \
             (["--trial-sharpe-std", a.trial_sharpe_std] if a.trial_sharpe_std else [])
         return subprocess.run(args).returncode
     if a.cmd == "g0":

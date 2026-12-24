@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.91 开发版 · 含 v2.83 模拟盘验收工具
+# Pockydetrader_V2 · Learner v2.92 开发版 · 含 v2.83 模拟盘验收工具
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -198,7 +198,7 @@ python examples/plan_demo.py
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [模拟盘验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
-| Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场单执行](docs/AGENT_LIVE_ORDERS.md) · [临场单熔断与冷却](docs/AGENT_LIVE_RISK.md) · [临场评估与逐笔归因](docs/AGENT_LIVE_EVAL.md) · [临场模拟盘验收](docs/AGENT_LIVE_VALIDATION.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
+| Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场单执行](docs/AGENT_LIVE_ORDERS.md) · [临场单熔断与冷却](docs/AGENT_LIVE_RISK.md) · [临场评估与逐笔归因](docs/AGENT_LIVE_EVAL.md) · [临场模拟盘验收](docs/AGENT_LIVE_VALIDATION.md) · [临场单补充用例](docs/AGENT_LIVE_ORDER_CASES.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
 
 ## 15. Agent 权限
 
@@ -294,6 +294,7 @@ flowchart TD
 | v2.89 | 统计检验跟进 Vibe-Trading 上游两处修复：每笔结果相同时不再给出极大的 Sharpe；样本不足或权益跌破零时只报原因、不给 p 值（只影响研究报告） | [研究工具](docs/RESEARCH_LAB.md) |
 | v2.90 | 影子成交更接近真实：止损计入滑点、计入资金费（缺数据时标记）、限价要被穿过才成交；`live.py` 纳入评估版本校验。只用于新窗口 | [纸面成交怎么算](docs/AGENT_LIVE.md#纸面成交怎么算) |
 | v2.91 | 恢复 Vibe-Trading 的 MCP 研究工具：只给研究 agent，经白名单代理放行 24 个研究工具，没有交易类工具；默认不启用 | [接入说明](docs/RESEARCH_LAB.md#接入-vibe-trading-研究工具v291) |
+| v2.92 | 上线判定报告新增两项提示：策略和“一直持有同样仓位”的对照比较、样本外段是否被别的想法看过（只报告，不影响判定）；补充临场单模拟盘用例（结果未知、竞态、重启） | [研究流程](docs/RESEARCH_LAB.md#同等持仓对照与样本外重复使用v292)，[补充用例](docs/AGENT_LIVE_ORDER_CASES.md) |
 | v2.82（其余）–v2.84 | 第三步临场下单：自动回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
