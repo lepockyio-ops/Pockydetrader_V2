@@ -13,6 +13,7 @@ FIELDS = {
     "show": {"op", "plan_id"},
     "cancel": {"op", "plan_id"},
     "list": {"op"},
+    "theses": {"op"},                                    # v2.99：已成交计划的入场理由（只读）
     "tighten": {"op", "plan_id", "wake_id", "stop"},
     "exit": {"op", "plan_id", "wake_id"},
 }
@@ -31,6 +32,8 @@ class PlanGate:
             now = datetime.now(timezone.utc)
             if op == "show":
                 return {"ok": True, **book.manage(body["plan_id"], False, now)}
+            if op == "theses":
+                return {"ok": True, "plans": book.theses(now)}
             if op == "list":
                 rows = book.list_plans(now)                  # 会给旧库补表，放在下面的只读查询之前
                 return {"ok": True, "plans": rows, "lost_entries": book.lost_results(now, 7 * 86400),

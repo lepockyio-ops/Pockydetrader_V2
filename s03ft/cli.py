@@ -392,8 +392,8 @@ def cmd_gate(a) -> int:
             body = {"op": "submit", "wake_id": parts[1], "snapshot_id": parts[2]}
         elif len(parts) == 2 and parts[0] in ("show", "cancel"):
             body = {"op": parts[0], "plan_id": parts[1]}
-        elif parts == ["list"]:
-            body = {"op": "list"}
+        elif parts in (["list"], ["theses"]):
+            body = {"op": parts[0]}
         elif len(parts) == 4 and parts[0] == "tighten":
             try:
                 stop = float(parts[2])
@@ -403,7 +403,7 @@ def cmd_gate(a) -> int:
         elif len(parts) == 3 and parts[0] == "exit":
             body = {"op": "exit", "plan_id": parts[1], "wake_id": parts[2]}
         else:
-            return emit({"ok": False, "error": "gate plan submit WAKE SNAPSHOT / show|cancel ID / list / "
+            return emit({"ok": False, "error": "gate plan submit WAKE SNAPSHOT / show|cancel ID / list / theses / "
                                                "tighten ID STOP WAKE / exit ID WAKE"}, True)
         return emit(gate_call("plan", body=body), True)
     if a.action == "pause":
@@ -677,6 +677,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     live_order.add_parser(sub, emit)                             # v2.79：临场单（模块 A，限官方模拟盘）
     from s03ft import live_doctor; live_doctor.add_parser(sub, emit)   # noqa: E702  v2.87：影子模式上线体检（模块 A，只读）
+    from s03ft import thesis; thesis.add_parser(sub, emit)   # noqa: E702  v2.99：交易理由跟踪（只出报告）
     from s03ft import live_confirm; live_confirm.add_parser(sub, emit)   # noqa: E702  v2.98：逐单确认（yes / no 只能由 root 运行）
     from s03ft import live_account; live_account.add_parser(sub, emit)   # noqa: E702  v2.88：账户绑定（模块 A，不联网）
     from s03ft import live_risk; live_risk.add_parser(sub, emit)   # noqa: E702  v2.81：模块 B 熔断与冷却（只读查询）

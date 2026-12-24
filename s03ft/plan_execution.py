@@ -284,6 +284,18 @@ def list_plans(now):
         return out
 
 
+def theses(now):
+    """v2.99：已成交计划当初写下的理由和失效价，给交易理由跟踪用（只读）。入场时间取第一条订单证据的时间。"""
+    out = []
+    with _write(now) as (db, _):
+        for row in db.execute("SELECT * FROM execution WHERE state='filled' ORDER BY submitted"):
+            d = _read(row)
+            first = db.execute("SELECT min(at) FROM order_history WHERE id=?", (row["id"],)).fetchone()[0]
+            out.append({"id": row["id"], "pair": row["pair"], "entry_at": first or row["updated"],
+                        **{k: d[k] for k in ("view", "entry_price", "stop", "thesis", "invalidate", "evidence", "confidence")}})
+    return out
+
+
 def request_manage(pid, kind, wake, stop, now):
     """v2.65：成交后只允许收紧止损或请求平掉这份计划自己开的仓。由 AgentPlan 在自己的循环里执行。"""
     if kind not in MANAGE_KINDS:
