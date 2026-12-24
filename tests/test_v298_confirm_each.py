@@ -186,6 +186,6 @@ def test_cli(env, monkeypatch, capsys):  # noqa: F811
 
 
 def test_hermes_template_denies_agent_confirmation():
-    import yaml
-    deny = yaml.safe_load((ROOT / "deploy/hermes/config.s03.yaml").read_text("utf-8"))["approvals"]["deny"]
-    assert {"*live-confirm yes*", "*live-confirm no*", "*gate allocate*"} <= set(deny)
+    text = (ROOT / "deploy/hermes/config.s03.yaml").read_text("utf-8")
+    deny = [x.strip() for x in text.split("  deny:\n", 1)[1].splitlines()]
+    assert {'- "*live-confirm yes*"', '- "*live-confirm no*"', '- "*gate allocate*"'} <= set(deny)
