@@ -1,9 +1,11 @@
-"""v2.79：临场单独立 bot（s03-freqtrade-live）启动前离线校验。不访问账户、不打印配置。"""
+"""v2.79：临场单独立 bot（s03-freqtrade-live）启动前离线校验。不访问账户、不打印配置。
+v2.88：风控模块或账户绑定有问题只告警、不拦启动——拦了会让已有持仓没人管理；AgentLive 自己会拒绝开新仓。"""
 import json
 import os
+import sys
 from pathlib import Path
 
-from s03ft import live, live_order as book, testnet
+from s03ft import live, live_account, live_order as book, testnet
 
 
 def check(home):
@@ -29,10 +31,22 @@ def check(home):
     testnet.config_checks(lambda label, ok, detail="": checks.append(ok), cf, home, expected_exchange=name)
     if not checks or not all(checks):
         raise ValueError("官方模拟盘离线检查失败")
+    return entry_warnings(name)
+
+
+def entry_warnings(exchange) -> list[str]:
+    out = []
+    try:
+        from s03ft import live_risk  # noqa: F401
+    except Exception as exc:                             # noqa: BLE001
+        out.append(f"风控模块不可用（{type(exc).__name__}）")
+    why = live_account.problem(exchange)
+    return out + ([why] if why else [])
 
 
 if __name__ == "__main__":
     try:
-        check(Path(__file__).resolve().parents[1])
+        for why in check(Path(__file__).resolve().parents[1]):
+            print(f"AgentLive 会启动但不开新仓：{why}", file=sys.stderr)
     except Exception as exc:
         raise SystemExit(f"AgentLive 预检拒绝启动：{type(exc).__name__}") from None

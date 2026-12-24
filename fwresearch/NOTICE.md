@@ -17,6 +17,11 @@
 | `factors/evaluate.py` | `agent/src/factors/factor_analysis_core.py`、`bench_runner.py` | 截面 Rank IC、IC 统计、alive / reversed / dead 分类阈值、不重叠的 h 期前向收益 |
 | `factors/ops.py` | `agent/src/factors/base.py` | 时间序列算子的语义（NaN 传播、禁止负位移） |
 
+v2.89 跟进上游两处修复（对照提交 `3177e15`，v0.1.21）：`d5a0c475`（无法计算时只返回错误，不给 p 值占位；权益不为正时拒绝计算）、
+`26e9cb94`（离散度为 0 时 Sharpe 记为 0）。
+
+v2.91 恢复的 `mcp_guard.py`、`vtcheck.py` 是自写代码，只调用用户另装的 `vibe-trading-ai==0.1.21`，不含上游源码。
+
 MIT 许可全文：
 
 ```
@@ -52,6 +57,12 @@ SOFTWARE.
     `backend/services/factor_registry.py`、`backend/services/factor_expression_engine.py` 与
     `backend/database/migrations/insert_builtin_expression_factors.py` 列出的因子表达式，只复用公式和名称，按本框架算子重新实现；
     原实现调用的 pandas_ta 指标在 `factors/ta.py` 按公开定义重写（未复制 pandas_ta 代码，测试中仅用 pandas_ta 做数值对照）。
+
+v2.92 的 `exposure.py`（同等持仓对照）和 `ideas.py` 的样本外重复使用提示是自写代码，思路参考
+[claude-trading-skills](https://github.com/tradermonty/claude-trading-skills)（MIT，a9328fc）的 exposure-matched control 与 holdout protection。
+
+v2.94 的 `entry_signal.py`（入场信号检验）是自写代码，“先单独检验入场信号”的思路参考 [jesse](https://github.com/jesse-ai/jesse)（MIT）的
+rule significance testing；持有时间、对照和随机检验的做法不同。
 
 ## 不包含的内容
 

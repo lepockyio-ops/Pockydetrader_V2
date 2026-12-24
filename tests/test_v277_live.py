@@ -253,6 +253,21 @@ def test_unusable_earnings_data_blocks_us_entries_only(con, data, tmp_path):
     assert "财报" not in why(cal("ok.json", "2026-12-22T06:40:00Z"))
 
 
+def test_earnings_file_is_readable_by_agent_account(tmp_path):
+    """v2.81.3：财报文件由 s03trader 生成、影子模式的 agent 账号读取，所以目录要能进入、文件要对其他用户可读。"""
+    import subprocess
+    import sys
+    root = Path(__file__).resolve().parents[1]
+    unit = (root / "deploy/systemd/s03-equity-events.service").read_text("utf-8")
+    conf = dict(x.split("=", 1) for x in unit.splitlines() if "=" in x and not x.startswith("#"))
+    assert conf["StateDirectory"] == "s03-events" and int(conf["StateDirectoryMode"], 8) & 0o005 == 0o005
+    out = tmp_path / "equity_events.json"
+    code = f"import os, equity_events as e; os.umask(0o{conf['UMask']}); e.write_atomic({str(out)!r}, {{'events': []}})"
+    subprocess.run([sys.executable, "-c", code], cwd=root / "monitor", check=True)
+    mode = os.stat(out).st_mode & 0o777
+    assert mode & 0o004 and not mode & 0o022                                # 其他用户可读，但只有属主能写
+
+
 def test_tighten_reduce_exit(con, data):
     b = bounds()
     pid = rec(b, con, data, [enter()])["results"][0]["position_id"]
@@ -290,7 +305,8 @@ def test_stop_settles_on_later_bar_with_gap_at_open(con, data):
     assert out["stopped"] == [pid]
     pos = dict(con.execute("select * from positions where id = ?", (pid,)).fetchone())
     fill = 100 * (1 + b["max_slippage_bp"] / 1e4)
-    expect = (94.0 - fill) / (fill - 95.0) - b["shadow"]["fee_bp"] / 1e4 * (fill + 94.0) / (fill - 95.0)
+    px = 94.0 * (1 - b["max_slippage_bp"] / 1e4)                      # v2.90：止损再计入滑点上限
+    expect = (px - fill) / (fill - 95.0) - b["shadow"]["fee_bp"] / 1e4 * (fill + px) / (fill - 95.0)
     assert pos["status"] == "closed" and pos["close_reason"] == "stop" and pos["realized_r"] == pytest.approx(expect)
 
 
@@ -304,7 +320,7 @@ def test_limit_fills_only_after_decision_then_expires(con, data):
     assert live.update(b, con, NOW + timedelta(minutes=1), data)["filled"] == []
     # 决定所在那根（15:00–16:00）也不算；16:00 开始的那根触及限价才成交
     write_bars(data, BTC, "1h", [100.0] * 199 + [99.2, 99.8, 99.8], end + timedelta(hours=2),
-               lows=[99.9] * 199 + [99.0, 99.0, 99.4])
+               lows=[99.9] * 199 + [99.0, 99.0, 99.4])                # 99.4 < 99.5：穿过
     out = live.update(b, con, end + timedelta(hours=2, minutes=1), data)
     assert out["filled"] == [pend["position_id"]]
     assert live.positions(con)[0]["entry_price"] == 99.5

@@ -46,10 +46,13 @@ v2.77–v2.78 只做准备，**不下单，也没有任何下单接口**。交�
 ## 纸面成交怎么算
 
 - 即时限价单（`ioc`）按参考价（最近一根已收盘 1 小时 K 线的收盘价）加满额滑点上限成交（买入更高、卖出更低）。
-- 限价单只用决定之后开始的 1 小时 K 线判断，触及限价才成交（跳空时按开盘价和限价中更有利于对手的一方），挂满 `limit_valid_min` 分钟作废。
-- 止损：K 线最低（空单最高）触及止损就平仓，跳空时按开盘价；同一根 K 线里先成交后止损按最不利处理。
+- 限价单只用决定之后开始的 1 小时 K 线判断，价格**穿过**限价才成交，刚好碰到不算（v2.90；跳空时按开盘价成交），挂满 `limit_valid_min` 分钟作废。
+- 止损：K 线最低（空单最高）触及止损就平仓，跳空时按开盘价，再按 `max_slippage_bp` 变差（v2.90，用你在边界里设的同一个值）；同一根 K 线里先成交后止损按最不利处理。
 - 超过 `max_hold_days` 只在 `update` 里提醒，不强制平仓（是否强制由你决定）。
-- R 以初始止损距离为 1R，扣 `shadow.fee_bp` 的双边费用，不计资金费。没有盘口深度和部分成交，结果偏乐观的地方要另外考虑。
+- R 以初始止损距离为 1R，扣 `shadow.fee_bp` 的双边费用和资金费（v2.90）。没有盘口深度和部分成交，结果偏乐观的地方要另外考虑。
+- 资金费（v2.90）：用已下载的费率，按持仓期间每次结算累计，名义价值按入场价近似；多头在正费率时付，空头收。费率没覆盖整段持仓时**留空并标记，不当作 0**，之后数据到了由 `live update` 补上。记录间隔超过 8 小时（示例值，`FUNDING_MAX_GAP_H`）算缺数据。
+- 每次平仓在账本的 `settlements` 表记一行：成交价、滑点、费用、资金费（都以 R 计）。`live report` 的 `costs` 是合计，`funding_missing` 是还缺资金费的笔数。
+- v2.90 之前结算的持仓没有这张表的记录，`live report` 单独列在 `closed_before_v290`，不合并统计。**口径变了，只用于升级后新登记的窗口**；升级前先结算旧窗口。
 
 ## 启用步骤（你在服务器上操作）
 
@@ -62,10 +65,30 @@ v2.77–v2.78 只做准备，**不下单，也没有任何下单接口**。交�
    sudo chown root:root /etc/s03/agent-live/*; sudo chmod 0644 /etc/s03/agent-live/*
    ```
 3. 编辑 `/etc/s03/live.env`（不含密钥）：行情目录、周期、新闻与财报文件。
-4. 自检：`s03ft live bounds` 的 `blocked_reason` 应为 null。手动跑一次 `sudo -u <agent 账号> /usr/local/lib/s03/s03-hermes-live scan`，看 `~/.local/state/s03/live-shadow.jsonl`。
+4. 自检：v2.87 起先跑 `s03ft live-doctor --agent-user <agent 账号>`（只读，见下面“上线体检”），全部通过再继续。`s03ft live bounds` 的 `blocked_reason` 应为 null。手动跑一次 `sudo -u <agent 账号> /usr/local/lib/s03/s03-hermes-live scan`，看 `~/.local/state/s03/live-shadow.jsonl`。
 5. `sudo systemctl enable --now s03-wake-live.timer`。停用：`systemctl disable --now s03-wake-live.timer`，或把边界文件 `enabled` 改为 false，或把档位改成别的值。
 
 agent 不能改档位文件和边界文件；被拒绝的决定如实记录，不换方式绕过。影子模式和第二步的档位文件（`/etc/s03/agent-level`）互不影响。
+
+## 上线体检（v2.87）
+
+用户决定 2026-12-22（按推荐）。关卡 1 一开始就是 4 周计时，中途发现配置错了要重来，所以启用定时器前先体检：
+
+```
+s03ft live-doctor --agent-user <agent 账号>          # 中文结果；--json 为完整内容；有一项不通过退出码为 1
+```
+
+只读：不改文件、不启用定时器、不联网、不读密钥、不切换账号（按属主、属组、权限位判断 agent 账号能否读写；有 ACL 的文件给警告）。检查项：
+
+| 项 | 不通过的情况 |
+|---|---|
+| `live.env` | 文件不存在；`S03_LIVE_TF` 缺 1h；`S03_LIVE_DATA_DIR` 没填或 agent 账号进不去 |
+| 档位与边界文件 | 档位不是 3、`enabled = false`、没到 `authorized_from`、字段不全，或两个文件不是 root 拥有、组和其他用户可写；agent 账号读不到 |
+| 行情新鲜 | 合约池里有合约没有 `max_price_age_min` 内收盘的 1 小时 K 线（开着自动下载时只算警告，因为唤醒脚本会先下载） |
+| 财报文件 | 合约池有美股且边界用到财报（`earnings_block_h > 0` 或唤醒事件 `earnings`）时：没配置、不存在、无效、超过 3 天没更新（示例值，与框架默认相同），或 agent 账号读不到 |
+| 新闻文件 | 唤醒事件里有 `news` 时：没配置、过期（30 分钟，示例值，与监控相同）或 agent 账号读不到 |
+| 影子账本 | 目录不存在或 agent 账号不能写；账本已存在但不能读写 |
+| 安装 | 唤醒脚本、交易员角色、`s03-wake-live` 单元没装；定时器没启用只给警告 |
 
 ## 还没做（v2.79 以后，由你决定是否继续）
 

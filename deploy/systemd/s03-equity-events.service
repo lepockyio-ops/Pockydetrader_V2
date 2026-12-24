@@ -24,4 +24,5 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
-UMask=0027
+# v2.81.3：内容是 Nasdaq 公开日历，影子模式的 agent 账号也要能读
+UMask=0022

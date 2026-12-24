@@ -201,7 +201,10 @@ create table if not exists positions (id text primary key, decision_id text not 
   realized_r real not null, closed_at text, close_reason text, checked_until text, confidence real not null,
   expected_hold_days real not null, events text not null);
 create table if not exists fired (pair text not null, event text not null, at text not null);
+create table if not exists settlements (seq integer primary key, position_id text not null, at text not null,
+  reason text not null, fraction real not null, price real not null, slip_r real not null, fee_r real not null, funding_r real);
 """
+FUNDING_MAX_GAP_H = 8         # 示例值：资金费记录的最大间隔（小时），OKX、Binance 最长 8 小时；间隔更大算缺数据
 
 
 def connect(path: str | Path = LIVE_DB) -> sqlite3.Connection:
@@ -544,21 +547,74 @@ def _fill_price(ref: float, side: int, slip_bp: float) -> float:
     return ref * (1 + side * slip_bp / 1e4)
 
 
-def _r(pos, exit_price: float, frac: float, fee_bp: float) -> float:
-    risk = abs(pos["entry_price"] - pos["stop0"])
-    gross = pos["side"] * (exit_price - pos["entry_price"]) / risk
-    fee = fee_bp / 1e4 * (pos["entry_price"] + exit_price) / risk
-    return frac * (gross - fee)
+def _load_rates(data_dir: str | Path, pair: str) -> list[tuple[_dt.datetime, float]]:
+    """已下载的资金费率（结算时间, 费率），按时间排序、去重。读不到就是空。"""
+    import pandas as pd
+
+    stem, out = pair.replace("/", "_").replace(":", "_"), {}
+    for p in sorted(Path(data_dir).glob(f"{stem}-*-funding_rate.feather")):
+        try:
+            df = pd.read_feather(p)
+            col = "funding_rate" if "funding_rate" in df.columns else "open"
+            times = pd.to_datetime(df["date"], utc=True).dt.round("min")      # 有的交易所时间戳带几毫秒
+            for t, rate in zip(times, df[col].astype(float)):
+                if math.isfinite(rate):
+                    out.setdefault(t.to_pydatetime(), float(rate))
+        except (OSError, ValueError, KeyError):
+            continue
+    return sorted(out.items())
 
 
-def _close_part(con, pos, exit_price: float, frac: float, at: _dt.datetime, reason: str, fee_bp: float) -> None:
-    rr = pos["realized_r"] + _r(pos, exit_price, frac, fee_bp)
+def _funding_r(pos, frac: float, at: _dt.datetime, rates) -> float | None:
+    """这部分仓位从成交到平仓付出的资金费（R，正数 = 付出）。多头在正费率时付。名义价值按入场价近似。
+    记录没有覆盖整段持仓时返回 None（缺数据，不当作 0）。"""
+    entry, gap = _utc(pos["entry_at"]), _dt.timedelta(hours=FUNDING_MAX_GAP_H)
+    times = [t for t, _ in rates]
+    before, after = [t for t in times if t <= entry], [t for t in times if t > entry]
+    seen = [*before[-1:], *after]
+    if not before or any(b - a > gap for a, b in zip(seen, seen[1:]) if a < at):
+        return None
+    last = seen[-1]
+    if last < at:                                             # 平仓之前还有没有该结算、但还没下载到的一次
+        step = min((b - a for a, b in zip(times[-3:], times[-2:])), default=gap)
+        if last + min(step, gap) < at:
+            return None
+    paid = sum(rate for t, rate in rates if entry <= t < at)
+    return pos["side"] * paid * pos["entry_price"] * frac / abs(pos["entry_price"] - pos["stop0"])
+
+
+def _close_part(con, pos, raw_price: float, frac: float, at: _dt.datetime, reason: str, fee_bp: float, slip_bp: float,
+                rates) -> float:
+    """平掉一部分：成交价 = 参考价按滑点上限变差，扣双边费用和资金费。每次平仓另记一行明细。返回成交价。"""
+    side, risk = pos["side"], abs(pos["entry_price"] - pos["stop0"])
+    price = _fill_price(raw_price, -side, slip_bp)
+    fee = frac * fee_bp / 1e4 * (pos["entry_price"] + price) / risk
+    fund = _funding_r(pos, frac, at, rates)
+    rr = pos["realized_r"] + frac * side * (price - pos["entry_price"]) / risk - fee - (fund or 0.0)
+    con.execute("insert into settlements(position_id, at, reason, fraction, price, slip_r, fee_r, funding_r) "
+                "values (?, ?, ?, ?, ?, ?, ?, ?)",
+                (pos["id"], _iso(at), reason, frac, price, frac * abs(price - raw_price) / risk, fee, fund))
     remaining = round(pos["remaining"] - frac, 10)
     if remaining <= 1e-9:
         con.execute("update positions set realized_r = ?, remaining = 0, status = 'closed', closed_at = ?, close_reason = ? "
                     "where id = ?", (rr, _iso(at), reason, pos["id"]))
     else:
         con.execute("update positions set realized_r = ?, remaining = ? where id = ?", (rr, remaining, pos["id"]))
+    return price
+
+
+def _fill_funding(con, rates_for) -> list[str]:
+    """平仓时资金费还没下载到的，之后补上（每行只补一次），并从累计 R 里扣掉。"""
+    done = []
+    for s in con.execute("select s.*, p.pair, p.side, p.entry_at, p.entry_price, p.stop0 from settlements s "
+                         "join positions p on p.id = s.position_id where s.funding_r is null").fetchall():
+        fund = _funding_r(s, s["fraction"], _utc(s["at"]), rates_for(s["pair"]))
+        if fund is None:
+            continue
+        con.execute("update settlements set funding_r = ? where seq = ? and funding_r is null", (fund, s["seq"]))
+        con.execute("update positions set realized_r = realized_r - ? where id = ?", (fund, s["position_id"]))
+        done.append(s["position_id"])
+    return done
 
 
 def record(b: dict, level: str | None, payload: dict, con: sqlite3.Connection, now: _dt.datetime, data_dir: str | Path,
@@ -624,12 +680,13 @@ def record(b: dict, level: str | None, payload: dict, con: sqlite3.Connection, n
                          json.dumps(d, ensure_ascii=False), pev))
             res = {"decision_id": did, "pair": pair, "action": d["action"], "accepted": not rej, "rejections": rej}
             if not rej:
-                res.update(_apply(b, d, kind, did, pos, price, con, now, pev))
+                rates = _load_rates(data_dir, pair) if kind in ("reduce", "exit") else []
+                res.update(_apply(b, d, kind, did, pos, price, con, now, pev, rates))
             out.append(res)
     return {"wake_id": wake, "mode": "shadow", "results": out}
 
 
-def _apply(b, d, kind, did, pos, price, con, now, pev) -> dict:
+def _apply(b, d, kind, did, pos, price, con, now, pev, rates) -> dict:
     fee = b["shadow"]["fee_bp"]
     if kind == "enter":
         side = ENTER[d["action"]]
@@ -654,20 +711,29 @@ def _apply(b, d, kind, did, pos, price, con, now, pev) -> dict:
                     (_iso(now), pos["id"]))
         return {"position_id": pos["id"], "cancelled": True}
     if kind in ("reduce", "exit"):
-        px = _fill_price(price[0], -pos["side"], b["max_slippage_bp"])
         frac = pos["remaining"] * d["fraction"] if kind == "reduce" else pos["remaining"]
-        _close_part(con, pos, px, frac, now, "agent_exit" if kind == "exit" else "agent_reduce", fee)
+        px = _close_part(con, pos, price[0], frac, now, "agent_exit" if kind == "exit" else "agent_reduce", fee,
+                         b["max_slippage_bp"], rates)
         return {"position_id": pos["id"], "paper_fill": px, "fraction": frac}
     return {}
 
 
 def update(b: dict, con: sqlite3.Connection, now: _dt.datetime, data_dir: str | Path, fmt: str = "feather") -> dict:
-    """用已收盘 1 小时 K 线结算：限价挂单是否成交或到期，持仓是否触及止损。同一根 K 线里先成交后止损都按最不利处理。"""
+    """用已收盘 1 小时 K 线结算：限价挂单是否成交或到期，持仓是否触及止损。同一根 K 线里先成交后止损都按最不利处理。
+    v2.90：限价要被价格穿过才成交（刚好碰到不算）；止损成交再计入滑点上限；平仓计入资金费，缺数据时留空、之后补上。"""
     import pandas as pd
 
     fee = b["shadow"]["fee_bp"]
-    out = {"filled": [], "expired": [], "stopped": [], "overdue": [], "errors": {}}
+    out = {"filled": [], "expired": [], "stopped": [], "overdue": [], "funding_filled": [], "errors": {}}
+    cache: dict[str, list] = {}
+
+    def rates_for(pair):
+        if pair not in cache:
+            cache[pair] = _load_rates(data_dir, pair)
+        return cache[pair]
+
     with con:
+        out["funding_filled"] = _fill_funding(con, rates_for)
         for pos in con.execute("select * from positions where status in ('pending','open')").fetchall():
             try:
                 h = _closed(load_bars(data_dir, pos["pair"], "1h", fmt), 3600, now)
@@ -688,7 +754,7 @@ def update(b: dict, con: sqlite3.Connection, now: _dt.datetime, data_dir: str | 
                         p["status"] = "expired"
                         break
                     lp = p["limit_price"]
-                    if (s > 0 and bar.low <= lp) or (s < 0 and bar.high >= lp):
+                    if (s > 0 and bar.low < lp) or (s < 0 and bar.high > lp):
                         fill = min(bar.open, lp) if s > 0 else max(bar.open, lp)
                         p.update(status="open", entry_price=fill, entry_at=_iso(t_end))
                         con.execute("update positions set status = 'open', entry_price = ?, entry_at = ? where id = ?",
@@ -699,7 +765,7 @@ def update(b: dict, con: sqlite3.Connection, now: _dt.datetime, data_dir: str | 
                 st = p["stop"]
                 if (s > 0 and bar.low <= st) or (s < 0 and bar.high >= st):
                     px = (min(bar.open, st) if s > 0 else max(bar.open, st))
-                    _close_part(con, p, px, p["remaining"], t_end, "stop", fee)
+                    _close_part(con, p, px, p["remaining"], t_end, "stop", fee, b["max_slippage_bp"], rates_for(p["pair"]))
                     out["stopped"].append(p["id"])
                     p["status"] = "closed"
                     break
@@ -760,7 +826,16 @@ def report(con: sqlite3.Connection, since: _dt.datetime | None = None) -> dict:
 
     cond, args = ("where created_at >= ?", (_iso(since),)) if since else ("", ())
     rows = [dict(r) for r in con.execute(f"select * from positions {cond}", args).fetchall()]
-    closed = [r for r in rows if r["status"] == "closed"]
+    costs = {}
+    if con.execute("select 1 from sqlite_master where type = 'table' and name = 'settlements'").fetchone():
+        for pid, n, miss, slip, fee, fund in con.execute(
+                "select position_id, count(*), sum(funding_r is null), sum(slip_r), sum(fee_r), sum(funding_r) "
+                "from settlements group by position_id"):
+            costs[pid] = {"missing": miss, "slip": slip, "fee": fee, "funding": fund or 0.0}
+    done = [r for r in rows if r["status"] == "closed"]
+    closed = [r for r in done if r["id"] in costs]            # 按 v2.90 口径结算的；之前结算的不混在一起
+    legacy = [r for r in done if r["id"] not in costs]
+    mine = [costs[r["id"]] for r in closed]
     rs = np.array([r["realized_r"] for r in closed]) if closed else np.array([])
 
     def stats(sub):
@@ -790,12 +865,17 @@ def report(con: sqlite3.Connection, since: _dt.datetime | None = None) -> dict:
     return {"mode": "shadow", "first_wake": first, "wakes": wakes, "decisions": acts,
             "positions": {s: sum(r["status"] == s for r in rows) for s in ("pending", "open", "closed", "expired", "cancelled")},
             "closed": {**stats(closed), "median_r": round(float(np.median(rs)), 3) if len(rs) else None},
+            "costs": {"slip_r": round(sum(c["slip"] for c in mine), 3), "fee_r": round(sum(c["fee"] for c in mine), 3),
+                      "funding_r": round(sum(c["funding"] for c in mine), 3),
+                      "funding_missing": sum(c["missing"] > 0 for c in mine)},
+            "closed_before_v290": stats(legacy),
             "by_confidence": {k: stats(v) for k, v in sorted(by_conf.items())},
             "by_event": {k: stats(v) for k, v in sorted(by_event.items())},
             "rejections": dict(sorted(rej.items(), key=lambda kv: -kv[1])),
-            "notes": ["纸面成交：即时限价单按参考价加满额滑点上限成交，限价单在之后的 1 小时 K 线触及限价才成交；"
-                      "止损按 K 线最不利处理（跳空按开盘价）。没有盘口深度和部分成交，结果偏乐观的地方要另外考虑。",
-                      "R 以初始止损距离为 1R，已扣 shadow.fee_bp 的双边费用，未计资金费。",
+            "notes": ["纸面成交：即时限价单按参考价加满额滑点上限成交，限价单在之后的 1 小时 K 线穿过限价才成交（刚好碰到不算）；"
+                      "止损按 K 线最不利处理（跳空按开盘价），再加满额滑点上限。没有盘口深度和部分成交，结果偏乐观的地方要另外考虑。",
+                      "R 以初始止损距离为 1R，已扣 shadow.fee_bp 的双边费用、止损滑点和资金费。funding_missing 是还缺资金费数据的笔数，它们的 R 没有扣资金费。",
+                      "closed_before_v290 是 v2.90 之前按旧口径结算的（止损无滑点、不计资金费、触及即成交），不合并统计。",
                       "这是关卡 1 的证据，不是上线判定；与规则策略的对照在 v2.82。"]}
 
 

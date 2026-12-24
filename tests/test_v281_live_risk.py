@@ -37,6 +37,8 @@ class Env:
         mp.setattr(R, "STATE_PATH", str(self.state))
         mp.setattr(R, "TRADES_DB", str(self.db))
         mp.setattr(R, "KILL_FILE", str(self.kill))
+        mp.delenv("S03_EQUITY_EVENTS_FILE", raising=False)
+        self.bounds()
         self.risk()
         self.equity(1000)
         self.trades()
@@ -44,6 +46,12 @@ class Env:
     def risk(self, **kw):
         p = self.dir / "risk.json"
         p.write_text(json.dumps(risk(**kw)), "utf-8")
+        p.chmod(0o644)
+
+    def bounds(self, **kw):
+        b = json.loads((ROOT / "deploy/agent-live/bounds.example.json").read_text("utf-8"))
+        p = self.dir / "bounds.json"
+        p.write_text(json.dumps({**b, **kw}), "utf-8")
         p.chmod(0o644)
 
     def equity(self, last, now=NOW, start=1000, **kw):
@@ -280,6 +288,80 @@ def test_all_reasons_reported(env):
     env.trades(loss(3, BTC), loss(2, BTC), loss(1, BTC))
     rej = ask()
     assert has(rej, "当日亏损熔断") and has(rej, "连续亏损冷却") and has(rej, "这个合约亏损后冷却") and len(rej) == 3
+
+
+# ------------------------------------------------------------------ 美股休市与财报（v2.81.2）
+NVDA = "NVDA/USDT:USDT"
+OPEN = dt.datetime(2027, 1, 13, 18, 0, tzinfo=UTC)                           # 周三，纽约 13:00
+
+
+@pytest.fixture
+def us(env, tmp_path, monkeypatch):
+    path = tmp_path / "events.json"
+    monkeypatch.setenv("S03_EQUITY_EVENTS_FILE", str(path))
+
+    def put(*times, age_h=1.0, now=OPEN, symbol="NVDA"):
+        env.equity(1000, now)
+        path.write_text(json.dumps({"generated_at": (now - H(age_h)).isoformat(),
+                                    "events": [{"symbol": symbol, "time_utc": t.isoformat(), "type": "earnings"} for t in times]}))
+        os.utime(path, (0, next(put.tick)))                                 # 事件文件按修改时间缓存
+        return path
+    put.tick = iter(range(1, 1000))
+    put()
+    return put
+
+
+def test_us_open_session_with_fresh_calendar_passes(us):
+    assert ask(NVDA, now=OPEN) == []
+
+
+@pytest.mark.parametrize("now", [
+    dt.datetime(2027, 1, 13, 21, 0, tzinfo=UTC),                            # 正好收盘（纽约 16:00）
+    dt.datetime(2027, 1, 13, 14, 29, tzinfo=UTC),                           # 开盘前 1 分钟
+    dt.datetime(2027, 1, 16, 18, 0, tzinfo=UTC),                            # 周六
+    dt.datetime(2027, 1, 18, 18, 0, tzinfo=UTC)])                           # 马丁·路德·金日
+def test_us_closed_blocks_only_us_and_follows_bounds(env, us, now):
+    us(now=now)
+    assert ask(NVDA, now=now) == ["美股休市时不开仓（us_closed_entry = false）"]
+    assert ask(BTC, now=now) == []
+    env.bounds(us_closed_entry=True)
+    assert ask(NVDA, now=now) == []
+
+
+@pytest.mark.parametrize("h,blocked", [(24, True), (24.01, False), (-24, True), (-24.01, False), (0, True)])
+def test_earnings_window(us, h, blocked):
+    us(OPEN + H(h))
+    assert has(ask(NVDA, now=OPEN), "财报前后 24 小时内") is blocked
+
+
+def test_other_stock_earnings_do_not_block(us):
+    us(OPEN + H(3), symbol="TSLA")
+    assert ask(NVDA, now=OPEN) == [] and has(ask("TSLA/USDT:USDT", now=OPEN), "财报前后")
+
+
+def test_unusable_earnings_data_blocks_us_only(env, us, monkeypatch):
+    us(age_h=71)
+    assert ask(NVDA, now=OPEN) == []
+    path = us(OPEN + H(3), age_h=73)
+    rej = ask(NVDA, now=OPEN)
+    assert has(rej, "过期") and has(rej, "财报前后")                           # 过期文件里已知的财报仍然写明
+    path.write_text("坏的", "utf-8")
+    os.utime(path, (5000, 5000))
+    assert has(ask(NVDA, now=OPEN), "财报数据不可用")
+    path.unlink()
+    assert has(ask(NVDA, now=OPEN), "不存在")
+    monkeypatch.delenv("S03_EQUITY_EVENTS_FILE")
+    assert has(ask(NVDA, now=OPEN), "未配置") and ask(BTC, now=OPEN) == []
+    env.bounds(earnings_block_h=0)
+    assert ask(NVDA, now=OPEN) == []                                        # 没设财报限制，就不要求文件
+
+
+def test_bounds_missing_invalid_or_pair_outside_pool_blocks(env):
+    assert has(ask("DOGE/USDT:USDT"), "pair_pool")
+    env.bounds(us_closed_entry="no")
+    assert has(ask(), "边界文件无效")
+    (env.dir / "bounds.json").unlink()
+    assert has(ask(), "没有边界文件")
 
 
 # ------------------------------------------------------------------ 管理持仓

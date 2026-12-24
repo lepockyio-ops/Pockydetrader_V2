@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.86 开发版
+# Pockydetrader_V2 · Learner v2.94 开发版 · 含 v2.83 模拟盘验收工具
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -172,10 +172,11 @@ python examples/plan_demo.py
 | 机构评分与交易归因 | `s03ft reports score --help`、`s03ft attribution --help` |
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 美股数据（v2.76，手动） | `s03ft lab usdata perps --exchange okx`、`usdata perp-data --tf 1d`、`usdata stocks`、`usdata fred`、`usdata cboe`、`usdata review --tf 1h` |
-| 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
-| 临场单（v2.79–v2.80，限独立官方模拟盘） | `s03ft live-order submit|manage|list|show|cancel|sync|status`（只发编号给本机临场代理）、`live-order export`（v2.85 离线逐笔导出），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
+| 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live-doctor --agent-user <账号>`（v2.87 上线体检，只读）、`s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
+| 临场单（v2.79–v2.80，限独立官方模拟盘） | `s03ft live-order submit|manage|list|show|cancel|sync|status`（只发编号给本机临场代理）、`live-order export`（v2.85 离线逐笔导出）、`live-account fingerprint|check`（v2.88 账户绑定，不联网），见 [AGENT_LIVE_ORDERS](docs/AGENT_LIVE_ORDERS.md) |
 | 临场单熔断与冷却（v2.81，只读查询） | `s03ft live-risk status`、`live-risk check --pair <交易对> --side long`，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md) |
 | 临场评估（v2.82 评估部分） | `s03ft live-eval check/register/list/verify/shadow/compare/report/abort`，仅离线。事前登记独立执行库后，`compare` 同时输出逐笔归因。见[评估协议](docs/AGENT_LIVE_EVAL.md) |
+| 模拟盘验收（v2.83） | `s03ft live-eval validate --exchange okx --bundle <目录>` 单家核验，`s03ft live-eval validation-report --root <目录>` 四家汇总。只读离线材料，见[验收手册](docs/AGENT_LIVE_VALIDATION.md) |
 | 查看服务、权限和复盘指标 | `s03ft status`、`s03ft gate policy`、`s03ft metrics` |
 | 第二步全权运营（档位 2） | `s03ft gate bounds`；`s03ft gate tune …`、`s03ft gate strategy …`、`s03ft gate allocate …`、`s03ft gate guard`；评估 `s03ft agent operator-report --min-trades <用户设定>`（见 [AGENT_OPERATOR](docs/AGENT_OPERATOR.md#命令给-agent)） |
 
@@ -197,7 +198,7 @@ python examples/plan_demo.py
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [模拟盘验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
-| Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场单执行](docs/AGENT_LIVE_ORDERS.md) · [临场单熔断与冷却](docs/AGENT_LIVE_RISK.md) · [临场评估与逐笔归因](docs/AGENT_LIVE_EVAL.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
+| Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场单执行](docs/AGENT_LIVE_ORDERS.md) · [临场单熔断与冷却](docs/AGENT_LIVE_RISK.md) · [临场评估与逐笔归因](docs/AGENT_LIVE_EVAL.md) · [临场模拟盘验收](docs/AGENT_LIVE_VALIDATION.md) · [临场单补充用例](docs/AGENT_LIVE_ORDER_CASES.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
 
 ## 15. Agent 权限
 
@@ -283,10 +284,19 @@ flowchart TD
 | v2.78 | 第三步准备：定时 + 事件唤醒、临场快照、影子模式（只记纸面成交，不下单）；定时器只安装不启用 | [临场交易员影子模式](docs/AGENT_LIVE.md) |
 | v2.79 | 第三步模块 A：临场单下单代理（独立官方模拟盘 `s03-freqtrade-live`，限价和近似 IOC，必须带止损，仓位由框架算；影子记录照常） | [临场单执行](docs/AGENT_LIVE_ORDERS.md)，全部手动启用 |
 | v2.80 | 第三步模块 A：临场单持仓管理（收紧止损、减仓、平仓，只管 agent 自己开的仓）；开仓前接模块 B 的风控 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#持仓管理v280) |
-| v2.81（熔断与冷却） | 第三步模块 B：当日亏损熔断、连续亏损冷却、单合约亏损冷却，设定放 `risk.json`；没有这个文件就拒绝开仓。v2.80 起由 AgentLive 在开仓前调用；v2.81.1 修正与 AgentLive 的接线，并给出推荐起点（示例值） | [开发版](docs/AGENT_LIVE_RISK.md)，默认关闭 |
+| v2.81（熔断与冷却） | 第三步模块 B：当日亏损熔断、连续亏损冷却、单合约亏损冷却，设定放 `risk.json`；没有这个文件就拒绝开仓。v2.80 起由 AgentLive 在开仓前调用；v2.81.1 修正与 AgentLive 的接线，并给出推荐起点（示例值）；v2.81.2 下单前复查美股休市与财报 | [开发版](docs/AGENT_LIVE_RISK.md)，默认关闭 |
 | v2.82（评估部分） | 事前登记、影子结算、同期规则对照，按独立执行库核对临场订单与管理回报 | [评估协议](docs/AGENT_LIVE_EVAL.md) |
+| v2.83（验收工具） | 分层核验脱敏记录、预登记结果和快照摘要，跟随信号与平仓成交分别统计 | [验收手册](docs/AGENT_LIVE_VALIDATION.md)，待实测 |
 | v2.85 | 第三步模块 A 改进：影子平仓后临场单跟着撤单或平仓、`live-order status` 汇总与对账、执行库异常告警、`live-order export` 逐笔导出 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#运维改进v285) |
 | v2.86 | 第三步模块 A 加固：交易员看到单据能否管理和异常、`live-order status` 中文摘要、重启与部分成交的测试补齐 | [临场单执行](docs/AGENT_LIVE_ORDERS.md#加固v286) |
+| v2.87 | 第三步模块 A：影子模式上线体检 `s03ft live-doctor`（只读：档位、边界、live.env、行情新鲜、财报和新闻文件、agent 账号能否读写、账本、安装与定时器） | [上线体检](docs/AGENT_LIVE.md#上线体检v287) |
+| v2.88 | 第三步模块 A 下单安全：风控模块不可用时拒绝开新仓、提交时重新核对全部边界、OKX 账户身份绑定、暂停三个时点的测试 | [下单安全](docs/AGENT_LIVE_ORDERS.md#下单安全v288) |
+| v2.89 | 统计检验跟进 Vibe-Trading 上游两处修复：每笔结果相同时不再给出极大的 Sharpe；样本不足或权益跌破零时只报原因、不给 p 值（只影响研究报告） | [研究工具](docs/RESEARCH_LAB.md) |
+| v2.90 | 影子成交更接近真实：止损计入滑点、计入资金费（缺数据时标记）、限价要被穿过才成交；`live.py` 纳入评估版本校验。只用于新窗口 | [纸面成交怎么算](docs/AGENT_LIVE.md#纸面成交怎么算) |
+| v2.91 | 恢复 Vibe-Trading 的 MCP 研究工具：只给研究 agent，经白名单代理放行 24 个研究工具，没有交易类工具；默认不启用 | [接入说明](docs/RESEARCH_LAB.md#接入-vibe-trading-研究工具v291) |
+| v2.92 | 上线判定报告新增两项提示：策略和“一直持有同样仓位”的对照比较、样本外段是否被别的想法看过（只报告，不影响判定）；补充临场单模拟盘用例（结果未知、竞态、重启） | [研究流程](docs/RESEARCH_LAB.md#同等持仓对照与样本外重复使用v292)，[补充用例](docs/AGENT_LIVE_ORDER_CASES.md) |
+| v2.93 | 临场单入场答复丢失时自动处理（仅 OKX 模拟盘）：没成交就撤单，已成交就平仓并当天停止开新仓，对不上则不动、只告警 | [入场答复丢失](docs/AGENT_LIVE_ORDERS.md#入场答复丢失v293) |
+| v2.94 | 入场信号检验 `s03ft research entry-signal`：不写完整策略也能先看入场时机有没有用，和随机入场比较；只用样本内，只报告 | [入场信号检验](docs/RESEARCH_LAB.md#入场信号检验v294) |
 | v2.82（其余）–v2.84 | 第三步临场下单：自动回退、模拟盘验收、真钱试点（三个模块并行，见[协作交接](docs/HANDOFF.md)） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
@@ -303,13 +313,29 @@ flowchart TD
 | | v2.78 | 定时（建议每 4 小时）+ 事件唤醒（突破、波动骤升、资金费异常、美股开收盘、财报、新闻守卫）；临场快照加入美股永续数据；**影子模式**：照常决策、只记纸面成交 | 关卡 1：影子记录满 4 周，你同意后才启用下单 |
 | 2 模拟盘执行 | v2.79（开发版已完成） | 下单代理（独立实例 `s03-freqtrade-live`）：只开放限价单和带滑点上限的即时限价单（IOC），没有止损价一律拒绝，仓位由框架算 | |
 | | v2.80（开发版已完成） | 持仓管理：收紧止损、减仓、平仓（只限 agent 自己开的仓）；不能放宽止损、不能加仓 | |
-| 3 风险整合与评估 | v2.81 | 默认策略、交易计划、临场单三方分风险份额；当日亏损熔断、连续亏损冷却、单合约冷却（这三项已完成开发版，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md)）；美股休市与财报规则 | |
+| 3 风险整合与评估 | v2.81 | 默认策略、交易计划、临场单三方分风险份额；当日亏损熔断、连续亏损冷却、单合约冷却、美股休市与财报规则（这四项已完成开发版，见 [AGENT_LIVE_RISK](docs/AGENT_LIVE_RISK.md)） | |
 | | v2.82 | [评估](docs/AGENT_LIVE_EVAL.md)已支持事前登记、影子结算、规则和临场交易库同期统计。已接入临场逐笔归因。自动回退与锁定由模块 B 负责 | 关卡 2：第 1.5 步、第二步模拟盘验收通过 |
-| 4 模拟盘验收 | v2.83 | OKX、Binance、Hyperliquid、Bitget 逐家实测与验收报告 | 关卡 3：验收通过，由你决定是否用真钱 |
+| 4 模拟盘验收 | v2.83 | [离线验收工具](docs/AGENT_LIVE_VALIDATION.md)已提供。OKX、Binance、Hyperliquid 待逐家实测，Bitget 未接入、未验收 | 关卡 3：验收通过，由你决定是否用真钱 |
 | 5 真钱试点 | v2.84 | 小额、独立配置；先半自动（每单你确认），再由你决定是否全自动 | — |
 
 不依赖第二阶段验收、可以先做的是 v2.77、v2.78、v2.82 的影子评估部分；v2.79、v2.80 和 v2.81 的熔断与冷却可以先开发但默认关闭；
 v2.81 的三方份额、v2.82 的自动回退要等第二阶段验收后再接。
+
+### Vibe-Trading 接入路线
+
+[Vibe-Trading](https://github.com/HKUDS/Vibe-Trading) 是开源的 AI 研究平台（MIT）。逐模块比较后的结论（用户决定 2026-12-24）：交易核心继续用 freqtrade，
+不替换任何现有模块；借鉴它更严格的规则，并恢复它的研究工具。比较过程见[评估方案](https://claude.ai/artifact/NkvUC8pdqXNbqKHq9chWAA)。
+
+| 步骤 | 版本 | 内容 | 状态 |
+|---|---|---|---|
+| 1 下单安全 | v2.88 | 借鉴“授权绑定账户”和“暂停时只许撤单”：OKX 账户身份绑定、暂停三个时点的测试 | 已合并 |
+| 2 统计检验 | v2.89 | 跟进上游两处修复 | [PR 44](https://github.com/lepockyio-ops/Pockydetrader_V2/pull/44) |
+| 3 影子成交 | v2.90 | 限价要被穿过才成交，止损计入滑点，计入资金费；只用于新登记的窗口 | [PR 45](https://github.com/lepockyio-ops/Pockydetrader_V2/pull/45) |
+| 4 研究工具 | v2.91 | 恢复 MCP 研究工具，只给研究 agent，默认不启用 | 开发版，默认不启用 |
+| 5 因子公式 | 未定 | 国泰君安 191（不依赖 A 股字段的部分）和学术 12 个因子；由策略研发负责 | 开工问题待用户确认 |
+| 6 美股基本面 | 未定 | 在你自己的电脑上安装，查财报、估值、持仓；服务器不装 | 计划 |
+
+服务器在 8 周测试结束前保持 v2.87，以上版本只在仓库里开发。
 
 ### v2.59 机构周报研究库
 

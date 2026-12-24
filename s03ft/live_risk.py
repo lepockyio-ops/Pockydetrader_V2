@@ -7,6 +7,7 @@
 - `allow_manage(pair, action, now)`：收紧止损、减仓、平仓（撤单）、维持都放行，熔断时也一样；只拒绝未知动作。
 
 数据来源都由 s03trader 写入，agent 改不了：AgentLive 的 freqtrade 交易库（只读）和它的总开关状态文件（只读）。
+v2.81.2：美股合约下单前再按 bounds.json 查一次休市（us_closed_entry）和财报（earnings_block_h）；财报文件不可用就拒绝美股开仓。
 不读影子账本：它的目录归 agent 账号所有，不能作为风控依据。影子模式也不套用这里的规则。
 三方风险份额、自动回退与锁定不在这一版，等第二阶段验收后再接。
 """
@@ -172,6 +173,31 @@ def _halt(loss: float | None, limit: float, now: _dt.datetime, persist: bool) ->
     return halt
 
 
+# ------------------------------------------------------------------ 美股休市与财报（v2.81.2）
+def us_rules(b: dict, pair: str, now: _dt.datetime) -> list[str]:
+    """按下单这一刻的边界核对；加密货币返回空。决定在盘中作出、收盘后才下单的，也会在这里拦住。"""
+    cls = L.asset_class(b, pair)
+    if cls is None:
+        return ["交易对不在 pair_pool"]
+    if cls != "us_equity":
+        return []
+    rej = []
+    if not b["us_closed_entry"] and not L._us_session(now)["is_open"]:
+        rej.append("美股休市时不开仓（us_closed_entry = false）")
+    h = b["earnings_block_h"]
+    if h > 0:                                                    # 0 = 你没有设财报限制，不要求财报文件
+        L._strategies()
+        import fw_assets as A
+
+        problem, _ = A.events_status(A.CLASS_DEFAULTS, now)       # 路径读 S03_EQUITY_EVENTS_FILE；时效用框架默认的 3 天
+        if problem:
+            rej.append(f"财报数据不可用，美股不开仓：{problem}")
+        hit = L.earnings_for(pair, now, h, h)
+        if hit:
+            rej.append(f"财报前后 {h:g} 小时内不开仓（{hit[0]}）")
+    return rej
+
+
 # ------------------------------------------------------------------ 判断
 def _why(e: Exception) -> str:
     return str(e) if type(e) is ValueError else f"{type(e).__name__}: {str(e)[:120]}"
@@ -218,6 +244,11 @@ def _entry(pair, side, risk_scale, now, persist: bool) -> list[str]:
         return [*rej, "没有 risk.json（风控未设定，不开仓）"]
     if not r["enabled"]:
         return [*rej, "risk.json enabled = false（风控未启用，不开仓）"]
+    try:
+        b = L.load_bounds(L.LIVE_DIR, L.OWNER_UID)
+        rej += us_rules(b, pair, now) if b is not None else ["没有边界文件"]
+    except (OSError, ValueError) as e:
+        rej.append(f"边界文件无效：{_why(e)}")
     v = account_view(r, now, persist)
     rej += v["errors"]
     if v["killed"]:

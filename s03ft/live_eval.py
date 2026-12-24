@@ -1,4 +1,4 @@
-"""v2.82 评估。只打开离线快照；唯一写入点是独立目录中的评估登记库。"""
+"""v2.82 评估与 v2.83 模拟盘验收。只打开离线快照；唯一写入点是独立目录中的评估登记库。"""
 from __future__ import annotations
 
 import hashlib
@@ -10,7 +10,7 @@ import re
 import sqlite3
 import statistics
 from collections import Counter, defaultdict
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,7 +21,7 @@ METRICS = {
     "primary": "mean(net R), max drawdown of cumulative closed R",
     "population": "UTC [start,end), created/opened in window, closed before end",
     "order": "close time then id, simultaneous closes netted for drawdown",
-    "shadow": "realized_r including fees, no funding",
+    "shadow": "realized_r including fees, stop slippage and funding (v2.90), limit fills need trade-through",
     "freqtrade": "close_profit_abs / fw_init_risk",
     "secondary": "median,win rate,payoff,profit factor,worst,loss streak,fill rate,wakes,rejections",
     "uncertainty": "per group avg R, resample active UTC close days, 2000 draws, seed 282, central 95%",
@@ -129,7 +129,8 @@ def _config(raw, now):
         paths.append(src["db"])
     _require(all(Path(p).is_absolute() and Path(p).name != REGISTRY and Path(p).resolve() == Path(p)
                  for p in paths) and len(set(paths)) == len(paths), "各组须单独指定快照绝对路径")
-    return {**c, "protocol": PROTOCOL, "metrics": METRICS, "evaluator_sha256": _hash(Path(__file__))}
+    return {**c, "protocol": PROTOCOL, "metrics": METRICS, "evaluator_sha256": _hash(Path(__file__)),
+            "settlement_sha256": _hash(Path(live.__file__))}      # v2.90：影子结算在 live.py，一并冻结
 
 
 def _link(previous, seq, event):
@@ -274,6 +275,9 @@ def _shadow(c, paper=None):
     types = defaultdict(Counter)
     rejected = 0
     with _snapshot(c["shadow"]) as (db, digest):
+        priced = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settlements'").fetchone():
+            priced = dict(db.execute("SELECT position_id, sum(funding_r IS NULL) FROM settlements GROUP BY position_id"))
         for w in db.execute("SELECT wake_id, at, status FROM wakes"):
             at = _time(w["at"])
             if start <= at < end:
@@ -341,6 +345,10 @@ def _shadow(c, paper=None):
     times = sorted(at for at, status in wakes.values() if status == "ok")
     gaps = [(b - a).total_seconds() / 3600 for a, b in zip([start, *times], [*times, end])]
     issues = [] if times and max(gaps) <= c["max_gap_hours"] else ["有效唤醒覆盖不足"]
+    if any(r["id"] not in priced for r in rows):
+        issues.append("有影子平仓按 v2.90 之前的口径结算")
+    if any(priced.get(r["id"]) for r in rows):
+        issues.append("有影子平仓缺资金费数据")
     counts = Counter(status for _, status in wakes.values())
     return {**_summary(rows, c, issues), "sha256": digest, "wakes": dict(counts),
             "wake_ok_rate": _ratio(counts["ok"], len(wakes)), "max_gap_hours": max(gaps),
@@ -628,6 +636,7 @@ def _execution(c, groups, paper, trades):
 def _evaluate(c):
     _require(c["protocol"] == PROTOCOL and c["metrics"] == METRICS and c["evaluator_sha256"] == _hash(Path(__file__)),
              "请使用登记时的评估版本")
+    _require(c.get("settlement_sha256") == _hash(Path(live.__file__)), "影子结算代码与登记时不同，请使用登记时的版本")
     paired = "execution" in c
     paper, trades = {}, {}
     groups = {"shadow": _shadow(c, paper if paired else None)}
@@ -650,7 +659,7 @@ def _evaluate(c):
                 k: a[k] - b[k] if a["n"] and b["n"] else None for k in ("avg_r", "max_drawdown_r")}
     return {"groups": groups, "descriptive_deltas": differences, **extra,
             "notes": ["组间差为独立样本统计，逐笔配对仅见 execution。离线副本不能证明官方模拟环境。",
-                      "影子已扣双边费用，未计资金费。回撤仅按已平仓累计 R 计算。",
+                      "影子已扣双边费用、止损滑点和资金费。回撤仅按已平仓累计 R 计算。",
                       "指标结果不授权交易、切换档位或解除锁定。"]}
 
 
@@ -692,9 +701,250 @@ def check(snapshot):
                 "scope": "整份影子快照，仅核对计数"}
 
 
+# v2.83：只核验离线材料，不从文件中获取命令、路径或交易接口。
+VENUES = {"okx": "okx_demo", "binance": "binance_demo", "hyperliquid": "hyperliquid_testnet", "bitget": None}
+PASS, FAIL, INCOMPLETE, ABSENT, NA = "通过", "不通过", "证据不足", "未执行", "不适用"
+LAYERS = {
+    "code": ("revision",),
+    "offline": ("tests",),
+    "functional": ("environment", "isolation", "limit", "ioc", "no_stop", "protection", "cancel", "partial",
+                   "manage", "risk", "rollback", "recovery", "reconcile", "follow"),
+    "continuous": ("continuity", "evaluation"),
+}
+
+
+def _cases(exchange):
+    return {
+        "revision": {"installed_commit_matches": True, "agent_live": True, "live_risk": True, "live_eval": True},
+        "tests": {"full_suite": True, "validation_executed": True, "failures": 0, "errors": 0, "validation_skipped": 0},
+        "environment": {"venue": VENUES[exchange], "testnet_only": True, "dry_run": False, "production_routes": 0},
+        "isolation": {"bot": live_order.BOT, "strategy": "AgentLive", "separate_db": True, "started_paused": True},
+        "limit": {"limit_accepted": True, "fill_observed": True, "duplicate_entries": 0},
+        "ioc": {"capped_limit": True, "cancel_on_first_timeout": True, "market_fallback": False},
+        "no_stop": {"rejected": True, "orders_created": 0},
+        "protection": {"exchange_stop": True, "unprotected_quantity": 0},
+        "cancel": {"cancel_confirmed": True, "expired_released": True, "orphan_orders": 0},
+        "partial": {"partial_observed": True, "remainder_cancelled": True, "filled_quantity_protected": True},
+        "manage": {"tighter_stop": True, "reduction_filled": True, "exit_filled": True, "foreign_position_changed": False},
+        "risk": {"daily_block": True, "streak_block": True, "pair_block": True, "exit_allowed": True},
+        "rollback": {"prior_stages_accepted": True, "baseline_restored": True, "locked": True, "auto_unlock": False},
+        "recovery": {"disconnect_observed": True, "restart_reconciled": True, "duplicate_entries": 0},
+        "reconcile": {"trade_without_order": 0, "order_without_trade": 0, "stuck": 0, "pending_management": 0},
+        "follow": {"shadow_ended": True, "follow_recorded": True, "exit_reason": "al_shadow_exit", "exit_filled": True},
+        "continuity": {"automatic": True, "manual_backfills": 0, "unresolved_alerts": 0, "window_complete": True},
+    }
+
+
+def _evidence_path(root, name):
+    path = root / name
+    _require(not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1 and path.stat().st_size > 0,
+             "缺少独立的非空证据文件")
+    return path
+
+
+def _evidence_json(text):
+    obj = json.loads(text, object_pairs_hook=live._unique)
+    _require(isinstance(obj, dict), "证据格式无效")
+    return obj
+
+
+def _case(root, name, digest, expected, now, exchange, revision):
+    if digest is None:
+        return {"status": ABSENT}
+    path = _evidence_path(root, name + ".txt")
+    _require(_hash(path) == digest, "脱敏记录摘要不符")
+    with path.open("rb") as f:
+        record = _evidence_json(f.readline(16384).decode("utf-8"))
+        _require(any(block.strip() for block in iter(lambda: f.read(65536), b"")), "缺少脱敏原始输出")
+    _require(_hash(path) == digest, "记录发生变化")
+    _require(set(record) == {"at", "exchange", "revision", "case", "observed"} and
+             record["exchange"] == exchange and record["revision"] == revision and record["case"] == name,
+             "用例来源不匹配")
+    at = _time(record["at"])
+    _require(at <= now, "证据时间在未来")
+    result = {"at": at.isoformat(), "sha256": digest}
+    facts = record["observed"]
+    if facts is None:
+        return {**result, "status": NA}
+    _require(isinstance(facts, dict) and facts.keys() == expected.keys(), "观察字段不完整")
+    mismatches = [k for k, v in expected.items() if type(facts[k]) is not type(v) or facts[k] != v]
+    return {**result, "status": FAIL if mismatches else PASS, "mismatches": mismatches}
+
+
+def _follow_summary(snapshots, orders, start, end):
+    """只查已纳入实验的订单。跟随请求、发出信号与最终成交是不同的证据。"""
+    book = snapshots["execution"]
+    if not live_order._has_follow(book):
+        return None
+    counts = dict(requests=0, signals=0, closed_by_follow=0, other_exit=0, unclosed=0)
+    for order in orders:
+        oid = order["decision_id"]
+        follow = live_order._follow(book, oid)
+        if not follow or not start <= _time(follow["at"]) < end:
+            continue
+        at = _time(follow["at"])
+        pos = snapshots["shadow"].execute(
+            "SELECT status,closed_at FROM positions WHERE decision_id=?", (oid,)).fetchone()
+        _require(pos and pos["status"] == follow["shadow_status"] and pos["status"] in live_order.SHADOW_ENDED
+                 and _time(pos["closed_at"]) <= at, "跟随请求与影子持仓不符")
+        counts["requests"] += 1
+        signal = _time(follow["outcome_at"]) if follow["outcome_at"] else None
+        signalled = signal is not None and signal < end
+        if signalled:
+            _require(signal >= at and follow["outcome"] == "exit_signalled", "跟随记录异常")
+            counts["signals"] += 1
+        if order["phase"] != "closed":
+            counts["unclosed"] += 1
+            continue
+        trade = snapshots["agent"].execute(
+            "SELECT exit_reason,close_date FROM trades WHERE id=?", (order["trade_id"],)).fetchone()
+        _require(trade and at <= _time(trade["close_date"], ft=True) < end, "跟随平仓时间不符")
+        if trade["exit_reason"] == "al_shadow_exit":
+            _require(signalled and signal <= _time(trade["close_date"], ft=True), "跟随平仓缺少信号")
+            counts["closed_by_follow"] += 1
+        else:
+            counts["other_exit"] += 1
+    return counts
+
+
+def _study(root, exchange, reference, now):
+    """核对独立凭证和已结算记录。既不重算指标，也不打开登记内容中给出的路径。"""
+    if reference is None:
+        return {"status": ABSENT}
+    _require(isinstance(reference, dict) and set(reference) == {"id", "receipt", "head"}, "登记凭证不完整")
+    key = reference["id"]
+    _require(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key), "实验编号无效")
+    path = _evidence_path(root, REGISTRY)
+    _require(not any(Path(str(path) + ext).exists() for ext in ("-wal", "-shm", "-journal")), "登记副本不完整")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        history, _ = _history(db)
+        item = history[key]
+        _require(reference["receipt"] == item["receipt"], "登记凭证不一致")
+        c = item["registration"]["data"]
+        _require(c["exchange"] == exchange and c["protocol"] == PROTOCOL and c["agent"]["strategy"] == "AgentLive"
+                 and {"rule", "execution", "shadow"} <= c.keys(), "评估来源或协议不一致")
+        final = item.get("final")
+        if final is None or final["kind"] != "result":
+            return {"status": INCOMPLETE, "reason": "未结算或已中止"}
+        # 结算时的链头仍须对应这一条结果，允许后来登记其他实验。
+        found = db.execute("SELECT event FROM journal WHERE digest=?", (reference["head"],)).fetchone()
+        _require(found and json.loads(found[0]) == final, "结算凭证不符")
+    start, end, settled = _time(c["start"]), _time(c["end"]), _time(final["at"])
+    _require(start < end <= settled <= now, "结算时间与窗口不符")
+    result = final["data"]
+    groups, execution = result["groups"], result["execution"]
+    digests = {k: groups[k]["sha256"] for k in ("agent", "rule", "shadow")}
+    digests["execution"] = execution["sha256"]
+    _require(len(set(digests.values())) == len(digests), "快照重复")
+    with ExitStack() as stack:
+        snapshots = {}
+        for source, digest in digests.items():
+            # 只接受固定名称的离线副本。原始位置可能位于其他机器。
+            snapshot = _evidence_path(root, source + ".sqlite")
+            db, actual = stack.enter_context(_snapshot(str(snapshot)))
+            _require(actual == digest, "副本与结算证据不一致")
+            snapshots[source] = db
+        follow = _follow_summary(snapshots, execution["orders"], start, end)
+    criteria = {k: groups[k]["criteria"] for k in ("agent", "shadow", "rule")}
+    _require(all(v in ("达到登记指标", "未达到登记指标", INCOMPLETE) for v in criteria.values()), "未知指标结论")
+    paired = execution["summary"]["delta_r"]["n"]
+    _require(type(paired) is int and paired >= 0, "配对计数无效")
+    status = PASS
+    if execution["issues"] or not paired or any(g["issues"] for g in groups.values()) or INCOMPLETE in criteria.values():
+        status = INCOMPLETE
+    if criteria["agent"] == "未达到登记指标" or criteria["shadow"] == "未达到登记指标":
+        status = FAIL
+    metrics = {k: {field: groups[k]["closed"][field] for field in ("n", "avg_r", "max_drawdown_r")}
+               for k in criteria}
+    return {"status": status, "id": key, "start": start.isoformat(), "end": end.isoformat(),
+            "closed": metrics, "shadow_follow": follow,
+            "settled": settled.isoformat(), "criteria": criteria, "paired": paired,
+            "receipt": item["receipt"], "head": reference["head"], "snapshots": digests}
+
+
+def _verdict(statuses):
+    if FAIL in statuses:
+        return FAIL
+    if all(s == PASS for s in statuses):
+        return PASS
+    return ABSENT if all(s == ABSENT for s in statuses) else INCOMPLETE
+
+
+_EVIDENCE_ERRORS = (OSError, ValueError, TypeError, KeyError, OverflowError, sqlite3.Error, RecursionError)
+
+
+def validate(exchange, bundle=None):
+    """输出每项的证据状态，不把文件内容、账户信息或外部异常文本回显到报告。"""
+    _require(exchange in VENUES, "未知交易所")
+    base = {"exchange": exchange, "ok": False, "scope": "仅离线证据核验", "live_authorized": False}
+    if VENUES[exchange] is None:
+        return {**base, "status": "未接入、未验收", "layers": {}, "checks": {}}
+    cases = _cases(exchange)
+    root = Path(bundle).absolute() if bundle is not None else None
+    records, reference, revision = {}, None, None
+    now = _now()
+    if root is not None:
+        try:
+            _require(root.is_dir() and root.resolve() == root, "证据目录无效")
+            manifest = _evidence_json(_evidence_path(root, "evidence.json").read_text(encoding="utf-8"))
+            _require(set(manifest) == {"format", "exchange", "revision", "checks", "study"}
+                     and manifest["format"] == "live-validation/1" and manifest["exchange"] == exchange, "清单不匹配")
+            revision = manifest["revision"]
+            _require(re.fullmatch(r"[a-f0-9]{40}", revision), "提交编号无效")
+            records, reference = manifest["checks"], manifest["study"]
+            _require(isinstance(records, dict) and records.keys() <= cases.keys(), "用例编号无效")
+        except _EVIDENCE_ERRORS:
+            return {**base, "status": INCOMPLETE, "reason": "清单缺失、格式或交易所不匹配", "layers": {}, "checks": {}}
+    checks = {}
+    for name, expected in cases.items():
+        try:
+            row = _case(root, name, records.get(name), expected, now, exchange, revision)
+        except _EVIDENCE_ERRORS:
+            row = {"status": INCOMPLETE, "reason": "检查用例字段、时间及脱敏记录摘要"}
+        checks[name] = row
+    try:
+        checks["evaluation"] = _study(root, exchange, reference, now)
+    except _EVIDENCE_ERRORS:
+        checks["evaluation"] = {"status": INCOMPLETE, "reason": "核对登记凭证、链头、时间、交易所及四份快照"}
+    study = checks["evaluation"]
+    if ("settled" in study and checks["continuity"]["status"] == PASS
+            and _time(checks["continuity"]["at"]) < _time(study["end"])):
+        checks["continuity"].update(status=INCOMPLETE, reason="持续运行证明早于窗口结束")
+    layers = {label: _verdict([checks[name]["status"] for name in names]) for label, names in LAYERS.items()}
+    status = _verdict(list(layers.values()))
+    blocker = next((k for k, v in layers.items() if v != PASS), None)
+    return {**base, "ok": status == PASS, "status": status, "revision": revision, "layers": layers,
+            "first_incomplete_layer": blocker,
+            "checks": checks, "required_observations": cases if bundle is None else {}}
+
+
+def validation_report(root):
+    """始终按四家列示。缺席、未接入和不适用均不计为通过。"""
+    base = Path(root).absolute()
+    _require(base.is_dir() and base.resolve() == base, "请提供独立验收目录")
+    venues = {}
+    for venue in VENUES:
+        directory = base / venue
+        venues[venue] = validate(venue, directory if directory.exists() or directory.is_symlink() else None)
+        venues[venue].pop("required_observations", None)
+    passed = [x for x, row in venues.items() if row["ok"]]
+    return {"ok": len(passed) == len(VENUES), "passed": passed, "total": len(VENUES), "venues": venues,
+            "counts": dict(Counter(row["status"] for row in venues.values())),
+            "live_authorized": False, "scope": "仅离线证据核验，逐家人工复核，不自动放行"}
+
+
 def add_parser(sub, emit):
-    parser = sub.add_parser("live-eval", help="v2.82 离线只读评估与独立预登记")
+    parser = sub.add_parser("live-eval", help="v2.82 评估登记与 v2.83 模拟盘离线验收")
     commands = parser.add_subparsers(dest="operation", required=True)
+    p = commands.add_parser("validate", help="单家模拟盘验收；省略 --bundle 查看所需证据")
+    p.add_argument("--exchange", required=True, choices=tuple(VENUES))
+    p.add_argument("--bundle", help="脱敏证据目录")
+    p.add_argument("--json", action="store_true")
+    p = commands.add_parser("validation-report", help="逐家汇总四个模拟盘验收状态")
+    p.add_argument("--root", required=True, help="包含各交易所子目录的验收目录")
+    p.add_argument("--json", action="store_true")
     for action in ("check", "register", "list", "verify", "shadow", "compare", "report", "abort"):
         p = commands.add_parser(action)
         p.add_argument("--json", action="store_true")
@@ -710,6 +960,10 @@ def add_parser(sub, emit):
 
     def command(a):
         try:
+            if a.operation == "validate":
+                return emit(validate(a.exchange, a.bundle), True)
+            if a.operation == "validation-report":
+                return emit(validation_report(a.root), True)
             if a.operation == "check":
                 result = check(a.snapshot)
             elif a.operation == "register":
