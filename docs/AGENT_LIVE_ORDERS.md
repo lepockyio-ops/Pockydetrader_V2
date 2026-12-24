@@ -23,7 +23,7 @@ v2.79 让交易员 agent 的临场决定在**独立官方模拟盘**上真正下
 | 市价单 | 不开放 |
 | 下单前复查 | 最新成交价不超过 30 秒（示例值，`QUOTE_AGE_S`）；多单最新价不高于下单价、空单不低于；最新价越过止损则作废 |
 | 止损 | 必须有；止损距离要在框架的 `stop_min_pct`–`stop_max_pct` 之内，否则框架拒绝 |
-| 仓位 | 单笔风险（`fw_limits.risk_per_trade`）× 交易员的 `risk_scale` × 风险份额（分配文件的 `live`，没有时 = 1，三方份额由模块 B 做）× 弹性风险等，按止损距离换算 |
+| 仓位 | 单笔风险（`fw_limits.risk_per_trade`）× 交易员的 `risk_scale` × 风险份额（分配文件的 `live`，没有时 = 1，v2.96 起可由运营 agent 三方分配）× 弹性风险等，按止损距离换算 |
 | 账户风险 | 已有临场单的止损风险只算一次，加本单不超过 `max_open_risk` × 份额；未匹配的持仓、缺少交易所止损都拒绝 |
 | 次数 | 每份决定只尝试一次；当天（UTC）不超过 `max_new_per_day`，活动单不超过 `max_open`；同一合约只能一份；占用中或撤单待核对时不接受下一笔 |
 | 离场 | 止损、框架强制离场（总开关、最长持有等），以及交易员的收紧 / 减仓 / 平仓（v2.80，见下节） |
@@ -167,4 +167,4 @@ s03ft live-account fingerprint|check            # v2.88：账户绑定，算指�
 - v2.93：答复丢失的处理记录在 `lost_entry`。这类单据的最终状态是 `cancelled` 或 `closed`，但没有 `order_history`，`live-eval` 会报“执行证据不完整”，是否单独归类由 C 决定。
 - v2.85：`s03ft live-order export`（或 `live_order.export(book, shadow, trades)`）给出逐笔配对的 JSON，字段见上面“运维改进”。
 - 框架新增钩子 `entry_risk_scale(entry_tag)`（默认 1），AgentLive 用它乘上交易员的 `risk_scale` 和风险份额。
-- 风险份额读分配文件的 `live` 键；三方份额（`default` / `plan` / `live`）的写入和熔断接口由模块 B 提供，接好前 AgentLive 只读这个键。
+- 风险份额读分配文件的 `live` 键；AgentLive 只读这个键，写入由 `s03ft gate allocate` 负责（v2.96，见 [AGENT_OPERATOR](AGENT_OPERATOR.md#临场单份额v296)）。

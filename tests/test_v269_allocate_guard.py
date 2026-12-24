@@ -249,7 +249,7 @@ def test_guard_without_allocation_ignores_plan_account(tmp_path):
 
 def test_baseline_validation(tmp_path):
     p = tmp_path / "base.json"
-    assert AB.load_baseline(p, UID) == ({}, None)
+    assert AB.load_baseline(p, UID) == ({}, {})
     for bad in ({"dry_run": False}, {"allocation": {"plan": 2}}, {"fw_agent": {"risk_scale": 1.5}}):
         p.write_text(json.dumps(bad), "utf-8")
         p.chmod(0o644)
