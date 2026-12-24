@@ -174,6 +174,43 @@ def matrix_md(res: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _exposure_md(ec: dict | None) -> list[str]:
+    if not ec:
+        return []
+    lines = ["", "## 同等持仓对照（v2.92，只报告、不影响判定）", "",
+             "对照组一直持有策略的平均净仓位，不择时。策略比它多赚的部分，才是入场和离场时机的贡献。", ""]
+    if ec.get("error"):
+        return lines + [f"没有计算：{ec['error']}。"]
+    for key, name in (("all", "整段"), ("holdout", "样本外段")):
+        c = ec.get(key)
+        if not c:
+            continue
+        if c.get("error"):
+            lines.append(f"- {name}：没有计算（{c['error']}）")
+            continue
+        lines.append(f"- {name}：**{c['status']}**。策略 {c['strategy_R']} R，对照 {c['control_R']} R；每周相差 {c['diff_R_per_week']} R，"
+                     f"{c['confidence']:.0%} 区间 {c['ci_lower']} 到 {c['ci_upper']}（{c['weeks']} 周）"
+                     + ("。可能只要一直持有同样的仓位就能得到相近结果" if c["status"] == "分不出高下" else "")
+                     + (f"。对照未计资金费（缺数据）：{'、'.join(c['no_funding'])}" if c["no_funding"] else ""))
+    return lines
+
+
+def _reuse_md(r: dict | None) -> list[str]:
+    if not r or r.get("error"):
+        return []
+    lines = ["", "## 样本外段是否被别的想法看过（v2.92，只报告、不影响判定）", ""]
+    if r["prior"]:
+        lines.append(f"- **已被看过**：登记之前，{'、'.join(r['prior'])} 的回测已经用过 {r['start']} 之后的数据。"
+                     "这次的样本外结果不能当成没看过的数据，建议再用模拟盘的新数据验证")
+    if r["later"]:
+        lines.append(f"- 登记之后，{'、'.join(r['later'])} 也用过这段数据：几个想法里挑最好的一个时，要当成多次尝试")
+    if r["unknown"]:
+        lines.append(f"- 无法确认：{'、'.join(r['unknown'])} 的回测记录没有时间段")
+    if len(lines) == 3:
+        lines.append("- 登记簿里没有其他想法用过这段数据")
+    return lines
+
+
 def verdict_md(res: dict[str, Any]) -> str:
     lines = ["# 上线判定（程序生成）", "", f"- 想法：{res.get('idea')}", f"- **结论：{res['verdict']}**",
              f"- 不通过：{', '.join(res['failed']) or '无'}；无法判定：{', '.join(res['missing']) or '无'}",
@@ -205,6 +242,7 @@ def verdict_md(res: dict[str, Any]) -> str:
         lines += ["", "研究数据缺口（存在时最多判“证据不足”）：", ""] + [f"- {g}" for g in res["data_gaps"]]
     if res.get("notes"):                                             # v2.51：研究提示（不改变判定，但读结论时要考虑）
         lines += ["", "研究提示（不影响判定，读结论时要考虑）：", ""] + [f"- {g}" for g in res["notes"]]
+    lines += _exposure_md(res.get("exposure_control")) + _reuse_md(res.get("holdout_reuse"))   # v2.92：只报告
     pv = res.get("prevalidate")
     if pv:                                                           # v2.75：预验证只显示，不改变判定
         lines += ["", f"预验证（v2.75，只显示、不改变判定）：**{pv.get('verdict')}**"

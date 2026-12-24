@@ -174,6 +174,28 @@ class IdeaBook:
         self.get(iid)
         self._append({"kind": "backtest", "id": iid, "at": pd.Timestamp.now(tz="UTC").isoformat(), **info})
 
+    def holdout_reuse(self, iid: str, start: str | None = None) -> dict[str, Any]:
+        """样本外段有没有被**别的想法**看过（v2.92，用户决定 2026-12-24；只提示，不影响判定）。
+        否掉一个想法、换个编号登记同一段时间，单看新想法是“事先登记”，但这段数据其实已经看过。
+        只按时间段判断，不区分交易对（登记簿没记，而且币种多半同涨同跌）。prior：登记本想法的样本外之前就回测过；
+        later：之后才回测；unknown：回测记录没有时间段。压力方案和原样重跑同样算看过。"""
+        ideas = self.all()
+        it = ideas[iid]
+        start = start or it.holdout_start
+        if not start:
+            return {"error": "没有登记样本外段"}
+        cut = pd.Timestamp(start, tz="UTC")
+        reg = it.holdout_seq if it.holdout_seq is not None else float("inf")
+        seen: dict[str, set] = {"prior": set(), "later": set(), "unknown": set()}
+        for other in ideas.values():
+            for b in other.backtests if other.id != iid else []:
+                hi = _data_end(b)
+                if hi is None:
+                    seen["unknown"].add(other.id)
+                elif hi > cut:
+                    seen["prior" if b["seq"] < reg else "later"].add(other.id)
+        return {"start": start, **{k: sorted(v) for k, v in seen.items()}}
+
     def n_trials(self) -> int:
         """尝试次数：每个想法取“进入 backtesting 的次数”与“回测过的不同参数组合数”中较大者，再对全部想法求和。DSR 的尝试次数下限。"""
         return sum(max(i.n_backtests, i.n_configs()) for i in self.all().values())
@@ -182,6 +204,19 @@ class IdeaBook:
         rows = [{"id": i.id, "status": i.status, "title": i.title, "source": i.source.get("kind"),
                  "n_backtests": i.n_backtests, "evidence": len(i.evidence)} for i in self.all().values()]
         return pd.DataFrame(rows)
+
+
+def _data_end(b: dict) -> pd.Timestamp | None:
+    """一次回测用到的数据截止时间：组合回测与预验证记 timerange，研究矩阵记 job（币种-年份-方案）。开放的终点按回测当时算。"""
+    lo, dash, hi = str(b.get("timerange") or "").partition("-")
+    try:
+        if dash:
+            return pd.Timestamp(hi, tz="UTC") if hi else pd.Timestamp(b["at"])
+        if b.get("job"):
+            return pd.Timestamp(year=int(str(b["job"]).split("-")[1]) + 1, month=1, day=1, tz="UTC")
+    except (ValueError, IndexError, KeyError):
+        pass
+    return None
 
 
 def _verdict_from(path: str) -> str | None:

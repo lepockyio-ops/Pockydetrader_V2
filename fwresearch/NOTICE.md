@@ -58,6 +58,9 @@ SOFTWARE.
     `backend/database/migrations/insert_builtin_expression_factors.py` 列出的因子表达式，只复用公式和名称，按本框架算子重新实现；
     原实现调用的 pandas_ta 指标在 `factors/ta.py` 按公开定义重写（未复制 pandas_ta 代码，测试中仅用 pandas_ta 做数值对照）。
 
+v2.92 的 `exposure.py`（同等持仓对照）和 `ideas.py` 的样本外重复使用提示是自写代码，思路参考
+[claude-trading-skills](https://github.com/tradermonty/claude-trading-skills)（MIT，a9328fc）的 exposure-matched control 与 holdout protection。
+
 ## 不包含的内容
 
 Vibe-Trading 的大模型 agent、数据加载器、交易连接器、回测引擎都**没有**复制进来。
