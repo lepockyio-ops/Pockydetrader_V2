@@ -91,7 +91,7 @@ class LiveGate:
                     raise ValueError("目标不是获准运行的独立官方模拟盘")
                 if op == "manage":
                     got = book.request_manage(body["decision_id"], body["wake_id"], now, b)
-                    self.journal.write("agent_live_manage", order_id=got["id"], kind=got["kind"], seq=got.get("seq"),
+                    self.journal.write("agent_live_manage", order_id=got["id"], request=got["kind"], seq=got.get("seq"),
                                        duplicate=got["duplicate"])
                     return {"ok": True, "state": "filled", **got}
                 result = book.submit(body["decision_id"], body["wake_id"], now, b)

@@ -191,7 +191,7 @@ def safety_issue(trades: list[dict], records: list[dict], now: _dt.datetime, min
     for r in records:
         if r.get("kind") in ("auto_pause", "auto_pause_error") or (
             r.get("kind") == "alert" and (r.get("severity") == "critical" or r.get("rule") in RESUME_RULES)
-        ):
+        ) or r.get("kind") == "journal_damaged":                     # v2.87.1：损坏的行可能就是关键告警
             when = _ts(r.get("ts"))
             if when is None or (now - when).total_seconds() < minutes * 60:
                 return "关键告警时间不明或仍在观察期"
@@ -738,8 +738,8 @@ class PolicyService:
         触发任一条件就回退：两个账户任一边回看窗口内回撤超过阈值、总开关触发、监控过期、新的止损缺失告警、
         叠加配置被绕过代理改动、读不到权益。回退：写锁定标记（第二步全部拒绝，第一步照常），叠加配置换成你确认的基准配置，
         交易计划份额改为基准里的值（没写就保持当前值，不会调高），重载并恢复原运行状态。不平仓、不动交易所止损。"""
-        now = now or _now()
         with self.lock:
+            now = now or _now()                                      # v2.87.1：拿到锁之后再取时间，等锁期间写的心跳不算“来自未来”
             try:
                 b = self._bounds()
             except (ValueError, OSError) as e:
@@ -747,22 +747,28 @@ class PolicyService:
             rb = b.get("rollback")
             if not b.get("enabled") or read_level(self.level_path) != 2 or not rb:
                 return {"ok": True, "skipped": "第二步未启用"}
-            if self._lock() is not None:
-                return {"ok": True, "skipped": "已锁定", "locked": self._lock()}
             try:
                 st = load_state(self.bounds_state_path)
             except (OSError, ValueError):
                 st = {}
+            if self._lock() is not None:
+                if st:                                               # v2.87.1：锁定期间的告警已经在处理，解锁后不再为它们回退
+                    st["guard"] = {**(st.get("guard") or {}), "at": now.isoformat(timespec="seconds")}
+                    write_json(self.bounds_state_path, st)
+                return {"ok": True, "skipped": "已锁定", "locked": self._lock()}
             reasons = []
             if self._killed():
                 reasons.append("默认账户总开关已触发")
             if not self.j.fresh(now.timestamp()):
                 reasons.append("监控心跳过期")
             since = AB._ts((st.get("guard") or {}).get("at")) or now - _dt.timedelta(minutes=rb["max_sample_age_min"])
-            for r in self.j.read():
-                t = AB._ts(r.get("ts"))
-                if r.get("kind") == "alert" and r.get("rule") == "stop_missing" and t is not None and t > since:
+            for r in self.j.read():                                  # 时间只到秒：同一秒也算，宁可多报
+                t = _ts(r.get("ts"))
+                if r.get("kind") == "alert" and r.get("rule") == "stop_missing" and t is not None and t >= since:
                     reasons.append(f"止损缺失告警：{r.get('coin') or r.get('pair') or ''}".rstrip("："))
+                    break
+                if r.get("kind") == "journal_damaged" and (t is None or t >= since):
+                    reasons.append("监控日志有损坏的行，无法确认有没有止损缺失告警")
                     break
             try:
                 if st.get("overlay_sha") and AB.sha(self._overlay()) != st["overlay_sha"]:

@@ -2179,6 +2179,9 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         sp = self._bind_stop(trade)
         legs = self.take_profit_legs(trade)
         short = bool(getattr(trade, "is_short", False))
+        history = trade.get_custom_data("stop_history")
+        if sp is not None and history:                       # v2.87.1：1R 按入场时的止损算，收紧止损后目标价不变
+            sp = float(history[0][0])
         if sp is None or stop_distance(trade.open_rate, sp, short) <= 0 or not legs or getattr(trade, "has_open_orders", False):
             return None
         init_amount = float(trade.get_custom_data("init_amount") or trade.amount)

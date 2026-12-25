@@ -107,14 +107,25 @@ class Journal:
         self.lock = threading.Lock()
 
     def write(self, kind: str, **fields) -> None:
-        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": kind, **fields}
-        with self.lock, self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+        """每行的 ts 一律是 UTC 文字时间。告警自带的 ts 是数字（秒），换成文字再写（v2.87.1：以前直接写数字，
+        自动回退检查和 24 小时告警统计都读不出时间）。"""
+        t = fields.pop("ts", None)
+        t = time.gmtime(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else time.gmtime()
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", t), "kind": kind, **fields}
+        line = (json.dumps(rec, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+        with self.lock, self.path.open("ab+") as f:
+            if f.seek(0, os.SEEK_END):                        # 上一次没写完（断电、磁盘满）：另起一行，不和半行连在一起
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    line = b"\n" + line
+            f.write(line)
 
-    def update_health(self, now: float, updates: list, ft_ok: bool, limits: AlertConfig) -> None:
-        """只保存这一轮的最早数据到期时间，任何标的缺行情都不允许自动恢复。"""
+    def update_health(self, now: float, updates: list, ft_ok: bool, limits: AlertConfig, seen_at: float | None = None) -> None:
+        """只保存这一轮的最早数据到期时间，任何标的缺行情都不允许自动恢复。
+        now 是这一轮开始的时间，seen_at 是读取 updates 的时间（v2.87.1）：读 freqtrade API 期间到达的行情晚于 now，不算“来自未来”。"""
         from agent_policy import write_json
-        valid = ft_ok and updates and all(t is not None and t <= now for t in updates)
+        seen_at = now if seen_at is None else seen_at
+        valid = ft_ok and updates and all(t is not None and t <= seen_at for t in updates)
         expires = min(now + limits.ft_status_stale_s, min(updates) + limits.feed_stale_s) if valid else now
         write_json(self.path.with_suffix(".health.json"), {"checked": now, "expires": expires})
 
@@ -126,9 +137,27 @@ class Journal:
             return False
 
     def read(self) -> list[dict]:
+        """损坏的行换成 kind = journal_damaged 的记录（v2.87.1），时间取它后面第一条好记录的 ts（没有就是 None），由读的一方判断。
+        末尾没有换行的半行可能正在写，跳过。"""
         if not self.path.exists():
             return []
-        return [json.loads(x) for x in self.path.read_text("utf-8").splitlines() if x.strip()]
+        raw, out = self.path.read_bytes(), []
+        for x in raw[:raw.rfind(b"\n") + 1].splitlines():
+            if not x.strip():
+                continue
+            try:
+                r = json.loads(x)
+                if not isinstance(r, dict):
+                    raise ValueError
+            except ValueError:                                # 含 UnicodeDecodeError
+                r = {"ts": None, "kind": "journal_damaged"}
+            out.append(r)
+        nxt = None
+        for r in reversed(out):
+            if r.get("kind") == "journal_damaged":
+                r["ts"] = nxt
+            nxt = r.get("ts")
+        return out
 
 
 # ---------------------------------------------------------------------- freqtrade API（只读）
@@ -208,9 +237,9 @@ class BinanceMonitor:
         if cfg.agent_spool.enabled and cfg.openclaw.enabled:
             raise ValueError("[openclaw] 与 [agent_spool] 只能打开一个（v2.42）")
         if cfg.agent_spool.enabled:
-            self.notifier = SpoolNotifier(cfg.agent_spool, log=lambda d: self.journal.write("agent", **d))
+            self.notifier = SpoolNotifier(cfg.agent_spool, log=self._notify_log)
         else:
-            self.notifier = OpenClawNotifier(cfg.openclaw, log=lambda d: self.journal.write("openclaw", **d))
+            self.notifier = OpenClawNotifier(cfg.openclaw, log=self._notify_log)
         self.to_agent = cfg.openclaw.enabled or cfg.agent_spool.enabled
         self.ft = FtClient(cfg.ft_api_url)
         self.lock = threading.Lock()
@@ -221,6 +250,14 @@ class BinanceMonitor:
         self._ws_gen = 0
         self._ws_lock = threading.Lock()                             # v2.51：代数检查、登记连接、重连换代互斥
         self._seeded: set = set()
+
+    def _notify_log(self, d: dict) -> None:
+        """通知模块的日志自带 kind（spool_written、openclaw_admitted 等），直接作为日志类型。
+        写日志失败不能中断转发线程，也不能中断本轮的其他告警（v2.87.1）。"""
+        try:
+            self.journal.write(**d)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------------ 行情来源与交易对（v2.50，A10）
     def _make_feed(self, name: str):
@@ -583,8 +620,9 @@ class BinanceMonitor:
                     self._observed_running = False
                     self.handle(self.engine.check_feed(self.coins, now))
                     updates = [self.engine.stats[c].last_update if c in self.engine.stats else None for c in self.coins]
+                    seen_at = time.time()
                 try:
-                    self.journal.update_health(now, updates, ft_ok, self.engine.cfg)
+                    self.journal.update_health(now, updates, ft_ok, self.engine.cfg, seen_at)
                 except OSError:
                     self.journal.write("error", where="monitor_health")
                 with self.lock:
