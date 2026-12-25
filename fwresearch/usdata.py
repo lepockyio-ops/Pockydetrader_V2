@@ -268,12 +268,14 @@ def unique_by_ticker(reg: pd.DataFrame) -> pd.DataFrame:
 
 
 def _pull(fn, symbol: str, tf: str, since: int, until: int, limit: int = 100) -> list:
+    """从 since 往后分页取到 until。一段没有数据时跳到下一段（v2.103：停牌、维护留下的空档以前会让后面的都不取）。"""
     out, cur = [], since
     while cur < until:
         batch = fn(symbol, tf, since=cur, limit=limit)
         batch = [b for b in batch if b and b[0] >= cur]
         if not batch:
-            break
+            cur += limit * TF_MS[tf]
+            continue
         out.extend(batch)
         nxt = batch[-1][0] + 1
         if nxt <= cur:

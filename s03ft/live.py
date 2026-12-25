@@ -720,7 +720,7 @@ def _apply(b, d, kind, did, pos, price, con, now, pev, rates) -> dict:
 
 def update(b: dict, con: sqlite3.Connection, now: _dt.datetime, data_dir: str | Path, fmt: str = "feather") -> dict:
     """用已收盘 1 小时 K 线结算：限价挂单是否成交或到期，持仓是否触及止损。同一根 K 线里先成交后止损都按最不利处理。
-    v2.90：限价要被价格穿过才成交（刚好碰到不算）；止损成交再计入滑点上限；平仓计入资金费，缺数据时留空、之后补上。"""
+    v2.90：限价要被价格穿过才成交（刚好碰到不算），v2.103 起跳空也按限价成交；止损成交再计入滑点上限；平仓计入资金费，缺数据时留空、之后补上。"""
     import pandas as pd
 
     fee = b["shadow"]["fee_bp"]
@@ -755,10 +755,11 @@ def update(b: dict, con: sqlite3.Connection, now: _dt.datetime, data_dir: str | 
                         break
                     lp = p["limit_price"]
                     if (s > 0 and bar.low < lp) or (s < 0 and bar.high > lp):
-                        fill = min(bar.open, lp) if s > 0 else max(bar.open, lp)
-                        p.update(status="open", entry_price=fill, entry_at=_iso(t_end))
+                        # v2.103：挂着的限价单按限价成交。以前跳空时按开盘价，开盘价可能已到止损附近或另一侧，
+                        # 1R 的距离接近 0 或反向，算出 −34R 甚至负无穷
+                        p.update(status="open", entry_price=lp, entry_at=_iso(t_end))
                         con.execute("update positions set status = 'open', entry_price = ?, entry_at = ? where id = ?",
-                                    (fill, p["entry_at"], p["id"]))
+                                    (lp, p["entry_at"], p["id"]))
                         out["filled"].append(p["id"])
                     else:
                         continue

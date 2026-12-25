@@ -73,7 +73,7 @@ class _Client:
 
 def run(vt_bin: str, timeout: float = 300) -> dict:
     checks: dict[str, dict] = {}
-    py, cli, mcp = _bin(vt_bin, "python"), _bin(vt_bin, "vibe-trading"), _bin(vt_bin, "vibe-trading-mcp")
+    cli, mcp = _bin(vt_bin, "vibe-trading"), _bin(vt_bin, "vibe-trading-mcp")
     home = tempfile.mkdtemp(prefix="vt-check-")
     base_env = {**os.environ, "VIBE_TRADING_HOME": os.environ.get("VIBE_TRADING_HOME", home)}
 

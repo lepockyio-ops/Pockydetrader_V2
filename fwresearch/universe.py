@@ -173,12 +173,14 @@ def today() -> str:
 
 # ------------------------------------------------------------------ 汇总
 def listing_membership(index: pd.DatetimeIndex, columns: list[str], listed: dict[str, str],
-                       min_listing_days: int) -> pd.DataFrame:
-    """v2.76 us-perps：上线满 min_listing_days 天才进池（避开刚上线的几天）；没有上线时间的用首个有效 K 线。"""
+                       min_listing_days: int, close: pd.DataFrame | None = None) -> pd.DataFrame:
+    """v2.76 us-perps：上线满 min_listing_days 天才进池（避开刚上线的几天）；没有上线时间的（例如 Hyperliquid）
+    用 close 里首个有效 K 线（v2.103：以前文档这样写、代码却从不放进池子）。不给 close 时没有上线时间的不进池。"""
     out = pd.DataFrame(False, index=index, columns=columns)
     for c in columns:
-        if listed.get(c):
-            out[c] = index >= pd.Timestamp(listed[c], tz="UTC") + pd.Timedelta(days=min_listing_days)
+        start = pd.Timestamp(listed[c], tz="UTC") if listed.get(c) else None if close is None else close[c].first_valid_index()
+        if start is not None:
+            out[c] = index >= start + pd.Timedelta(days=min_listing_days)
     return out
 
 

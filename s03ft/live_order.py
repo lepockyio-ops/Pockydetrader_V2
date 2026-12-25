@@ -609,7 +609,7 @@ def lost_record(oid: str, event: str, detail: dict, now: datetime) -> None:
     if event not in LOST_RESULTS and event not in ("found", "closing", "close_sent"):
         raise ValueError("未知处理记录")
     with _write(now) as (db, at):
-        row = _lost_row(db, oid)
+        _lost_row(db, oid)
         db.execute("INSERT INTO lost_entry(id,at,event,detail) VALUES(?,?,?,?)", (oid, at, event, market._json(detail)))
         if event in LOST_RESULTS:
             _move(db, oid, LOST_RESULTS[event], at)

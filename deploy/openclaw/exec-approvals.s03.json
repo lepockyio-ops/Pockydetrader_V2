@@ -56,7 +56,7 @@
         },
         {
           "pattern": "s03ft",
-          "argPattern": "^research (plan|run|verify|aggregate|portfolio|verdict|fingerprint|g0)( [A-Za-z0-9_.=:/,-]+)*$"
+          "argPattern": "^research (plan|run|verify|aggregate|portfolio|portfolio-verify|verdict|fingerprint|g0|prevalidate|entry-signal)( [A-Za-z0-9_.=:/,-]+)*$"
         },
         {
           "pattern": "s03ft",

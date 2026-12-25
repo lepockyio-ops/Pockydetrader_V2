@@ -252,7 +252,7 @@ def fetch(folder: str, token_path: Path, db_path: Path, raw_dir: Path, http, now
     return {"new": new, "skipped": skipped, "errors": errors, "files_in_folder": len(files)}
 
 
-def auth(client_secret: Path, out: Path, port: int, opener=None) -> dict:
+def auth(client_secret: Path, out: Path, port: int) -> dict:
     """一次性授权（由你本人运行，agent 不运行）：在有浏览器的电脑上执行，或经 SSH 端口转发；
     令牌写到 out（0600），再由你放到服务器 /etc/s03/gdrive-token.json（属主 s03reports）。只申请 drive.readonly。"""
     import http.server
@@ -340,16 +340,23 @@ def _num(v, field):
     return v
 
 
-def _number_in_text(v, text_norm: str) -> bool:
-    forms = {repr(v), str(v)}
+def _number_in_text(v, text: str) -> bool:
+    """原文里有没有这个数。v2.103：按完整的数比对，不再是子串（以前原文只有 142000 时 42000 也算找到）。"""
+    text = unicodedata.normalize("NFKC", text.replace("，", "， ")).lower()       # 全角逗号是分隔，不是千分位
     if float(v).is_integer():
         i = int(v)
-        forms |= {str(i), f"{i:,}", f"{i:,}".replace(",", " ")}
+        forms = {str(i), f"{i:,}", f"{i:,}".replace(",", " ")}
+        tail = r"(?:\.0+)?"
         if i >= 1000 and i % 1000 == 0:
-            forms |= {f"{i // 1000}k"}
+            forms.add(f"{i // 1000}k")
     else:
-        forms |= {f"{v:,}"}
-    return any(_norm(f) in text_norm for f in forms)
+        forms, tail = {repr(v), f"{v:,}"}, "0*"
+    for f in forms:
+        lead = r"(?<!\d)(?<!\d\.)" + (r"(?<!\d,)" if len(re.match(r"\d+", f)[0]) == 3 else "")
+        end = "" if f.endswith("k") else tail + r"(?!\d|\.\d|,\d{3}(?!\d))"
+        if re.search(lead + re.escape(f).replace(r"\ ", r"\s") + end, text):
+            return True
+    return False
 
 
 def validate(rec: dict, doc: dict) -> None:
@@ -406,7 +413,7 @@ def validate(rec: dict, doc: dict) -> None:
             if not isinstance(v[key], list) or len(v[key]) > 10:
                 raise ValueError(f"{f}.{key} 须为数组")
             for x in v[key]:
-                if not _number_in_text(_num(x, f"{f}.{key}"), full):
+                if not _number_in_text(_num(x, f"{f}.{key}"), text):
                     raise ValueError(f"{f}.{key} 的 {x} 在原文里找不到")
         _str(v["invalidation"], 300, f + ".invalidation", null=True)
         if not isinstance(v["key_risks"], list) or len(v["key_risks"]) > 10:
