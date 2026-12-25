@@ -326,7 +326,8 @@ class AgentPlan(FrameworkStrategy):
 
     def take_profit_legs(self, trade):
         # 目标按计划里的绝对价格换算，以入场时的止损为 1R；收紧止损后目标不变（v2.65）。
-        stop = trade.get_custom_data("order_stop") or trade.get_custom_data("stop_px")
+        # v2.102：和框架用同一个基准。成交价更优、止损被放宽到下限时 order_stop 和实际止损不同，以前目标价会跟着偏
+        stop = self.entry_stop(trade)
         if stop is None or stop == trade.open_rate:
             return []
         try:

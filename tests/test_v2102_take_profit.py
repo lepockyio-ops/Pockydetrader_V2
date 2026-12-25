@@ -34,6 +34,14 @@ def test_second_tightening_still_uses_entry_stop(env):
     assert adjust(env, t, 103.99) is None and adjust(env, t, 104.)[1] == "ap_tp_1"
 
 
+def test_target_price_is_fixed_when_stop_was_widened_after_fill(env):
+    """成交价更优、止损被放宽到下限：order_stop（98）和实际止损（97.5）不同，目标价仍是计划里的 104。"""
+    _, t = protected(env)
+    t.open_rate, t.stake_amount, t.amount = 100., 100., 1.
+    t.set_custom_data("stop_px", 97.5)
+    assert adjust(env, t, 103.99) is None and adjust(env, t, 104.)[1] == "ap_tp_1"
+
+
 def test_tighten_result_lost_then_recorded_as_applied(env, monkeypatch):
     """止损已收紧、但结果没写进执行库：下一轮记 applied，不是 not_tighter。"""
     import sqlite3
