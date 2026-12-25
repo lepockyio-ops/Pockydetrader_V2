@@ -532,10 +532,6 @@ def _us_equity_bases() -> list[str]:
 def cmd_lab(a) -> int:
     """研究前端（fwresearch）。agent 经这里调用：不允许以人的身份批准想法（--by human / --approver）。"""
     args = [a.sub, *a.args]
-    if "--by" in args and args[args.index("--by") + 1:args.index("--by") + 2] == ["human"] or "--approver" in args:
-        print(json.dumps({"error": "批准想法只能由人在终端用 python -m fwresearch idea move … --by human 执行"},
-                         ensure_ascii=False))
-        return 2
     us = next((u for u in ("us-perps-long", "us-perps", "ndx100") if u in args), None)
     if a.sub == "factors" and "--source" not in args:
         if us:                                                 # v2.76：美股池默认读 usdata 下载的数据
@@ -549,8 +545,13 @@ def cmd_lab(a) -> int:
         ex = _us_equity_bases()                                # v2.73：加密池不混入配置里的美股永续
         if ex:
             args += ["--exclude", ",".join(ex)]
-    from fwresearch.__main__ import main as fw_main
+    from fwresearch.__main__ import build_parser as fw_parser, main as fw_main
 
+    ns = fw_parser().parse_args(args)                          # v2.102：看解析结果，--by=human 这类写法也拦得住
+    if getattr(ns, "by", None) == "human" or getattr(ns, "approver", None) is not None:
+        print(json.dumps({"error": "批准想法只能由人在终端用 python -m fwresearch idea move … --by human 执行"},
+                         ensure_ascii=False))
+        return 2
     return fw_main(args)
 
 

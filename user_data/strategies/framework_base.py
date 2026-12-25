@@ -919,7 +919,8 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         cache = getattr(self, "_breadth_cache", None)
         if cache is None:
             cache = self._breadth_cache = {}
-        if key not in cache:
+        got = cache.get(key)
+        if got is None or got[1] is not None and time.monotonic() >= got[1]:
             daily = {}
             for p in members:
                 try:
@@ -931,8 +932,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             for k in [k for k in cache if k[0] == cls]:
                 del cache[k]
             elig = {p: e for p, e in ((p, self._pit_daily(p, d)) for p, d in daily.items()) if e is not None}   # v2.51
-            cache[key] = RG.daily_breadth(daily, st, elig or None) if daily else None
-        return cache[key]
+            # v2.102：有成员没取到日线时只缓存 60 秒（示例值），不再整天沿用缺数据的结果
+            again = None if len(daily) == len(members) else time.monotonic() + 60
+            got = cache[key] = (RG.daily_breadth(daily, st, elig or None) if daily else None, again)
+        return got[0]
 
     def regime_vol_daily(self, ref: str) -> DataFrame | None:
         """v2.46：参考标的的日线波动状态（按最后一根日线缓存）。取不到日线时返回 None。"""
@@ -1272,8 +1275,9 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             j = pd.concat([r, b], axis=1).dropna()
             if len(j) >= 10 and j.iloc[:, 1].var() > 0:
                 beta = float(min(3.0, max(0.0, j.iloc[:, 0].cov(j.iloc[:, 1]) / j.iloc[:, 1].var())))
-        cache[key] = beta
-        self._beta_cache = cache
+        if r is not None and b is not None:                  # v2.102：取不到数据时先按 1，不缓存一整天
+            cache[key] = beta
+            self._beta_cache = cache
         return beta
 
     def _net_exposure_cap(self, pair: str):
@@ -1645,8 +1649,8 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             logger.error("风险限制没有设定或无效，拒绝入场：%s（%s）", pair, "；".join(lp))
             return False
         ks = self._kill_state()
-        if ks.get("killed"):
-            logger.info("总开关已触发（%s）：拒绝入场：%s", ks.get("reason"), pair)
+        if O.kill_blocks_entry(ks):
+            logger.info("总开关已触发或状态文件读不懂（%s）：拒绝入场：%s", ks.get("reason"), pair)
             return False
         tp = self._testnet_problems()
         if tp:
@@ -1810,9 +1814,9 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         注意（v2.9，外部审查 v2.8 P1-1）：订单超过 unfilledtimeout（v2.20 起模板是 60 分钟的硬上限）后，freqtrade 直接按超时处理、
         不再调用本回调，所以撤单失败的监测与告警不能放在这里——在 bot_loop_start 里做（每轮都调用）。"""
         try:
-            if self._kill_state().get("killed"):               # v2.29（审查中 1）：总开关触发后撤掉一切入场挂单
+            if O.kill_blocks_entry(self._kill_state()):        # v2.29（审查中 1）：总开关触发后撤掉一切入场挂单
                 trade.set_custom_data("entry_cancel_reason", "fw_kill")
-                logger.warning("总开关已触发：撤掉 %s 的入场挂单", pair)
+                logger.warning("总开关已触发或状态文件读不懂：撤掉 %s 的入场挂单", pair)
                 return True
             filled = float(getattr(order, "filled", 0) or 0)
             if filled > 0 and getattr(order, "status", "open") == "open":
@@ -1878,7 +1882,9 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
     def _update_kill_switch(self, now: datetime) -> None:
         """总开关（v2.21，可选）：按当日起始权益计算回撤，超过阈值写入 killed（文件持久化，重启后仍生效）。
         v2.51：每 check_interval_s 秒才算一次（取行情是一次批量请求，Binance 上是全市场 24 小时行情，权重高）；
-        状态文件只在换日、触发、或距上次写入超过 write_interval_s 秒时写。代价：回撤最多晚 check_interval_s 秒被发现。"""
+        状态文件只在换日、触发、或距上次写入超过 write_interval_s 秒时写。代价：回撤最多晚 check_interval_s 秒被发现。
+        v2.102：状态文件存在但读不懂时，不知道以前是否触发过，所以不开新仓、撤掉入场挂单，也不覆盖文件，等你核对后删除或改好；
+        已有持仓照常管理，回撤从现在起在内存里继续算，真的超过阈值才写入触发并离场。"""
         cfg = getattr(self, "config", None) or {}
         ks = O.kill_settings(cfg)
         if not ks["enabled"]:
@@ -1889,14 +1895,32 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         self._kill_checked_at = now
         path = O.kill_state_path(cfg, ks)
         old = O.load_kill_state(path)
+        broken = bool(old.get("unreadable"))
+        if broken:
+            old = getattr(self, "_kill_memory", {})
         st, fired = O.update_kill_state(old, self._equity_with_upnl(), now, ks["daily_dd_pct"])
+        self._kill_memory = st if broken else {}
         wrote = getattr(self, "_kill_written_at", None)
+        if broken and not fired:
+            told = getattr(self, "_kill_told_at", None)
+            if told is None or not 0 <= (now - told).total_seconds() < 3600:      # 示例值：每小时提醒一次
+                self._kill_told_at = now
+                msg = f"总开关状态文件读不懂：{path}。已停止开新仓，持仓照常管理；请核对以前是否触发过，再删除或改好这个文件"
+                logger.critical(msg)
+                try:
+                    self.dp.send_msg(msg)
+                except Exception:                           # noqa: BLE001
+                    pass
+            return
         due = (fired or st.get("day") != old.get("day") or st.get("killed") != old.get("killed") or wrote is None
                or not 0 <= (now - wrote).total_seconds() < ks["write_interval_s"])
         if due:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), "utf-8")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(st, ensure_ascii=False, indent=1))
+                fh.flush()
+                os.fsync(fh.fileno())                       # v2.102：断电后不会留下空文件
             os.replace(tmp, path)
             self._kill_written_at = now
         if fired:
@@ -2179,6 +2203,9 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         sp = self._bind_stop(trade)
         legs = self.take_profit_legs(trade)
         short = bool(getattr(trade, "is_short", False))
+        history = trade.get_custom_data("stop_history")
+        if sp is not None and history:                       # v2.102：1R 按入场时的止损算，收紧止损后目标价不变
+            sp = float(history[0][0])
         if sp is None or stop_distance(trade.open_rate, sp, short) <= 0 or not legs or getattr(trade, "has_open_orders", False):
             return None
         init_amount = float(trade.get_custom_data("init_amount") or trade.amount)

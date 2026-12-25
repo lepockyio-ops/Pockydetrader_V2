@@ -64,7 +64,7 @@
         },
         {
           "pattern": "s03ft",
-          "argPattern": "^lab idea (add|list|show|move|attach|trials|holdout)(?!.*--by human)(?!.*--approver)( [^\\n]{1,2000})?$"
+          "argPattern": "^lab idea (add|list|show|move|attach|trials|holdout)(?!.*--by[ =]+human)(?!.*--approver)( [^\\n]{1,2000})?$"
         },
         {
           "pattern": "s03ft",

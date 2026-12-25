@@ -18,6 +18,7 @@ from pathlib import Path
 
 from freqtrade.persistence import Order, Trade
 
+import fw_ops
 import fw_venue as venue
 from framework_base import FrameworkStrategy, decode_plan, guarded_stop
 from s03ft import live_account, live_order as book, live_recover, market
@@ -98,7 +99,7 @@ class AgentLive(FrameworkStrategy):
         self.validate_settings()
         b = book.policy(now)
         pool = {p for ps in b["pair_pool"].values() for p in ps}
-        if (not getattr(self, "_fw_started", False) or self._kill_state().get("killed")
+        if (not getattr(self, "_fw_started", False) or fw_ops.kill_blocks_entry(self._kill_state())
                 or b["exchange"] != self.config["exchange"]["name"]
                 or pair not in pool or pair not in self.dp.current_whitelist()):
             raise ValueError("环境、交易所、合约池或总开关不允许执行")
@@ -343,6 +344,8 @@ class AgentLive(FrameworkStrategy):
             self._authorization(trade.pair, _now())
             reason = self.tighten_stop(trade, req["stop"], current_rate) if self._manage_allowed(trade, "tighten") \
                 else "risk_refused"
+            if reason == "not_tighter" and trade.get_custom_data("stop_px") == req["stop"]:
+                reason = None                                # v2.102：上一轮已收紧、只是结果没写成功
         except ValueError:
             reason = "not_authorized"
         book.record_outcome(req["seq"], reason or "applied", _now())

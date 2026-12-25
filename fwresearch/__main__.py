@@ -744,8 +744,16 @@ def cmd_idea(a) -> int:
     return 0
 
 
+class _Parser(argparse.ArgumentParser):
+    """不接受参数缩写（v2.102）：--appr 这类写法会绕过按参数名做的限制。子命令沿用同一个类。"""
+
+    def __init__(self, *a, **kw):
+        kw.setdefault("allow_abbrev", False)
+        super().__init__(*a, **kw)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="python -m fwresearch", description="研究前端：找想法、筛因子、统计检验")
+    ap = _Parser(prog="python -m fwresearch", description="研究前端：找想法、筛因子、统计检验")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     f = sub.add_parser("factors", help="筛因子")

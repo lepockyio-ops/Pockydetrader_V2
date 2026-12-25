@@ -142,9 +142,10 @@ def _changes_strategy(cur_overlay: dict, new_overlay: dict) -> bool:
 
 
 def plan_apply(cfg: dict, name: str, risk_scale: float, state: dict, cur_overlay: dict, n_open: int,
-               hold: bool, now: _dt.datetime | None = None) -> tuple[bool, str, dict | None]:
+               hold: bool, now: _dt.datetime | None = None, others: float | None = None) -> tuple[bool, str, dict | None]:
     """能不能切到方案 name（风险系数 risk_scale）。返回 (可以, 原因, 新的叠加配置)。
-    n_open：持仓加挂着的入场单数（换策略时必须为 0）。"""
+    n_open：持仓加挂着的入场单数（换策略时必须为 0）。
+    others：交易计划和临场单已占的风险份额（v2.102）；None = 没有分配过，不检查合计。"""
     now = now or _now()
     if not cfg["enabled"]:
         return False, "方案切换没有启用（方案清单不存在或 enabled 为 false）", None
@@ -160,6 +161,8 @@ def plan_apply(cfg: dict, name: str, risk_scale: float, state: dict, cur_overlay
         return False, "风险系数必须是数字", None
     if isinstance(risk_scale, bool) or not lim["risk_scale_min"] <= rs <= 1.0:
         return False, f"风险系数 {rs:g} 超出范围 [{lim['risk_scale_min']:g}, 1]（agent 只能调低风险）", None
+    if others is not None and rs + others > 1 + 1e-12:
+        return False, f"风险系数 {rs:g} 加上其他账户已占的份额 {others:g} 超过 1", None
     last = _ts(state.get("last_apply_at"))
     if "last_apply_at" in state and last is None:
         return False, "上次切换时间无效", None
@@ -449,7 +452,11 @@ class PolicyService:
             if issue:
                 return {"ok": False, "error": issue}
         st, cur = load_state(self.state_path), self._overlay()
-        ok, why, ov = plan_apply(cfg, name, risk_scale, st, cur, n_open, self._hold(), now)
+        try:
+            others = self._others_share()
+        except (OSError, ValueError) as e:
+            return {"ok": False, "error": f"分配文件无效：{e}"}
+        ok, why, ov = plan_apply(cfg, name, risk_scale, st, cur, n_open, self._hold(), now, others)
         if not ok:
             self.j.write("agent_preset_refused", preset=name, risk_scale=risk_scale, reason=reason, why=why)
             return {"ok": False, "error": why}
@@ -610,6 +617,18 @@ class PolicyService:
             return None
         except (OSError, ValueError):
             return {"reason": "锁定文件不可读"}
+
+    def _others_share(self) -> float | None:
+        """v2.102：默认策略以外各方已占的份额，方案切换时也要保证合计不超过 1。
+        份额文件在第二步停用后仍然生效，所以边界文件读不到时按份额文件里写的算。"""
+        alloc = AB.load_allocation(self.allocation_path)
+        if not alloc:
+            return None
+        try:
+            got = AB.others_share(self._bounds(), alloc)
+        except (OSError, ValueError):
+            got = None
+        return got if got is not None else float(alloc["plan"]) + float(alloc.get("live", 0.0))
 
     def _allocation_or_error(self):
         try:
