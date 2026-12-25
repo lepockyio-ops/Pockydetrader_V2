@@ -156,7 +156,7 @@ s03ft agent operator-report --since 2027-01-04 --until 2027-01-11 --min-trades <
 3. 把档位改为 2：`echo 2 | sudo tee /etc/s03/agent-level`。改回 1 或 0 即降级，不会平掉已有仓位，也不会撤销已生效的叠加配置。
 4. 重启代理：`sudo systemctl restart s03-ft-gate`。
 5. 启用运营者每周唤醒：`sudo systemctl enable --now s03-wake-operator.timer`（关键告警的唤醒随 `s03-hermes-alerts` 自动生效）。
-6. 想让 agent 暂时别动：`sudo touch /etc/s03/agent-hold`；删掉解除。
+6. 想让 agent 暂时别动：`sudo touch /etc/s03/agent-hold`；删掉解除。交易计划和临场单的撤单、减仓、平仓仍然可用（v2.102），因为只减少风险。
 7. 要撤销 agent 的所有调整：删除叠加配置 `sudo rm /var/lib/s03-ft/agent-overlay.json` 后重启 freqtrade。下一次回退检查会因为配置与代理记录不一致而锁定第二步，解锁同上。
 
 ## 记录

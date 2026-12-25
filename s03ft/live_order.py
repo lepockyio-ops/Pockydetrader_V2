@@ -46,8 +46,10 @@ def shadow_db() -> str:
     return live.LIVE_DB
 
 
-def policy(now: datetime) -> dict:
-    """代理与策略各自独立读取。返回边界（只认档位 3、enabled、mode = testnet、已到授权起点）。"""
+def policy(now: datetime, reducing: bool = False) -> dict:
+    """代理与策略各自独立读取。返回边界（只认档位 3、enabled、mode = testnet、已到授权起点）。
+    reducing（v2.102，用户决定 2026-12-25）：减仓和平仓只减少风险，监控过期或设了 agent-hold 时仍然接受；
+    开仓和收紧止损照旧拒绝。档位、边界和总开关的检查不变。"""
     b = live.load_bounds(live.LIVE_DIR, live.OWNER_UID)
     why = live.blocked_reason(b, live.read_level(live.LIVE_DIR, live.OWNER_UID), now)
     if why:
@@ -56,15 +58,16 @@ def policy(now: datetime) -> dict:
         raise ValueError("边界 mode 不是 testnet（影子模式不下单）")
     if b["exchange"] not in testnet.EXCHANGES:
         raise ValueError("这个交易所没有受支持的官方模拟盘")
-    try:
-        HOLD.lstat()
-    except FileNotFoundError:
-        pass
-    else:
-        raise ValueError("已暂停 Agent 操作")
-    health = _json(ROOT / "alerts.health.json")
-    if not market._number(health["checked"]) <= now.timestamp() < market._number(health["expires"]):
-        raise ValueError("独立监控未就绪或已过期")
+    if not reducing:
+        try:
+            HOLD.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("已暂停 Agent 操作")
+        health = _json(ROOT / "alerts.health.json")
+        if not market._number(health["checked"]) <= now.timestamp() < market._number(health["expires"]):
+            raise ValueError("独立监控未就绪或已过期")
     kill = _json(ROOT / "user_data/fw_kill.json")
     if (kill.get("killed", False) is not False or kill.get("day") != _stamp(now)[:10]
             or market._number(kill["start_equity"]) <= 0):
@@ -416,9 +419,10 @@ def current_stop(d, requests) -> float:
     return applied[-1] if applied else d["stop"]
 
 
-def request_manage(decision_id: str, wake_id: str, now: datetime, b: dict) -> dict:
+def request_manage(decision_id: str, wake_id: str, now: datetime, b: dict, paused: bool = False) -> dict:
     """按编号从影子账本读一条已接受的管理决定，记成对这份临场单的请求，由 AgentLive 在自己的循环里执行。
-    只管 agent 自己开、已成交且有交易所止损的仓；止损只能收紧；平仓请求之后不再接受其他请求。"""
+    只管 agent 自己开、已成交且有交易所止损的仓；止损只能收紧；平仓请求之后不再接受其他请求。
+    paused（v2.102）：AgentLive 处于暂停（只停开新仓，离场照常），这时只接受减仓和平仓。"""
     with closing(sqlite3.connect(Path(shadow_db()).as_uri() + "?mode=ro", uri=True)) as con:
         con.row_factory = sqlite3.Row
         m = live.accepted_manage(con, decision_id, wake_id)
@@ -426,8 +430,10 @@ def request_manage(decision_id: str, wake_id: str, now: datetime, b: dict) -> di
         raise ValueError("决定已过时")
     d, oid = m["decision"], m["entry_decision_id"]
     kind = d["action"]
+    if paused and kind == "tighten":
+        raise ValueError("AgentLive 已暂停，只接受减仓和平仓")
     with _write(now) as (db, at):
-        if b != policy(now):
+        if b != policy(now, reducing=kind != "tighten"):
             raise ValueError("授权已变更")
         old = db.execute("SELECT * FROM manage_request WHERE decision_id=?", (decision_id,)).fetchone()
         if old:

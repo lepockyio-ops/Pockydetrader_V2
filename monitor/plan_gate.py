@@ -38,7 +38,7 @@ class PlanGate:
                 rows = book.list_plans(now)                  # 会给旧库补表，放在下面的只读查询之前
                 return {"ok": True, "plans": rows, "lost_entries": book.lost_results(now, 7 * 86400),
                         "entry_blocked": live_order.LOST_HALT if book.lost_halted(now) else None}
-            cfg = book.policy(now)
+            cfg = book.policy(now, reducing=op in ("cancel", "exit"))      # v2.102：监控过期或暂停时仍可撤单、平仓
             if op == "cancel":
                 result = book.manage(body["plan_id"], True, now)
             elif op in book.MANAGE_KINDS:

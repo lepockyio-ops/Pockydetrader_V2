@@ -29,8 +29,10 @@ def _json(path):
     return json.loads(path.read_text("utf-8"), object_pairs_hook=market._unique)
 
 
-def policy(now):
-    """代理与策略独立读取。请求不能指定权限路径、额度或交易环境。"""
+def policy(now, reducing=False):
+    """代理与策略独立读取。请求不能指定权限路径、额度或交易环境。
+    reducing（v2.102，用户决定 2026-12-25）：撤单和平仓只减少风险，监控过期或设了 agent-hold 时仍然接受；
+    开仓和收紧止损照旧拒绝。档位、授权文件、授权起点和总开关的检查不变。"""
     if _protected(ADMIN / "agent-level").strip() != "1.5":
         raise ValueError("计划权限未开启")
     cfg = json.loads(_protected(ADMIN / "policy.json"), object_pairs_hook=market._unique)
@@ -52,15 +54,16 @@ def policy(now):
             raise ValueError("计划价格和时效限制须为正数")
     if now < market._utc(cfg["authorized_from"]):
         raise ValueError("授权尚未生效")
-    try:
-        HOLD.lstat()
-    except FileNotFoundError:
-        pass
-    else:
-        raise ValueError("已暂停 Agent 操作")
-    health = _json(ROOT / "alerts.health.json")
-    if not market._number(health["checked"]) <= now.timestamp() < market._number(health["expires"]):
-        raise ValueError("独立监控未就绪或已过期")
+    if not reducing:
+        try:
+            HOLD.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("已暂停 Agent 操作")
+        health = _json(ROOT / "alerts.health.json")
+        if not market._number(health["checked"]) <= now.timestamp() < market._number(health["expires"]):
+            raise ValueError("独立监控未就绪或已过期")
     kill = _json(ROOT / "user_data/fw_kill.json")
     if (kill.get("killed", False) is not False or kill.get("day") != plans._stamp(now)[:10]
             or market._number(kill["start_equity"]) <= 0):
