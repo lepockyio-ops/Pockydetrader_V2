@@ -4,6 +4,7 @@
 监控（monitor.toml 的 [agent_spool]）把每条要交给 agent 的告警写成一个文件，放进 S03_AGENT_SPOOL（默认 /var/lib/s03-agent-alerts）；
 s03-hermes-alerts.path 发现目录变化时启动本程序。本程序不删除文件（目录归监控所有，旧文件由监控按 keep 清理），
 只把处理到哪个文件名记在 agent 自己的状态文件里。每次最多处理 MAX_PER_RUN 条，其余的下次再处理，防止告警风暴耗尽额度。
+v2.101：处理期间新来的告警 systemd 不会再触发一次，所以每处理完一条都重新读目录；剩下的由 s03-hermes-alerts.timer 每 5 分钟接着处理。
 """
 import os
 import subprocess
@@ -65,17 +66,22 @@ def main(env=None, run=subprocess.run) -> int:
     state = Path(env.get("S03_AGENT_SPOOL_STATE", str(Path.home() / ".local/state/s03/alerts.last")))
     state.parent.mkdir(parents=True, exist_ok=True)
     last = state.read_text("utf-8").strip() if state.exists() else ""
-    todo = pending(spool, last) if spool.is_dir() else []
     trader = trader_enabled(env)
     operator = operator_enabled(env)
-    for p in todo[:MAX_PER_RUN]:
+    for _ in range(MAX_PER_RUN):
+        todo = pending(spool, last)                     # 目录不存在 = 空
+        if not todo:
+            return 0
+        p = todo[0]
         r = run([WAKE, role_for(p, trader), f"@{p}"], env=env)
         if operator and is_critical(p):                 # v2.70：运营者另看一次（由 s03-hermes-operator 校验后调用代理）
             run([OPERATOR, "alert", str(p)], env=env)
-        state.write_text(p.name, "utf-8")             # 失败也前进：同一条告警不重复唤醒（结果写进 journal）
+        last = p.name
+        state.write_text(last, "utf-8")               # 失败也前进：同一条告警不重复唤醒（结果写进 journal）
         print(p.name, getattr(r, "returncode", None))
-    if len(todo) > MAX_PER_RUN:
-        print(f"还有 {len(todo) - MAX_PER_RUN} 条告警待处理，下次运行继续")
+    left = len(pending(spool, last))
+    if left:
+        print(f"还有 {left} 条告警待处理，下次运行继续")
     return 0
 
 

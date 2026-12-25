@@ -1,0 +1,9 @@
+[Unit]
+Description=S03 告警队列兜底：每 5 分钟（示例值）检查一次有没有没处理完的告警（v2.101）
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

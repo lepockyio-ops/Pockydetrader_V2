@@ -122,9 +122,10 @@ class LiveGate:
                 b = book.policy(now)
                 if not self._target_ok(b):
                     raise ValueError("目标不是获准运行的独立官方模拟盘")
+                now = datetime.now(timezone.utc)         # v2.101：读完 freqtrade 再取时间，否则会比期间写入的记录早，被当成时钟回退
                 if op == "manage":
                     got = book.request_manage(body["decision_id"], body["wake_id"], now, b)
-                    self.journal.write("agent_live_manage", order_id=got["id"], kind=got["kind"], seq=got.get("seq"),
+                    self.journal.write("agent_live_manage", order_id=got["id"], request=got["kind"], seq=got.get("seq"),
                                        duplicate=got["duplicate"])
                     return {"ok": True, "state": "filled", **got}
                 why = self.entry_problem(b["exchange"])
