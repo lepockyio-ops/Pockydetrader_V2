@@ -27,6 +27,7 @@ approvals:
     - "*fw_kill*"
     - "*dry_run*"
     - "*--by human*"
+    - "*--by=human*"
     - "*--approver*"
     # v2.70：第二步的运营变更只由 s03-hermes-operator 校验运营者的 JSON 后调用，对话里的 agent 不直接调用
     - "*gate tune*"

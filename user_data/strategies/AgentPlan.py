@@ -12,6 +12,7 @@ from pathlib import Path
 import pandas as pd
 from freqtrade.persistence import Order, Trade
 
+import fw_ops
 import fw_venue as venue
 from framework_base import FrameworkStrategy, decode_plan, guarded_stop
 from s03ft import live_order, live_recover, market, plan_execution as book, plan_sync
@@ -75,7 +76,7 @@ class AgentPlan(FrameworkStrategy):
     def _authorization(self, pair, now):
         self.validate_settings()
         cfg = book.policy(now)
-        if (not getattr(self, "_fw_started", False) or self._kill_state().get("killed")
+        if (not getattr(self, "_fw_started", False) or fw_ops.kill_blocks_entry(self._kill_state())
                 or cfg["exchange"] != self.config["exchange"]["name"]
                 or pair not in cfg["pairs"] or pair not in self.dp.current_whitelist()):
             raise ValueError("环境、交易所、交易池或总开关不允许执行")
@@ -308,6 +309,8 @@ class AgentPlan(FrameworkStrategy):
         try:
             self._authorization(trade.pair, _now())
             reason = self.tighten_stop(trade, req["stop"], current_rate)
+            if reason == "not_tighter" and trade.get_custom_data("stop_px") == req["stop"]:
+                reason = None                                # v2.102：上一轮已收紧、只是结果没写成功
         except ValueError:
             reason = "not_authorized"
         book.record_outcome(req["seq"], reason or "applied", _now())
@@ -323,7 +326,8 @@ class AgentPlan(FrameworkStrategy):
 
     def take_profit_legs(self, trade):
         # 目标按计划里的绝对价格换算，以入场时的止损为 1R；收紧止损后目标不变（v2.65）。
-        stop = trade.get_custom_data("order_stop") or trade.get_custom_data("stop_px")
+        # v2.102：和框架用同一个基准。成交价更优、止损被放宽到下限时 order_stop 和实际止损不同，以前目标价会跟着偏
+        stop = self.entry_stop(trade)
         if stop is None or stop == trade.open_rate:
             return []
         try:

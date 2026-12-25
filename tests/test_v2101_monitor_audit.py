@@ -189,10 +189,10 @@ def test_live_gate_manage_reports_success_with_real_journal(tmp_path, monkeypatc
 
     j = Journal(str(tmp_path / "a.jsonl"))
     g = live_gate.LiveGate(None, j)
-    monkeypatch.setattr(live_gate.book, "policy", lambda now: {"exchange": "okx"})
-    monkeypatch.setattr(g, "_target_ok", lambda b: True)
+    monkeypatch.setattr(live_gate.book, "policy", lambda now, reducing=False: {"exchange": "okx"})
+    monkeypatch.setattr(g, "_target_ok", lambda b, states: "running")
     monkeypatch.setattr(live_gate.book, "request_manage",
-                        lambda *a: {"id": "o1", "kind": "exit", "seq": 1, "duplicate": False})
+                        lambda *a, **k: {"id": "o1", "kind": "exit", "seq": 1, "duplicate": False})
     r = g.handle({"op": "manage", "decision_id": "a" * 12, "wake_id": "w1"})
     assert r["ok"] and r["kind"] == "exit"
     assert json.loads(j.path.read_text("utf-8"))["request"] == "exit"
@@ -321,10 +321,11 @@ def test_live_gate_takes_time_after_reading_freqtrade(tmp_path, monkeypatch):
     import live_gate
 
     g = live_gate.LiveGate(None, Journal(str(tmp_path / "a.jsonl")))
-    monkeypatch.setattr(live_gate.book, "policy", lambda now: {"exchange": "okx"})
+    monkeypatch.setattr(live_gate.book, "policy", lambda now, reducing=False: {"exchange": "okx"})
     read_at = []
-    monkeypatch.setattr(g, "_target_ok", lambda b: time.sleep(0.01) or read_at.append(dt.datetime.now(dt.timezone.utc)) or True)
+    monkeypatch.setattr(g, "_target_ok",
+                        lambda b, states: time.sleep(0.01) or read_at.append(dt.datetime.now(dt.timezone.utc)) or "running")
     monkeypatch.setattr(live_gate.book, "request_manage",
-                        lambda d, w, now, b: {"id": "o1", "kind": "exit", "duplicate": now < read_at[0]})
+                        lambda d, w, now, b, paused: {"id": "o1", "kind": "exit", "duplicate": now < read_at[0]})
     r = g.handle({"op": "manage", "decision_id": "a" * 12, "wake_id": "w1"})
     assert r["ok"] and not r["duplicate"]

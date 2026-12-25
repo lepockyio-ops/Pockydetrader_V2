@@ -139,10 +139,19 @@ def kill_state_path(config: dict, settings: dict) -> Path:
 
 
 def load_kill_state(path: Path) -> dict:
+    """文件不存在 = {}（从没触发过）。存在但读不懂 = {"unreadable": True}（v2.102）：不知道是否触发过，不能当成没触发。"""
     try:
-        return json.loads(path.read_text("utf-8"))
-    except (OSError, ValueError):
+        st = json.loads(path.read_text("utf-8"))
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError):
+        st = None
+    return st if isinstance(st, dict) else {"unreadable": True, "reason": "状态文件读不懂"}
+
+
+def kill_blocks_entry(state: dict) -> bool:
+    """触发过，或读不懂状态文件：不开新仓。只有真的触发才平掉持仓。"""
+    return bool(state.get("killed") or state.get("unreadable"))
 
 
 def update_kill_state(state: dict, equity: float, now: datetime, dd_limit_pct: float) -> tuple[dict, bool]:

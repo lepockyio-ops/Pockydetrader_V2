@@ -80,6 +80,7 @@ s03ft gate guard                                    # 自动回退检查（由�
 - **tune**：第一次必须指定交易对；交易对是候选池的子集且不超过 `max_pairs`；风险系数在区间内，且与当前值相差不超过 `max_risk_step`；参数编号来自 `gate bounds`；变更后与当前相同则拒绝。
 - **strategy**：策略在 `strategies` 里、通过上面的核对、当前没有持仓和挂单、已经用 tune 选过交易对、当前风险系数在区间内。换策略时清掉路由（`fw_router`），需要的话再用 tune 选。
 - **allocate**（v2.69）：边界的 `allocation` 里有几方就要写几方的份额（写了 `live` 就必须带 `--live-share`，没写就不能带），各自在 `allocation` 区间内（默认策略的份额同时要在 `risk_scale` 区间内），合计不超过 1；调低不限幅度，调高每次不超过 `max_risk_step`；须先用 tune 选过交易对。默认策略的份额就是 `fw_agent.risk_scale`，变了才重载 freqtrade；交易计划和临场单的份额写进分配文件，不用重载。分配过以后，tune 调风险系数也要满足“加上其他各方份额不超过 1”。
+- 分过份额之后，方案切换（`gate preset`）也检查合计（v2.102）：风险系数加上交易计划和临场单已占的份额超过 1 时拒绝。
 - 这三种变更都受变更间隔和每周次数限制，第二步被锁定或自动回退检查超过 `max_sample_age_min` 分钟没运行时一律拒绝，`agent-hold`、总开关、监控日志过期、环境不符时拒绝；运行中变更还要求关键告警已消失 `safety_clear_min` 分钟。
 
 框架侧：叠加配置里的 `fw_agent.pairs` 生效后，**只在这些交易对上开新仓**，已有持仓照常管理到平仓。
@@ -155,7 +156,7 @@ s03ft agent operator-report --since 2027-01-04 --until 2027-01-11 --min-trades <
 3. 把档位改为 2：`echo 2 | sudo tee /etc/s03/agent-level`。改回 1 或 0 即降级，不会平掉已有仓位，也不会撤销已生效的叠加配置。
 4. 重启代理：`sudo systemctl restart s03-ft-gate`。
 5. 启用运营者每周唤醒：`sudo systemctl enable --now s03-wake-operator.timer`（关键告警的唤醒随 `s03-hermes-alerts` 自动生效）。
-6. 想让 agent 暂时别动：`sudo touch /etc/s03/agent-hold`；删掉解除。
+6. 想让 agent 暂时别动：`sudo touch /etc/s03/agent-hold`；删掉解除。交易计划和临场单的撤单、减仓、平仓仍然可用（v2.102），因为只减少风险。
 7. 要撤销 agent 的所有调整：删除叠加配置 `sudo rm /var/lib/s03-ft/agent-overlay.json` 后重启 freqtrade。下一次回退检查会因为配置与代理记录不一致而锁定第二步，解锁同上。
 
 ## 记录

@@ -30,13 +30,15 @@ class LiveGate:
     def __init__(self, ft, journal):
         self.ft, self.journal = ft, journal
 
-    def _target_ok(self, b) -> bool:
+    def _target_ok(self, b, states=("running",)) -> str | None:
+        """目标核对通过时返回 freqtrade 的状态，否则 None。"""
         show = self.ft.get("show_config")
         target = {"exchange": b["exchange"], "bot_name": book.BOT}
-        return (show.get("state") == "running" and show.get("strategy") == book.STRATEGY
-                and show.get("bot_name") == book.BOT and venue.environment(show) == "TESTNET"
-                and show.get("strategy_version") == venue.testnet_version(target, {}, paused=True)
-                and show.get("force_entry_enable") is False and show.get("stoploss_on_exchange") is True)
+        ok = (show.get("state") in states and show.get("strategy") == book.STRATEGY
+              and show.get("bot_name") == book.BOT and venue.environment(show) == "TESTNET"
+              and show.get("strategy_version") == venue.testnet_version(target, {}, paused=True)
+              and show.get("force_entry_enable") is False and show.get("stoploss_on_exchange") is True)
+        return show["state"] if ok else None
 
     @staticmethod
     def entry_problem(exchange) -> str | None:
@@ -119,12 +121,14 @@ class LiveGate:
             if op == "cancel":
                 result = book.show(body["order_id"], now, cancel=True)
             else:
-                b = book.policy(now)
-                if not self._target_ok(b):
+                # v2.102：监控过期、agent-hold 或自动暂停时仍可减仓、平仓；收紧由 request_manage 拒绝
+                b = book.policy(now, reducing=op == "manage")
+                state = self._target_ok(b, ("running", "paused") if op == "manage" else ("running",))
+                if not state:
                     raise ValueError("目标不是获准运行的独立官方模拟盘")
                 now = datetime.now(timezone.utc)         # v2.101：读完 freqtrade 再取时间，否则会比期间写入的记录早，被当成时钟回退
                 if op == "manage":
-                    got = book.request_manage(body["decision_id"], body["wake_id"], now, b)
+                    got = book.request_manage(body["decision_id"], body["wake_id"], now, b, paused=state == "paused")
                     self.journal.write("agent_live_manage", order_id=got["id"], request=got["kind"], seq=got.get("seq"),
                                        duplicate=got["duplicate"])
                     return {"ok": True, "state": "filled", **got}

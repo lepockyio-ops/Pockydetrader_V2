@@ -40,7 +40,7 @@ Deflated Sharpe、PBO）。（v2.41 删除 Vibe-Trading 接入，移植的统计
   起点是**下单时实际生效的止损**（v2.8）：计划止损按下单价过护栏，`stop_min_mode = floor` 时已经抬到下限——与定仓、挂单风险用的是同一个值。
   距离正好落在下限到下限 + 0.02 个百分点之间（例如 floor 模式按下单价成交）时，只为价格取整留出 0.02 个百分点，不算“成交价更优”。
   不满足、或仓位没有框架计划（例如手动开仓）：`custom_exit` 立即以 `fw_invalid_stop:<原因>` 市价离场。
-- **分批止盈（v2.6）**：每一档是否完成按实际成交量判断（初始数量 − 当前数量，允许 2% 取整误差），不在下单前标记；有未完成订单时不重复下单；
+- **分批止盈（v2.6）**：目标价的 1R 按入场时的止损算，收紧止损后目标价不变（v2.102）；每一档是否完成按实际成交量判断（初始数量 − 当前数量，允许 2% 取整误差），不在下单前标记；有未完成订单时不重复下单；
   同一档下单 3 次仍未成交（拒单、低于最小名义等）就跳过并告警。
 - **价格已穿过止损（v2.9）**：成交后第一次设置止损时、重启恢复时或成交确认延迟时，价格可能已经跌破框架止损。freqtrade 的 `stoploss_from_absolute` 这时返回 0，而引擎把 0 当成无效值丢掉，止损停在兜底价（−99% ÷ 杠杆，10 倍约 −9.9%），交易所端止损也挂在那里。现在 `custom_stoploss` 不返回 0，`custom_exit` 发现“现价 ≤ 框架止损且引擎止损还没采用它”（`trade.stop_loss` 低于框架止损超过 `stop_adopted_tol` = 0.05%）就以 `fw_stop_crossed` 立即市价离场，记 ERROR 和 `stop_crossed_at`；离场单失败时 freqtrade 每轮重新询问，自动重试。引擎已经采用止损时交给引擎 / 交易所端止损，避免重复离场。
 - **多单与空单（v2.13）**：基类 `can_short = True`。框架的每一步都按方向处理：止损护栏（多单止损在下方、空单在上方，floor 模式向外抬到下限）、
@@ -136,6 +136,7 @@ Deflated Sharpe、PBO）。（v2.41 删除 Vibe-Trading 接入，移植的统计
     `_exchange_stop_missing`：有持仓、没有挂着的止损单，首次发现记 `sl_missing_since`，超过 `stop_missing_exit_sec` 返回 `fw_no_exchange_stop`
     （计入止损类离场 `FW_STOP_EXIT_PREFIXES`）。
   - 总开关 `fw_ops`：`bot_loop_start` 按当日起始权益计算回撤并写状态文件；`custom_exit` 最先检查（`fw_kill`），`_confirm_entry` 拒绝入场。
+    状态文件存在但读不懂时（v2.102）不知道以前是否触发过：不开新仓、撤掉入场挂单、不覆盖文件，每小时提醒一次；持仓照常管理，不平仓。核对后删除或改好文件即恢复。
   - `version_info()`：代码文件 SHA-256 与最终生效参数（去掉凭据字段）的哈希，启动时记日志；`_bind_stop` 写 `fw_version`、`fw_plan`；
     `order_filled` → `_record_execution` 写 `exec_entry` / `exec_exit`（回测里 freqtrade 同样调用 `order_filled`）。
 - **入场下单方式（v2.19，`fw_entry.py`；v2.20 默认 auto）**：配置 `fw_entry.mode` = auto / taker / maker / limit。auto 时每个信号的方式由
