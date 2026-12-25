@@ -217,7 +217,7 @@ def cmd_factors(a) -> int:
         member = member[ever]
     elif uinfo["kind"] == "us-perps":
         member = U.listing_membership(panel["close"].index, list(panel["close"].columns), uinfo.pop("_listed"),
-                                      uinfo["min_listing_days"])
+                                      uinfo["min_listing_days"], panel["close"])
     elif uinfo["kind"] == "us-perps-long":
         notes = [f"选择偏差：股票池是 {uinfo['exchange']} 现在有永续的股票，交易所挑的多是近年热门股；"
                  "正股长历史只用来找候选因子，结论要在 --universe us-perps（永续自己的数据）上复核"]

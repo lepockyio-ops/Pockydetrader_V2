@@ -119,11 +119,12 @@ def db_state(db_path: str | Path) -> dict:
 
 
 def _amount(p: dict) -> float:
-    for k in ("contracts", "contractSize_amount", "amount"):
+    """持仓数量（币）。交易所给的是张数，要乘合约面值（v2.103）：OKX 的 BTC 一张是 0.01 个，以前直接比会误报数量不一致。"""
+    for k, size in (("contracts", p.get("contractSize")), ("amount", 1)):
         v = p.get(k)
         if v not in (None, ""):
             try:
-                return abs(float(v))
+                return abs(float(v)) * float(size or 1)
             except (TypeError, ValueError):
                 pass
     return 0.0
@@ -166,8 +167,11 @@ def fetch_exchange(api) -> tuple[list[dict], list[dict], list[str]]:
     """交易所的持仓与挂单（只读）。部分交易所的条件单（止损）要单独查，查不到时记一条说明，不报错。"""
     notes = []
     positions = api.fetch_positions()
+    if isinstance(getattr(api, "options", None), dict):      # v2.103：Binance 不指定交易对时 ccxt 默认报错，只是提醒限频
+        api.options["warnOnFetchOpenOrdersWithoutSymbol"] = False
     orders = {str(o.get("id")): o for o in api.fetch_open_orders()}
-    for params in ({"trigger": True}, {"stop": True}):
+    # v2.103：OKX 的止损单要按 ordType = conditional 查，不写时 ccxt 查的是另一种（trigger），会误报没有止损
+    for params in ({"trigger": True}, {"stop": True, "ordType": "conditional"} if getattr(api, "id", "") == "okx" else {"stop": True}):
         try:
             for o in api.fetch_open_orders(params=params):
                 orders.setdefault(str(o.get("id")), o)

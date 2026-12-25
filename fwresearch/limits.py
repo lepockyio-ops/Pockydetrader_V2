@@ -45,8 +45,6 @@ def _q(s, q):
 
 def analyze(trades, starting_balance: float, max_dd_pct: float | None = None) -> dict:
     """trades：freqtrade load_backtest_data 的 DataFrame。返回实测指标与候选 fw_limits。"""
-    import pandas as pd
-
     t = trades.sort_values("open_date").reset_index(drop=True)
     n = len(t)
     if n == 0:

@@ -175,7 +175,8 @@ def _mcpt(m, idea, req, fp, exchange, pairs, timerange, holdout_start, th, seed,
         for line in log.read_text("utf-8").splitlines():
             try:
                 r = json.loads(line)
-                done[int(r["i"])] = r
+                if r.get("pnl") is not None:                 # v2.103：上次回测失败的重跑
+                    done[int(r["i"])] = r
             except (ValueError, KeyError):
                 continue
     m.record_backtest(idea, "base", req, fp, source="prevalidate-mcpt", stress=True, timerange=timerange, n_perm=th["n_perm"])

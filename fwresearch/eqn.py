@@ -22,6 +22,7 @@ import json
 import logging
 import random
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -139,28 +140,35 @@ class Runner:
         self.last_write = 0.0
         self.seen_rest: set = set()
         self.n_items = self.n_events = 0
+        self._lock = threading.RLock()                       # v2.103：WebSocket 在主线程、REST 在工作线程，两边都改事件表和写文件
+        self._unwritten = False                              # 有事件还没写进事件文件
 
     # ------------------------------------------------------------------ 处理一条
     def handle(self, items: list[dict], now: datetime | None = None) -> list[dict]:
         now = now or datetime.now(timezone.utc)
         if not items:
             return []
-        self.archive.add(items, now)
-        new = []
-        for i in items:
-            new += self.store.add(ne.events_for_item(i))
-        self.n_items += len(items)
-        if new:
-            self.n_events += len(new)
-            self.write(now)
-            for e in new:
-                logger.warning("新闻事件：%s %s（%s，%s 归属，延迟 %s 秒）%s", e["target"], e["category"], e["bias"],
-                               e["attribution"], e["latency_s"], e["title"][:80])
+        with self._lock:
+            new = []
+            for i in items:                                  # 先更新事件（守卫用），再存档：存档失败不影响守卫
+                new += self.store.add(ne.events_for_item(i))
+            self.n_items += len(items)
+            if new:
+                self.n_events += len(new)
+                self._unwritten = True
+                for e in new:
+                    logger.warning("新闻事件：%s %s（%s，%s 归属，延迟 %s 秒）%s", e["target"], e["category"], e["bias"],
+                                   e["attribution"], e["latency_s"], e["title"][:80])
+            if self._unwritten:                              # 上次没写成功的这次补上
+                self.write(now)
+            self.archive.add(items, now)
         return new
 
     def write(self, now: datetime | None = None) -> None:
-        self.store.write(now or datetime.now(timezone.utc), self.status)
-        self.last_write = time.monotonic()
+        with self._lock:
+            self.store.write(now or datetime.now(timezone.utc), self.status)
+            self._unwritten = False
+            self.last_write = time.monotonic()
 
     def poll_once(self, now: datetime | None = None) -> list[dict]:
         now = now or datetime.now(timezone.utc)
@@ -174,15 +182,22 @@ class Runner:
             return []
         first = not self.seen_rest
         fresh = [i for i in items if i.get("no") not in self.seen_rest]
-        self.seen_rest |= {i.get("no") for i in items}
-        if len(self.seen_rest) > 5000:
-            self.seen_rest = {i.get("no") for i in items}
         rows = [normalize_rest(i, now) for i in fresh]
         if first:                     # 启动时拉到的是已经发布过的旧快讯：收到时间按发布时间记，不当作新事件触发信号
             for r in rows:
                 r["received_at"] = r["create_time_utc"] or r["received_at"]
                 r["startup"] = True
-        return self.handle(rows, now)
+        try:
+            new = self.handle(rows, now)
+        except Exception as e:                               # noqa: BLE001  v2.103：这一批没处理完，下一轮重新取，不能当作看过
+            self.client.etag = None
+            self.status["eqn_rest"] = {"ok": False, "error": f"处理失败：{type(e).__name__}: {str(e)[:150]}", "at": now.isoformat()}
+            logger.exception("处理新闻失败，下一轮重试")
+            return []
+        self.seen_rest |= {i.get("no") for i in items}
+        if len(self.seen_rest) > 5000:
+            self.seen_rest = {i.get("no") for i in items}
+        return new
 
     def on_ws_message(self, msg, now: datetime | None = None) -> list[dict]:
         now = now or datetime.now(timezone.utc)
@@ -215,7 +230,10 @@ class Runner:
                     pinger = asyncio.create_task(self._pinger(ws, stop))
                     try:
                         async for msg in ws:
-                            self.on_ws_message(msg)
+                            try:
+                                self.on_ws_message(msg)
+                            except Exception:               # noqa: BLE001  写文件失败不断开连接；REST 轮询会再取到
+                                logger.exception("处理新闻推送失败")
                             if stop.is_set():
                                 break
                     finally:
@@ -238,9 +256,13 @@ class Runner:
 
     async def _poll_loop(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
-            await asyncio.to_thread(self.poll_once)
-            if time.monotonic() - self.last_write >= self.heartbeat_s:
-                self.write()
+            try:                                             # v2.103：任何一轮出错都不能让轮询停下（以前会一直停到重启）
+                await asyncio.to_thread(self.poll_once)
+                if time.monotonic() - self.last_write >= self.heartbeat_s:
+                    self.write()
+            except Exception as e:                           # noqa: BLE001
+                self.status["eqn_rest"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:150]}"}
+                logger.exception("新闻轮询出错，下一轮继续")
             try:
                 await asyncio.wait_for(stop.wait(), timeout=self.poll_s)
             except asyncio.TimeoutError:
