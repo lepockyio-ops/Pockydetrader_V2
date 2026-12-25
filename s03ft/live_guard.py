@@ -24,7 +24,6 @@ STATE_PATH = _DIR / "guard-state.json"
 LOCK_PATH = _DIR / "guard-lock.json"
 FIELDS = {"enabled", "window_days", "max_dd_pct", "max_data_age_min", "max_check_age_min"}
 CLOCK_SKEW = _dt.timedelta(seconds=5)
-MAX_SAMPLES = 20000
 KIND_TEXT = {"stop_missing": "缺少交易所止损", "verify_cancel": "撤单待核对", "unverified": "已占用但没有订单证据",
              "cancel_pending": "撤单中挂单还在", "manage_pending": "管理请求没人执行", "follow_pending": "跟随平仓没人执行",
              "trade_without_order": "有持仓但执行库没有对应的单", "order_without_trade": "执行库有单但没有持仓"}
@@ -113,9 +112,11 @@ def _equity(path, now: _dt.datetime, max_age_min: float) -> float:
 
 
 def _drawdown(st: dict, equity: float, now: _dt.datetime, window_days: float) -> float:
-    """记一次权益，返回窗口内相对最高点的回撤（%）。存款和取款也会被当成盈亏。"""
+    """记一次权益，返回窗口内相对最高点的回撤（%）。存款和取款也会被当成盈亏。
+    v2.101：只保留比现在高的旧样本（窗口最高点只可能是它们或现在），结果和全部保留时相同；
+    以前按条数截断，5 分钟一次时只够约 69 天，window_days 设得更长时最高点会丢。"""
     since = now - _dt.timedelta(days=window_days)
-    keep = [x for x in st.get("equity", []) if L._utc(x[0]) >= since][-(MAX_SAMPLES - 1):]
+    keep = [x for x in st.get("equity", []) if L._utc(x[0]) >= since and x[1] > equity]
     keep.append([L._iso(now), equity])
     st["equity"] = keep
     peak = max(v for _, v in keep)

@@ -431,11 +431,12 @@ def sha(obj) -> str:
 
 
 def add_sample(state: dict, side: str, equity: float, now: _dt.datetime, window_days: float) -> float:
-    """记一次权益，返回回看窗口内相对最高点的回撤（%）。存款或取款也会被当成盈亏（见文档）。"""
+    """记一次权益，返回回看窗口内相对最高点的回撤（%）。存款或取款也会被当成盈亏（见文档）。
+    v2.101：只保留比现在高的旧样本，窗口最高点不变；以前只留 5000 条（15 分钟一次约 52 天），window_days 更长时最高点会丢。"""
     eq = state.setdefault("equity", {})
-    keep = [x for x in eq.get(side, []) if (t := _ts(x[0])) and now - t <= _dt.timedelta(days=window_days)]
+    keep = [x for x in eq.get(side, []) if (t := _ts(x[0])) and now - t <= _dt.timedelta(days=window_days) and x[1] > equity]
     keep.append([now.isoformat(timespec="seconds"), float(equity)])
-    eq[side] = keep[-5000:]
+    eq[side] = keep
     peak = max(v for _, v in keep)
     return (peak - equity) / peak * 100 if peak > 0 else 0.0
 

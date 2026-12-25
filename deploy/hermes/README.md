@@ -27,7 +27,7 @@
 | `deploy/hermes/config.s03.yaml` | `/etc/s03/hermes-templates/`（由你追加进 `~/.hermes/config.yaml`） | 只放 S03 必需项：技能目录、无人值守 deny、S03 命令黑名单、`delegation`（最多 4 个并行、2 层）；不关掉你日常用的工具 |
 | `deploy/hermes/config.vibe-trading.yaml` | `/etc/s03/hermes-templates/` | v2.91 可选：Vibe-Trading 研究工具的 `mcp_servers` 片段，默认 `enabled: false`。启用步骤见 [RESEARCH_LAB](../../docs/RESEARCH_LAB.md#接入-vibe-trading-研究工具v291) |
 | `deploy/bin/s03-hermes-wake` | `/usr/local/lib/s03/` | 用你现有的 agent 跑 `hermes chat --oneshot`（`S03_HERMES_PROFILE` 留空就不加 `-p`），只开 `terminal,file,delegation,skills,todo`；有 `S03_HERMES_DELIVER` 时用 `hermes send` 发出结果 |
-| `deploy/bin/s03-hermes-alerts` + `s03-hermes-alerts.path` | `/usr/local/lib/s03/`、systemd | 监控把告警写进 `/var/lib/s03-agent-alerts`，有新文件就唤醒（任务类型 s03-analyst），每次最多 5 条 |
+| `deploy/bin/s03-hermes-alerts` + `s03-hermes-alerts.path` / `s03-hermes-alerts.timer` | `/usr/local/lib/s03/`、systemd | 监控把告警写进 `/var/lib/s03-agent-alerts`，有新文件就唤醒（任务类型 s03-analyst），每次最多 5 条；v2.101：处理期间新来的一起处理，剩下的由定时器每 5 分钟（示例值）接着处理 |
 | `deploy/hermes/systemd/*.service.d/hermes.conf` | systemd drop-in | 每日、每周、服务故障的唤醒改为以 agent 用户运行 `s03-hermes-wake` |
 
 | `deploy/bin/s03-hermes-trader` + `s03-wake-trader.timer` / `s03-trader-check.timer` | `/usr/local/lib/s03/`、systemd（只安装不启用） | v2.53：每日 00:20 UTC 唤醒 s03-trader 判断是否切换方案；每小时只在有待恢复的自动暂停时唤醒。方案清单没启用时都不唤醒。行情状态切换提醒也交给 s03-trader（`s03-hermes-alerts`） |

@@ -108,14 +108,25 @@ class Journal:
         self.lock = threading.Lock()
 
     def write(self, kind: str, **fields) -> None:
-        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": kind, **fields}
-        with self.lock, self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+        """每行的 ts 一律是 UTC 文字时间。告警自带的 ts 是数字（秒），换成文字再写（v2.101：以前直接写数字，
+        自动回退检查和 24 小时告警统计都读不出时间）。"""
+        t = fields.pop("ts", None)
+        t = time.gmtime(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else time.gmtime()
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", t), "kind": kind, **fields}
+        line = (json.dumps(rec, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+        with self.lock, self.path.open("ab+") as f:
+            if f.seek(0, os.SEEK_END):                        # 上一次没写完（断电、磁盘满）：另起一行，不和半行连在一起
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    line = b"\n" + line
+            f.write(line)
 
-    def update_health(self, now: float, updates: list, ft_ok: bool, limits: AlertConfig) -> None:
-        """只保存这一轮的最早数据到期时间，任何标的缺行情都不允许自动恢复。"""
+    def update_health(self, now: float, updates: list, ft_ok: bool, limits: AlertConfig, seen_at: float | None = None) -> None:
+        """只保存这一轮的最早数据到期时间，任何标的缺行情都不允许自动恢复。
+        now 是这一轮开始的时间，seen_at 是读取 updates 的时间（v2.101）：读 freqtrade API 期间到达的行情晚于 now，不算“来自未来”。"""
         from agent_policy import write_json
-        valid = ft_ok and updates and all(t is not None and t <= now for t in updates)
+        seen_at = now if seen_at is None else seen_at
+        valid = ft_ok and updates and all(t is not None and t <= seen_at for t in updates)
         expires = min(now + limits.ft_status_stale_s, min(updates) + limits.feed_stale_s) if valid else now
         write_json(self.path.with_suffix(".health.json"), {"checked": now, "expires": expires})
 
@@ -127,9 +138,27 @@ class Journal:
             return False
 
     def read(self) -> list[dict]:
+        """损坏的行换成 kind = journal_damaged 的记录（v2.101），时间取它后面第一条好记录的 ts（没有就是 None），由读的一方判断。
+        末尾没有换行的半行可能正在写，跳过。"""
         if not self.path.exists():
             return []
-        return [json.loads(x) for x in self.path.read_text("utf-8").splitlines() if x.strip()]
+        raw, out = self.path.read_bytes(), []
+        for x in raw[:raw.rfind(b"\n") + 1].splitlines():
+            if not x.strip():
+                continue
+            try:
+                r = json.loads(x)
+                if not isinstance(r, dict):
+                    raise ValueError
+            except ValueError:                                # 含 UnicodeDecodeError
+                r = {"ts": None, "kind": "journal_damaged"}
+            out.append(r)
+        nxt = None
+        for r in reversed(out):
+            if r.get("kind") == "journal_damaged":
+                r["ts"] = nxt
+            nxt = r.get("ts")
+        return out
 
 
 # ---------------------------------------------------------------------- freqtrade API（只读）
@@ -209,9 +238,9 @@ class BinanceMonitor:
         if cfg.agent_spool.enabled and cfg.openclaw.enabled:
             raise ValueError("[openclaw] 与 [agent_spool] 只能打开一个（v2.42）")
         if cfg.agent_spool.enabled:
-            self.notifier = SpoolNotifier(cfg.agent_spool, log=lambda d: self.journal.write("agent", **d))
+            self.notifier = SpoolNotifier(cfg.agent_spool, log=self._notify_log)
         else:
-            self.notifier = OpenClawNotifier(cfg.openclaw, log=lambda d: self.journal.write("openclaw", **d))
+            self.notifier = OpenClawNotifier(cfg.openclaw, log=self._notify_log)
         self.to_agent = cfg.openclaw.enabled or cfg.agent_spool.enabled
         self.ft = FtClient(cfg.ft_api_url)
         self.lock = threading.Lock()
@@ -222,6 +251,15 @@ class BinanceMonitor:
         self._ws_gen = 0
         self._ws_lock = threading.Lock()                             # v2.51：代数检查、登记连接、重连换代互斥
         self._seeded: set = set()
+        self._pause_failed: dict = {}                                # v2.101：规则 → 还没暂停成功的告警
+
+    def _notify_log(self, d: dict) -> None:
+        """通知模块的日志自带 kind（spool_written、openclaw_admitted 等），直接作为日志类型。
+        写日志失败不能中断转发线程，也不能中断本轮的其他告警（v2.101）。"""
+        try:
+            self.journal.write(**d)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------------ 行情来源与交易对（v2.50，A10）
     def _make_feed(self, name: str):
@@ -314,7 +352,8 @@ class BinanceMonitor:
 
     def auto_pause(self, a: Alert) -> bool:
         """v2.46（A13）：告警类型在 [auto_pause] rules 里 → 调 freqtrade stopentry 暂停新开仓。返回是否已暂停。
-        同一类告警 cooldown_s 内只调用一次；调用失败写日志，不影响告警本身。"""
+        同一类告警暂停成功后 cooldown_s 内不再调用；调用失败写日志，不影响告警本身，由主循环每轮重试（v2.101：
+        以前失败也开始冷却，之后最长 cooldown_s 内都不会暂停）。"""
         ap = self.cfg.auto_pause
         if not ap.enabled or a.rule not in ap.rules:
             return False
@@ -323,17 +362,29 @@ class BinanceMonitor:
             last = self._auto_pause_ts = {}
         if a.ts - last.get(a.rule, -1e18) < ap.cooldown_s:
             return False
-        last[a.rule] = a.ts
         # 只使用本轮监控已有的状态，不为取证延迟保护性暂停。
         was_running = getattr(self, "_observed_running", False)
         self._observed_running = False
         try:
             self.ft.stopentry()
         except Exception as e:                                        # noqa: BLE001
-            self.journal.write("auto_pause_error", rule=a.rule, coin=a.coin, error=type(e).__name__)
+            if a.rule not in self._pause_failed:                       # 重试期间不重复写
+                self.journal.write("auto_pause_error", rule=a.rule, coin=a.coin, error=type(e).__name__)
+                self._pause_failed[a.rule] = a
             return False
+        last[a.rule] = a.ts
+        self._pause_failed.pop(a.rule, None)
         self.journal.write("auto_pause", rule=a.rule, coin=a.coin, detail=a.detail, was_running=was_running)
         return True
+
+    def retry_auto_pause(self, now: float) -> None:
+        """上次没暂停成功的，每轮再试，直到成功或离告警超过 cooldown_s（v2.101）。告警可能已经消失，仍然暂停：只收紧，恢复由你决定。"""
+        for rule, a in list(self._pause_failed.items()):
+            if now - a.ts >= self.cfg.auto_pause.cooldown_s:
+                del self._pause_failed[rule]
+                self.journal.write("error", where="auto_pause_gave_up", rule=rule, coin=a.coin)
+            else:
+                self.auto_pause(a)
 
     def handle(self, alerts) -> None:
         for a in alerts:
@@ -584,19 +635,21 @@ class BinanceMonitor:
                 except Exception as e:
                     ft_ok = False                            # 读不到 ≠ 没有异常：不调用持仓检查，保留计时（v2.10）
                     self.journal.write("error", where="ft_status", error=type(e).__name__)
-                state = None
-                if ft_ok and now - getattr(self, "_last_state_ts", 0.0) >= self.cfg.ref_every_s:
-                    self._last_state_ts = now
+                state, state_due = None, ft_ok and now - getattr(self, "_last_state_ts", 0.0) >= self.cfg.ref_every_s
+                if ft_ok:                                                    # v2.101：每轮都读，自动暂停才能记下暂停前是否在运行
                     try:
                         sc = self.ft.get("show_config")
                         state = sc.get("state")                              # v2.21：STOPPED 时框架离场保护全停
-                        self.sync_venue(sc.get("exchange"))                  # v2.50：跟着 freqtrade 的交易所走
+                        if state_due:
+                            self._last_state_ts = now
+                            self.sync_venue(sc.get("exchange"))              # v2.50：跟着 freqtrade 的交易所走
                     except Exception as e:                                  # noqa: BLE001
                         self.journal.write("error", where="ft_show_config", error=type(e).__name__)
                 if ft_ok:
                     self.sync_pairs(trades)                                  # v2.50：持仓的交易对自动加入监控
                 with self.lock:
                     self._observed_running = state == "running"
+                    self.retry_auto_pause(now)
                     self.handle(self.engine.check_ft_status(ft_ok, now))
                     if ft_ok:
                         self.handle(self.engine.check_positions(pos, now))
@@ -610,7 +663,7 @@ class BinanceMonitor:
                         self.handle(self.engine.check_live_book(self.live_book_issues(now, True), now, plan=True))
                         self.handle(self.engine.check_lost_entries(self.lost_entries(now, True), now, plan=True))
                     if ft_ok:
-                        if state is not None:
+                        if state is not None and state_due:
                             n_open = sum(1 for t in trades if t.get("is_open"))
                             self.handle(self.engine.check_bot_state(state, n_open, now))
                     if (self.cfg.news_file or self.cfg.news_events_file) and now - getattr(self, "_last_news_ts", 0.0) >= self.cfg.ref_every_s:
@@ -623,8 +676,9 @@ class BinanceMonitor:
                     self._observed_running = False
                     self.handle(self.engine.check_feed(self.coins, now))
                     updates = [self.engine.stats[c].last_update if c in self.engine.stats else None for c in self.coins]
+                    seen_at = time.time()
                 try:
-                    self.journal.update_health(now, updates, ft_ok, self.engine.cfg)
+                    self.journal.update_health(now, updates, ft_ok, self.engine.cfg, seen_at)
                 except OSError:
                     self.journal.write("error", where="monitor_health")
                 with self.lock:

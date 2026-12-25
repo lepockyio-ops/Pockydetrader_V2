@@ -229,8 +229,8 @@ if [[ $AGENT == openclaw ]]; then
   install -d -m 0750 "$R/etc/s03/openclaw-templates"
   install -m 0640 "$SRC/deploy/openclaw/openclaw.s03.json5" "$SRC/deploy/openclaw/exec-approvals.s03.json" "$R/etc/s03/openclaw-templates/"
   # 从 Hermes 版切回：移除 Hermes 的 drop-in 与告警队列单元
-  fake || systemctl disable --now s03-hermes-alerts.path 2>/dev/null || true
-  rm -rf "$SD/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.service"
+  fake || systemctl disable --now s03-hermes-alerts.path s03-hermes-alerts.timer 2>/dev/null || true
+  rm -rf "$SD/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.timer" "$SD/s03-hermes-alerts.service"
   fake || systemctl disable --now s03-wake-trader.timer s03-trader-check.timer s03-reports-fetch.timer s03-wake-forward.timer \
     s03-wake-plan.timer s03-plan-check.timer s03-plan-report.timer s03-wake-operator.timer s03-agent-guard.timer s03-wake-live.timer s03-live-guard.timer s03-wake-thesis.timer 2>/dev/null || true
   rm -f "$SD/s03-wake-trader.service" "$SD/s03-wake-trader.timer" "$SD/s03-trader-check.service" "$SD/s03-trader-check.timer"
@@ -271,6 +271,7 @@ else
   done
   sub "$H/systemd/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.path"
   sub "$H/systemd/s03-hermes-alerts.service" "$SD/s03-hermes-alerts.service"
+  install -m 0644 "$H/systemd/s03-hermes-alerts.timer" "$SD/"      # v2.101：处理期间新来的告警由它兜底
   # v2.53：s03-trader 的唤醒（方案切换、恢复自动暂停）。只安装不启用：方案清单 enabled 之后由你 systemctl enable --now
   sub "$H/systemd/s03-wake-trader.service" "$SD/s03-wake-trader.service"
   sub "$H/systemd/s03-trader-check.service" "$SD/s03-trader-check.service"
@@ -316,7 +317,7 @@ say "7/8 启用服务与定时器（不启动 freqtrade）"
 if ! fake; then
   systemctl enable s03-freqtrade.service s03-ft-monitor.service s03-ft-gate.service \
     s03-equity-events.timer s03-heartbeat.timer s03-wake-daily.timer s03-wake-weekly.timer
-  [[ $AGENT == hermes ]] && systemctl enable s03-hermes-alerts.path
+  [[ $AGENT == hermes ]] && systemctl enable s03-hermes-alerts.path s03-hermes-alerts.timer
   systemctl start s03-equity-events.service || echo "（可选）美股财报日历首次生成失败：s03ft status 会显示；只影响美股合约的财报窗口"
   if [[ $WITH_NEWS == 1 ]]; then
     systemctl enable s03-news.timer

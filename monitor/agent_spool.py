@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,7 +40,7 @@ class SpoolNotifier:
         if not self.enabled:
             return False
         try:
-            name = f"{int(a.ts * 1000):013d}-{re.sub(r'[^A-Za-z0-9_.-]', '_', str(a.id))[:60]}.md"
+            name = f"{self._seq():013d}-{re.sub(r'[^A-Za-z0-9_.-]', '_', str(a.id))[:60]}.md"
             tmp = self.dir / f".{name}.tmp"
             tmp.write_text(build_message(a, self._msg_cfg, extra), "utf-8")
             os.chmod(tmp, 0o640)
@@ -50,6 +51,12 @@ class SpoolNotifier:
         except OSError as e:                           # 写失败不影响交易
             self.log({"kind": "spool_error", "id": a.id, "error": type(e).__name__})
             return False
+
+    def _seq(self) -> int:
+        """文件名开头的序号：写入时间（毫秒），并且总比目录里已有的大（v2.101）。读的一方按文件名记住处理到哪里，
+        以前用告警时间，同一轮里后写的文件可能排在已处理的前面而被跳过。"""
+        old = (re.match(r"\d+", p.name) for p in self.dir.glob("*.md"))
+        return max([int(time.time() * 1000), *(int(m[0]) + 1 for m in old if m)])
 
     def _prune(self) -> None:
         files = sorted(self.dir.glob("*.md"))
