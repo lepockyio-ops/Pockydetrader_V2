@@ -743,6 +743,13 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         logger.info("%s 止损收紧：%s → %s", trade.pair, sp, new)
         return None
 
+    @staticmethod
+    def entry_stop(trade: Trade) -> float | None:
+        """成交后第一次绑定的止损（v2.102）：分批止盈的 1R 基准，不随收紧移动。"""
+        history = trade.get_custom_data("stop_history")
+        sp = history[0][0] if history else trade.get_custom_data("stop_px")
+        return None if sp is None else float(sp)
+
     def take_profit_legs(self, trade: Trade) -> list[tuple[float, float, str]]:
         """分批止盈：[(R 倍数, 占初始仓位比例, 标签)]，例如 [(2.0, 0.5, "tp_2R")]。默认不分批。"""
         return []
@@ -2203,9 +2210,8 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         sp = self._bind_stop(trade)
         legs = self.take_profit_legs(trade)
         short = bool(getattr(trade, "is_short", False))
-        history = trade.get_custom_data("stop_history")
-        if sp is not None and history:                       # v2.102：1R 按入场时的止损算，收紧止损后目标价不变
-            sp = float(history[0][0])
+        if sp is not None:                                   # v2.102：1R 按入场时的止损算，收紧止损后目标价不变
+            sp = self.entry_stop(trade) or sp
         if sp is None or stop_distance(trade.open_rate, sp, short) <= 0 or not legs or getattr(trade, "has_open_orders", False):
             return None
         init_amount = float(trade.get_custom_data("init_amount") or trade.amount)
