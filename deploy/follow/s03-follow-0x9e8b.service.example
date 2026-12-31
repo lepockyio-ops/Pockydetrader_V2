@@ -1,0 +1,33 @@
+# 0x9e8b 首仓跟随的本地模拟盘（v2.104）。只由你手动安装和启用，见 docs/FOLLOW_0X9E8B.md。
+# 用单独克隆的目录 /srv/s03-follow，不使用主程序目录，也不需要任何密钥。
+[Unit]
+Description=S03 Follow 0x9e8b (local simulation only, manual activation)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/s03/follow-0x9e8b-limits.json
+
+[Service]
+Type=simple
+User=s03trader
+Group=s03trader
+WorkingDirectory=/srv/s03-follow
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/opt/s03/venv/bin:/usr/bin:/bin
+ExecStart=/opt/s03/venv/bin/python -m s03ft.cli sim dryrun --exchange hyperliquid -c user_data/follow-0x9e8b.json -c /etc/s03/follow-0x9e8b-limits.json --strategy Follow0x9e8b
+Restart=always
+RestartSec=30
+ReadWritePaths=/srv/s03-follow/user_data
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
