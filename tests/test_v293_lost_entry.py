@@ -323,7 +323,7 @@ def test_records_are_append_only_and_old_book_is_upgraded(lost):
 
 
 # ------------------------------------------------------------------ 真实的 freqtrade OKX 类 + ccxt 解析（离线）
-def test_real_okx_adapter_finds_cancelled_and_sends_reduce_only():
+def test_real_okx_adapter_finds_cancelled_and_sends_reduce_only(monkeypatch):
     api = ccxt.okx()
     raw = {"id": "BTC-USDT-SWAP", "symbol": BTC, "base": "BTC", "quote": "USDT", "settle": "USDT", "baseId": "BTC",
            "quoteId": "USDT", "settleId": "USDT", "type": "swap", "spot": False, "margin": False, "swap": True,
@@ -331,6 +331,8 @@ def test_real_okx_adapter_finds_cancelled_and_sends_reduce_only():
            "active": True, "precision": {"amount": 0.01, "price": 0.1}, "limits": {}, "info": {}}
     api.set_markets([raw])
     ms = str(int(NOW.timestamp() * 1000))
+    # v2.104：固定时钟。freqtrade 对 7 天前的订单另查归档接口，写死的 NOW 过了 7 天测试就会失败
+    monkeypatch.setattr("freqtrade.exchange.okx.dt_now", lambda: NOW)
     base = {"instId": "BTC-USDT-SWAP", "instType": "SWAP", "side": "buy", "posSide": "net", "ordType": "limit", "px": "100.1",
             "sz": "100", "reduceOnly": "false", "cTime": ms, "uTime": ms, "tag": "", "clOrdId": "", "avgPx": "", "fee": "0",
             "feeCcy": "USDT", "lever": "2", "tdMode": "isolated", "accFillSz": "0"}

@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.103 开发版 · 含 v2.83 离线证据采集
+# Pockydetrader_V2 · Learner v2.104 开发版 · 含 v2.83 离线证据采集
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -109,7 +109,7 @@ python examples/plan_demo.py
 
 ## 7. 策略层
 
-[MartinLukPullback](user_data/strategies/MartinLukPullback.py) 用日线判断趋势，等待小时线回踩均线后确认入场。仓库另含 [MartinLukML05](user_data/strategies/MartinLukML05.py) 和按行情分配子策略的 [FwRouter](user_data/strategies/FwRouter.py)。
+[MartinLukPullback](user_data/strategies/MartinLukPullback.py) 用日线判断趋势，等待小时线回踩均线后确认入场。仓库另含 [MartinLukML05](user_data/strategies/MartinLukML05.py) 和按行情分配子策略的 [FwRouter](user_data/strategies/FwRouter.py)。[Follow0x9e8b](user_data/strategies/Follow0x9e8b.py)（v2.104）跟随一个 Hyperliquid 公开地址的首次建仓，只能在本地模拟盘运行，默认不启用，见[说明](docs/FOLLOW_0X9E8B.md)。
 
 自定义策略继承 `FrameworkStrategy`，可从 [MyStrategy.py](user_data/strategies/MyStrategy.py) 开始。策略提供 `enter_long` 或 `enter_short` 和绝对止损价 `fw_stop`，可另设挂单价、最差入场价及信号优先级。接口约定见[策略模板](docs/STRATEGY_TEMPLATE.md)。
 
@@ -197,6 +197,7 @@ python examples/plan_demo.py
 |---|---|
 | 架构和接口 | [框架](docs/FRAMEWORK.md) · [策略模板](docs/STRATEGY_TEMPLATE.md) · [参考与限制](docs/REFERENCE.md) |
 | 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
+| 跟随策略 | [0x9e8b 首仓跟随](docs/FOLLOW_0X9E8B.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
 | 独立模拟盘 | [执行规范](docs/AGENT_PLAN.md) · [模拟盘验证手册](docs/AGENT_PLAN_TESTNET_VALIDATION.md) · [隔离模板](deploy/agent-plan/) · [策略](user_data/strategies/AgentPlan.py) |
 | Agent | [操作守则](AGENTS.md) · [多 agent 协作交接](docs/HANDOFF.md) · [交易员角色](deploy/hermes/roles/s03-trader.md) · [第二步全权运营](docs/AGENT_OPERATOR.md) · [第二步验收手册](docs/AGENT_OPERATOR_VALIDATION.md) · [运营者角色](deploy/hermes/roles/s03-operator.md) · [第三阶段影子模式](docs/AGENT_LIVE.md) · [临场单执行](docs/AGENT_LIVE_ORDERS.md) · [临场单熔断与冷却](docs/AGENT_LIVE_RISK.md) · [临场评估、评估器兼容与逐笔归因](docs/AGENT_LIVE_EVAL.md) · [临场模拟盘证据采集与验收](docs/AGENT_LIVE_VALIDATION.md) · [临场单补充用例](docs/AGENT_LIVE_ORDER_CASES.md) · [临场交易员角色](deploy/hermes/roles/s03-live-trader.md) |
@@ -307,6 +308,7 @@ flowchart TD
 | v2.101 | 审核修复（监控、告警、自动回退）：心跳不再误报过期、每条告警都会转发、自动暂停失败会重试、自动回退能看到止损缺失告警、回撤最高点不再因样本截断丢失 | [更新说明](docs/manual-freqtrade.md) |
 | v2.102 | 审核修复（执行与权限）：收紧止损后分批止盈目标价不变；监控过期或暂停时 agent 仍可撤单、减仓、平仓；总开关文件读不懂时不开新仓；方案切换也检查三方份额合计；堵住绕过人工批准的写法 | [更新说明](docs/manual-freqtrade.md) |
 | v2.103 | 审核修复（新闻、对账、影子账本）：新闻轮询出错后会继续并补取，对账认得 OKX 的张数和止损单，影子账本跳空成交不再算出极端 R，另修几处低级别问题。**升级前先用旧版结算影子窗口** | [更新说明](docs/manual-freqtrade.md) |
+| v2.104 | 0x9e8b 首仓跟随策略：单独的本地模拟盘实例，默认不启用；不改框架、现有配置和 `s03ft/live.py` | [0x9e8b 首仓跟随](docs/FOLLOW_0X9E8B.md) |
 | v2.83–v2.84 | 第三步临场下单：模拟盘实测验收（要等前面各步启用后由你安排）、真钱试点（未开发，等关卡 3 由你决定） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
