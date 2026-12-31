@@ -682,6 +682,7 @@ def build_parser() -> argparse.ArgumentParser:
     from s03ft import live_confirm; live_confirm.add_parser(sub, emit)   # noqa: E702  v2.98：逐单确认（yes / no 只能由 root 运行）
     from s03ft import live_account; live_account.add_parser(sub, emit)   # noqa: E702  v2.88：账户绑定（模块 A，不联网）
     from s03ft import live_risk; live_risk.add_parser(sub, emit)   # noqa: E702  v2.81：模块 B 熔断与冷却（只读查询）
+    from s03ft import follow; follow.add_parser(sub, emit)   # noqa: E702  v2.105：0x9e8b 首仓跟随的回测（只读公开数据）
     live_eval.add_parser(sub, emit)
     p = sub.add_parser("pairs", help="固定交易对列表：动态列表（全市场 + 流动性过滤）配置用于回测、下载数据、研究")
     p.add_argument("sub", choices=["freeze", "show"])

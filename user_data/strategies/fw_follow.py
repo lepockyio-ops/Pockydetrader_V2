@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import gzip
 import json
 import time
 import urllib.error
@@ -15,7 +16,8 @@ import urllib.request
 API = "https://api.hyperliquid.xyz/info"
 HOUR, DAY = 3600, 86400
 TRIGGER, GAP = 50_000, DAY
-LOOKBACK = 30 * DAY                                               # 每次启动重新读这么久的成交（接口最多给最近 1 万笔）
+HISTORY = (1_782_864_000, 1_785_542_400, 1_798_070_400)           # 回测（UTC）：成交从 2026-07-01 读起，信号只取 2026-08-01 至 12-23
+LOOKBACK = 30 * DAY                                               # 每次启动重新读这么久的成交（官方文档说接口只给最近 1 万笔）
 
 
 def post(body: dict):
@@ -134,6 +136,10 @@ def slim(x: dict) -> dict:
                 sz=float(x["sz"]), p0=float(x["startPosition"]))
 
 
+def is_perp(coin: str) -> bool:
+    return coin[:1] not in "@#" and "/" not in coin               # 现货不看
+
+
 def poll(tr: Tracker, address: str, now: float) -> None:
     """补上上次之后的成交。接不上上次的最后一笔，说明停机太久、超出接口能给的范围，按断档处理。"""
     start, out, got = tr.last or int((now - LOOKBACK) * 1000), [], set()
@@ -141,9 +147,20 @@ def poll(tr: Tracker, address: str, now: float) -> None:
         d = post({"type": "userFillsByTime", "user": address, "startTime": start})
         fresh = [x for x in d if x["tid"] not in got]
         got |= {x["tid"] for x in fresh}
-        out += [slim(x) for x in fresh if x["coin"][:1] not in "@#" and "/" not in x["coin"]]     # 现货不看
+        out += [slim(x) for x in fresh if is_perp(x["coin"])]
         if len(d) < 1000 or not fresh:
             break
         start = max(x["time"] for x in d)
         time.sleep(0.5)
     tr.feed(sorted(out, key=lambda x: x["t"]), broken=tr.last_tid is not None and tr.last_tid not in got)
+
+
+def replay(file) -> Tracker:
+    """回测用：重放存下来的历史成交（s03ft follow data 下载）。逐笔推进，每个信号只用到触发那一刻及以前的成交。
+    只留 HISTORY 里的信号：之后的成交要留给模拟盘判断，这里不读。"""
+    with gzip.open(file, "rt", encoding="utf-8") as h:
+        rows = [x for x in map(json.loads, h) if x["time"] < HISTORY[2] * 1000]
+    tr = Tracker()
+    tr.feed(sorted((slim(x) for x in rows if is_perp(x["coin"])), key=lambda x: x["t"]))
+    tr.sig = [s for s in tr.sig if s["trig"] >= HISTORY[1] and not s["blind"]]
+    return tr

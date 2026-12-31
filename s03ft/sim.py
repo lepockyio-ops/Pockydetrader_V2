@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 EXCHANGES = ("binance", "okx", "hyperliquid")
@@ -128,8 +129,9 @@ def static_overlay(home: Path, exchange: str, pairs: list[str]) -> Path:
 
 
 def snapshot(cfg_files: list[str], timeframes: list[str], timerange: str, datadir: Path, prepend: bool = False,
-             pairs: list[str] | None = None) -> list[str]:
-    """Hyperliquid：用 freqtrade 的逐对下载取最近一段（每个周期最多约 5000 根）并合并进本地数据。返回取不到的交易对。"""
+             pairs: list[str] | None = None, pause: float = 0) -> list[str]:
+    """Hyperliquid：用 freqtrade 的逐对下载取最近一段（每个周期最多约 5000 根）并合并进本地数据。返回取不到的交易对。
+    pause（v2.105）：每个交易对之间停几秒，避免接口限频时漏文件。"""
     from freqtrade.configuration import Configuration
     from freqtrade.configuration.timerange import TimeRange
     from freqtrade.data.history.history_utils import refresh_backtest_ohlcv_data
@@ -141,9 +143,13 @@ def snapshot(cfg_files: list[str], timeframes: list[str], timerange: str, datadi
     cfg["datadir"] = datadir
     ex = ExchangeResolver.load_exchange(cfg, validate=False)
     pairs = list(pairs if pairs is not None else cfg["exchange"]["pair_whitelist"])
-    return refresh_backtest_ohlcv_data(ex, pairs=pairs, timeframes=timeframes, datadir=datadir, trading_mode="futures",
-                                       timerange=TimeRange.parse_timerange(timerange) if timerange else None,
-                                       data_format="feather", prepend=prepend)
+    out = []
+    for some in ([[p] for p in pairs] if pause else [pairs]):
+        out += refresh_backtest_ohlcv_data(ex, pairs=some, timeframes=timeframes, datadir=datadir, trading_mode="futures",
+                                           timerange=TimeRange.parse_timerange(timerange) if timerange else None,
+                                           data_format="feather", prepend=prepend)
+        time.sleep(pause)
+    return out
 
 
 def cmd_sim(a, home: Path, emit) -> int:

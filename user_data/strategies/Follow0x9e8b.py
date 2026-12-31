@@ -1,7 +1,8 @@
-"""0x9e8b 首仓跟随（v2.104）。**只用于本地模拟盘**，规格见 docs/FOLLOW_0X9E8B.md，信号规则见 fw_follow.py。
+"""0x9e8b 首仓跟随（v2.104）。**只用于本地模拟盘和回测**，规格见 docs/FOLLOW_0X9E8B.md，信号规则见 fw_follow.py。
 
 他的一段持仓第一次达到 5 万美元后，下一个整点同方向进场，24 小时后平仓；不加仓，也不看他什么时候平仓。
 检验过的规则没有止损。框架要求必须有，这里用一个很宽的止损，只防极端行情。
+回测（v2.105）重放存下来的历史成交，用 s03ft follow backtest 运行；那段成交已经看过，只能核对代码。
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ POLL_S, RETRY_S = 60, 15        # 看他成交的间隔；出错后的重试间�
 STOP_PCT = 20.0                 # 止损距离（%，用户选择）
 PAIRS = ("pairs", "follow-0x9e8b.json")                       # 与附加配置里的 pairlist_url 一致
 BASE_PAIR = "BTC/USDC:USDC"     # 交易对列表不能为空
+FILLS = ("follow_0x9e8b", "fills.jsonl.gz")                   # 回测用的历史成交
 
 
 def pair_of(coin: str) -> str:
@@ -51,15 +53,21 @@ class Follow0x9e8b(FrameworkStrategy):
             self._write_pairs([])
 
     # ---------------------------------------------------------- 运行环境
-    def _is_sim(self) -> bool:
+    def _is_sim(self, runmode: str = "dry_run") -> bool:
         c = self.config
         return (c.get("dry_run") is True and c.get("fw_sim_only") is True
                 and (c.get("exchange") or {}).get("name") == "hyperliquid" and bool(c.get("user_data_dir"))
-                and str(getattr(c.get("runmode"), "value", "")) == "dry_run")
+                and str(getattr(c.get("runmode"), "value", "")) == runmode)
 
     def validate_settings(self) -> None:
-        if not self._is_sim():
-            raise ValueError("Follow0x9e8b 只能用 Hyperliquid 本地模拟配置运行（sim dryrun），不支持实盘、官方模拟盘和回测")
+        if self._is_sim("backtest"):
+            f = self._file(*FILLS)
+            if not f.exists():
+                raise ValueError(f"回测需要他的历史成交 {f}：先运行 s03ft follow data")
+            self._tracker = FF.replay(f)
+            logger.info("0x9e8b 回测：重放历史成交，%d 个信号，成交记录断档 %d 处", len(self._tracker.sig), self._tracker.gaps)
+        elif not self._is_sim():
+            raise ValueError("Follow0x9e8b 只能用 Hyperliquid 本地模拟配置运行（sim dryrun 或 follow backtest），不支持实盘和官方模拟盘")
 
     def strategy_files(self) -> list:
         return [*super().strategy_files(), FF.__file__]
@@ -80,6 +88,8 @@ class Follow0x9e8b(FrameworkStrategy):
     # ---------------------------------------------------------- 信号
     def bot_loop_start(self, current_time: datetime, **kwargs) -> None:
         super().bot_loop_start(current_time, **kwargs)
+        if self._is_sim("backtest"):                              # 回测不联网，信号在启动时已经重放好
+            return
         now = _now()
         new_hour = now // 3600 != self._polled // 3600            # 整点后第一轮必须先补齐上一小时的成交
         if now < self._next_poll and not new_hour:
@@ -124,23 +134,38 @@ class Follow0x9e8b(FrameworkStrategy):
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe["fw_stop"] = float("nan")
-        s = self._signal(metadata["pair"], _now()) if not dataframe.empty else None
-        if s:
-            i = dataframe.index[-1]
+        for i, s in self._rows(dataframe, metadata["pair"]):
             side = "enter_long" if s["side"] > 0 else "enter_short"
             stop = float(dataframe.at[i, "close"]) * (1 - s["side"] * STOP_PCT / 100)
             dataframe.loc[i, [side, "enter_tag", "fw_entry_mode", "fw_stop"]] = (1, self._id(s), "taker", stop)
         return dataframe
 
+    def _rows(self, df: DataFrame, pair: str) -> list[tuple]:
+        """[(信号写在哪一行, 信号)]。模拟盘只看最后一行；回测写在进场整点的前一根（那根收盘时进场），与模拟盘同一时刻。"""
+        if df.empty:
+            return []
+        if not self._is_sim("backtest"):
+            s = self._signal(pair, _now())
+            return [(df.index[-1], s)] if s else []
+        at = {int(t.timestamp()) + FF.HOUR: i for i, t in df["date"].items()}
+        rows = {at[s["entry"]]: s for s in self._tracker.sig if pair_of(s["coin"]) == pair and s["entry"] in at}
+        return list(rows.items())
+
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         return dataframe
+
+    def custom_entry_price(self, pair, trade, current_time, proposed_rate, entry_tag, side, **kwargs) -> float:
+        """回测按整点开盘价成交。不取整：开盘价正好是那根最高或最低价时，取整后会落到 K 线外，变成没成交。"""
+        if self._is_sim("backtest"):
+            return proposed_rate
+        return super().custom_entry_price(pair, trade, current_time, proposed_rate, entry_tag, side, **kwargs)
 
     def reserve_entry(self, pair, order_type, amount, rate, entry_tag, side, current_time, quote) -> bool:
         """同一个信号只做一次：止损离场后，5 分钟内不再按同一个信号进场。"""
         from freqtrade.persistence import Trade
 
         me = (decode_plan(entry_tag) or {}).get("user")
-        s = self._signal(pair, _now())
+        s = self._signal(pair, current_time.timestamp() if self._is_sim("backtest") else _now())
         if not s or self._id(s) != me:
             return False
         return not any((decode_plan(t.enter_tag) or {}).get("user") == me for t in Trade.get_trades_proxy(pair=pair))

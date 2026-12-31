@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.104 开发版 · 含 v2.83 离线证据采集
+# Pockydetrader_V2 · Learner v2.105 开发版 · 含 v2.83 离线证据采集
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -109,7 +109,7 @@ python examples/plan_demo.py
 
 ## 7. 策略层
 
-[MartinLukPullback](user_data/strategies/MartinLukPullback.py) 用日线判断趋势，等待小时线回踩均线后确认入场。仓库另含 [MartinLukML05](user_data/strategies/MartinLukML05.py) 和按行情分配子策略的 [FwRouter](user_data/strategies/FwRouter.py)。[Follow0x9e8b](user_data/strategies/Follow0x9e8b.py)（v2.104）跟随一个 Hyperliquid 公开地址的首次建仓，只能在本地模拟盘运行，默认不启用，见[说明](docs/FOLLOW_0X9E8B.md)。
+[MartinLukPullback](user_data/strategies/MartinLukPullback.py) 用日线判断趋势，等待小时线回踩均线后确认入场。仓库另含 [MartinLukML05](user_data/strategies/MartinLukML05.py) 和按行情分配子策略的 [FwRouter](user_data/strategies/FwRouter.py)。[Follow0x9e8b](user_data/strategies/Follow0x9e8b.py)（v2.104）跟随一个 Hyperliquid 公开地址的首次建仓，只能用于本地模拟盘和回测（v2.105），默认不启用，见[说明](docs/FOLLOW_0X9E8B.md)。
 
 自定义策略继承 `FrameworkStrategy`，可从 [MyStrategy.py](user_data/strategies/MyStrategy.py) 开始。策略提供 `enter_long` 或 `enter_short` 和绝对止损价 `fw_stop`，可另设挂单价、最差入场价及信号优先级。接口约定见[策略模板](docs/STRATEGY_TEMPLATE.md)。
 
@@ -165,6 +165,7 @@ python examples/plan_demo.py
 | 研究环境自检 | `s03ft doctor --research` |
 | 运行测试并列出跳过原因 | `python -m pytest -q -rs -p no:cacheprovider` |
 | 查看可用本地模拟配置 | `s03ft sim list` |
+| 0x9e8b 跟随策略的回测（v2.105） | `s03ft follow data` 下载公开数据，`s03ft follow backtest` 核对并回测 |
 | 查看官方模拟盘命令 | `s03ft testnet --help` |
 | 查看观察与计划管理命令 | `s03ft market --help`、`s03ft plan --help` |
 | 多来源快照（v2.60） | `s03ft market snapshot … --sources market derivs research`；`s03ft market review --wake-id <编号>` 含观点采纳统计 |
@@ -309,6 +310,7 @@ flowchart TD
 | v2.102 | 审核修复（执行与权限）：收紧止损后分批止盈目标价不变；监控过期或暂停时 agent 仍可撤单、减仓、平仓；总开关文件读不懂时不开新仓；方案切换也检查三方份额合计；堵住绕过人工批准的写法 | [更新说明](docs/manual-freqtrade.md) |
 | v2.103 | 审核修复（新闻、对账、影子账本）：新闻轮询出错后会继续并补取，对账认得 OKX 的张数和止损单，影子账本跳空成交不再算出极端 R，另修几处低级别问题。**升级前先用旧版结算影子窗口** | [更新说明](docs/manual-freqtrade.md) |
 | v2.104 | 0x9e8b 首仓跟随策略：单独的本地模拟盘实例，默认不启用；不改框架、现有配置和 `s03ft/live.py` | [0x9e8b 首仓跟随](docs/FOLLOW_0X9E8B.md) |
+| v2.105 | 0x9e8b 首仓跟随的回测：重放他的历史真实成交，先核对能否重现原检验，再跑框架版并逐笔对照；不改交易规则 | [回测](docs/FOLLOW_0X9E8B.md#回测v2105) |
 | v2.83–v2.84 | 第三步临场下单：模拟盘实测验收（要等前面各步启用后由你安排）、真钱试点（未开发，等关卡 3 由你决定） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
