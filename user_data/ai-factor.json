@@ -1,0 +1,22 @@
+{
+  "_说明": "v2.106：AI 因子交易员的附加配置，叠加在 config-sim-okx.json 上，只用于本地模拟盘，见 docs/AI_FACTOR.md。风险数值为用户设定（2027-01-01 采纳推荐值）：单笔 0.5%、总在险 3%、最多 5 笔、最长持有 30 天",
+  "strategy": "AgentFactor",
+  "bot_name": "s03-sim-ai-factor",
+  "db_url": "sqlite:///user_data/tradesv3.ai-factor.dryrun.sqlite",
+  "fw_limits": {
+    "risk_per_trade": 0.005,
+    "max_open_risk": 0.03,
+    "max_hold_days": 30,
+    "max_positions": {"crypto": 5}
+  },
+  "pairlists": [
+    {
+      "method": "RemotePairList",
+      "mode": "whitelist",
+      "pairlist_url": "file:///user_data/pairs/ai-factor.json",
+      "number_assets": 0,
+      "refresh_period": 15,
+      "keep_pairlist_on_failure": true
+    }
+  ]
+}

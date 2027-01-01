@@ -27,3 +27,7 @@ research/results/trades/
 # 研究脚本的数据校验和缓存（程序生成）
 research/.data_sha256_cache.json
 user_data/pairs/
+# 0x9e8b 跟随：他的成交、信号记录和回测结果（程序生成）
+user_data/follow_0x9e8b/
+# AI 因子交易员：每天的决定、登记和结果（程序生成）
+user_data/ai_factor/

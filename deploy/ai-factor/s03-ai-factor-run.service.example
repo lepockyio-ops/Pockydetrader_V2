@@ -1,0 +1,18 @@
+# 每天一次：算因子表、问 LLM 3 次、写当天的决定（v2.106）。由 s03-ai-factor-run.timer 触发，见 docs/AI_FACTOR.md。
+# 把 CHANGE_ME 换成运行 Hermes 的账号（和 s03-ai-factor.service 相同）。Hermes 要读自己的主目录，所以这里不用 ProtectHome。
+[Unit]
+Description=S03 AI factor trader daily decision (no orders)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=CHANGE_ME
+Group=CHANGE_ME
+WorkingDirectory=/srv/s03-ai-factor
+EnvironmentFile=-/etc/s03/hermes.env
+ExecStart=/opt/s03/venv/bin/python -m s03ft.cli ai run
+TimeoutStartSec=5400
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+UMask=0027

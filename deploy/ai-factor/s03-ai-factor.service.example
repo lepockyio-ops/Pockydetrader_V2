@@ -1,0 +1,32 @@
+# AI 因子交易员的本地模拟盘（v2.106）。只由你手动安装和启用，见 docs/AI_FACTOR.md。
+# 用单独克隆的目录 /srv/s03-ai-factor，不使用主程序目录，也不需要任何交易所密钥。把 CHANGE_ME 换成运行 Hermes 的账号。
+[Unit]
+Description=S03 AI factor trader (local simulation only, manual activation)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=CHANGE_ME
+Group=CHANGE_ME
+WorkingDirectory=/srv/s03-ai-factor
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/opt/s03/venv/bin:/usr/bin:/bin
+ExecStart=/opt/s03/venv/bin/python -m s03ft.cli sim dryrun --exchange okx -c user_data/ai-factor.json --strategy AgentFactor
+Restart=always
+RestartSec=30
+ReadWritePaths=/srv/s03-ai-factor/user_data
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
