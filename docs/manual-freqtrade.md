@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.105 开发版 · 含 v2.83 离线证据采集（基于 Fool v2.53））
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · Learner v2.106 开发版 · 含 v2.83 离线证据采集（基于 Fool v2.53））
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -217,6 +217,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.103 开发版 | 全量审核后的修复之三（用户决定 2026-12-25）：①EQN 新闻轮询遇到写盘失败或没想到的错误时不再永久停下，没处理完的那一批下一轮重新取，WebSocket 和轮询同时写事件文件时加锁；②`testnet reconcile` 把张数乘合约面值再和数据库比，OKX 的止损单按 `ordType=conditional` 查，Binance 不指定交易对也能查挂单（以前会误报数量不一致、没有止损或直接报错）；③影子账本的限价挂单跳空时也按限价成交，以前按开盘价，跳空到止损附近或越过止损时会算出 −34R 甚至负无穷；**这一条改了 `s03ft/live.py`，正在跑的影子窗口要先用旧版结算再升级**；④没有上线时间的美股永续用首个有效 K 线算上线满几天（以前从不进池）；⑤`usdata` 分页遇到一段空档会继续往后取；⑥机构周报的点位按完整的数核对，不再是子串；⑦MCPT 失败的那次打乱回测在续跑时会重跑；⑧OpenClaw 版研究 agent 的白名单补上手册里已有的 `prevalidate`、`entry-signal`、`portfolio-verify`，另删几处没用到的变量 |
 | v2.104 开发版 | 0x9e8b 首仓跟随（用户决定 2026-12-31）：新策略 `Follow0x9e8b` 和信号模块 `fw_follow.py`，只读 Hyperliquid 公开成交，只能用本地模拟盘运行。附加配置 `user_data/follow-0x9e8b.json`（独立数据库和 bot_name，交易对随他的持仓变化，商品等默认排除的品种只在这里放开），止损 20%，风险额度由用户填写。服务模板 `deploy/follow/` 不自动安装。不改框架文件、现有配置和 `s03ft/live.py`。见 [0x9e8b 首仓跟随](FOLLOW_0X9E8B.md) |
 | v2.105 开发版 | 0x9e8b 首仓跟随的回测（用户要求 2026-12-31）：新命令 `s03ft follow data / backtest`（`s03ft/follow.py`）下载他的公开历史成交和行情，按原规则重算核对（84 笔、+0.20%），再用同一个策略跑 freqtrade 回测并逐笔对照。`Follow0x9e8b` 新增回测模式：重放 `user_data/follow_0x9e8b/fills.jsonl.gz`，信号只用触发时刻及以前的成交，不联网；模拟盘的规则、参数和行为不变。12-24 以后的成交不读，留给模拟盘判断。`sim.snapshot` 新增可选的逐对停顿，`sim data` 行为不变。不改框架文件、现有配置和 `s03ft/live.py`。见 [回测](FOLLOW_0X9E8B.md#回测v2105) |
+| v2.106 开发版 | AI 因子交易员（用户决定 2027-01-01，5 点按推荐）：新命令 `s03ft ai check / run / register / report`（`s03ft/ai.py`、`s03ft/ai_eval.py`），每天日线收盘后取 OKX 公开行情，对成交额前 30 的加密永续算因子表，经没有工具的新角色 `s03-factor-trader` 问 LLM 3 次，2 票以上才执行。新策略 `AgentFactor` 按决定开平仓，单笔 0.5%、总在险 3%、最多 5 笔、最长 30 天（用户设定，附加配置 `user_data/ai-factor.json`，独立数据库和 bot_name）；止损 5% 到 20%（示例值）只在这个策略里放宽。登记后冻结规则、代码和模型名，满 12 周只判断一次。服务模板 `deploy/ai-factor/` 不自动安装。`s03-hermes-wake` 只新增一个角色；不改框架文件、现有配置和 `s03ft/live.py`。见 [AI 因子交易员](AI_FACTOR.md) |
 
 ## 来源
 

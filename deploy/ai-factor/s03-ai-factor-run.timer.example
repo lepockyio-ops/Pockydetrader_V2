@@ -1,0 +1,12 @@
+# 日线 00:00 UTC 收盘后运行；当天已有决定时后两次直接退出，没有成功时等于重试。时间为示例值，避开现有的定时任务。
+[Unit]
+Description=S03 AI factor trader daily decision
+
+[Timer]
+OnCalendar=*-*-* 00:50:00 UTC
+OnCalendar=*-*-* 01:20:00 UTC
+OnCalendar=*-*-* 01:50:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target
