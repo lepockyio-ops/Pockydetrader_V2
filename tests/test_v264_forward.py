@@ -245,6 +245,17 @@ def test_snapshot_refusals(env, case, msg):
 
 
 # ------------------------------------------------------------------ 调用记录
+def test_model_is_optional_and_then_only_recorded(env):
+    """v2.107：模型由 agent 自己选。不登记模型时换模型照常计入，提示词版本仍然核对。"""
+    cfg = config()
+    del cfg["model"]
+    register(env, cfg)
+    wake(env)
+    decide("w1", "A", "long", model="model-1")
+    decide("w1", "B", "long", model="model-2")
+    assert [record("w1", g, i)["status"] for i, g in enumerate("AB")] == ["ok", "ok"]
+
+
 def test_failed_group_does_not_block_others_and_wake_is_incomplete(env):
     register(env)
     wake(env)

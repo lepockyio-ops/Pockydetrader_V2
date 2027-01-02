@@ -39,7 +39,7 @@
     defaults: {
       sandbox: { mode: "off" },
       skills: [],                                   // 默认不给任何技能；每个 agent 单独列出
-      subagents: { model: "<便宜的模型 id>", runTimeoutSeconds: 1800, maxConcurrent: 4 },
+      subagents: { runTimeoutSeconds: 1800, maxConcurrent: 4 },
     },
     entries: {
       // 运维：全部操作经 s03ft；不需要读文件（s03ft 输出已包含所需数据），所以连 read 也关掉
@@ -76,7 +76,7 @@
           sandbox: { tools: { alsoAllow: ["vibe-trading__*"] } },
           deny: ["process", "browser", "gateway", "message"],
         },
-        subagents: { model: "<便宜的模型 id>", allowAgents: ["s03-research"] },   // allowAgents 取值格式（核对）
+        subagents: { allowAgents: ["s03-research"] },   // allowAgents 取值格式（核对）
       },
       // 复盘：读 inbox 副本、写周报草稿；可派生子 agent；不执行命令
       "s03-review": {
@@ -88,7 +88,7 @@
           allow: ["read", "write", "sessions_spawn", "message"],
           deny: ["vibe-trading__*", "exec", "process", "edit", "apply_patch", "browser", "gateway"],
         },
-        subagents: { model: "<便宜的模型 id>", allowAgents: ["s03-review"] },
+        subagents: { allowAgents: ["s03-review"] },
       },
     },
   },

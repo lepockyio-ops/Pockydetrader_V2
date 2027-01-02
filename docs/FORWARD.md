@@ -33,7 +33,6 @@
   "format": "feather",
   "funding_tf": "8h",
   "mark_tf": "8h",
-  "model": "<观察员使用的模型名>",
   "prompt_version": "s03-observer-v2.60",
   "periods": {
     "observe": {"start": "2027-01-04T00:00:00Z", "end": "2027-03-01T00:00:00Z"},
@@ -57,7 +56,8 @@ s03ft forward register --config abc_2027q1.json
 |---|---|
 | `research_pairs` / `confirm_pairs` | 研究币全程唤醒；确认币只在确认期和留出期唤醒，观察期的报告不含它们。两组不能重叠 |
 | `tf` | 快照周期，必须含 `15m`（离线模拟和观察员时效都按 15m） |
-| `model` / `prompt_version` | 判断里的模型名和提示词版本与这里不同时，这次调用记为 `mismatch`，不进入统计 |
+| `prompt_version` | 判断里的提示词版本与这里不同时，这次调用记为 `mismatch`，不进入统计 |
+| `model`（可省，v2.107） | 模型由 agent 自己选，建议不写：只记在每次判断里，不核对。写了就会核对，agent 换模型后的调用都记为 `mismatch`。v2.106 及以前必须写，已经登记的实验照登记时的内容执行，不能改 |
 | `periods` | 观察期、确认期、留出期，必须在登记之后，按顺序且不重叠 |
 | `wake_times_utc` | 每天唤醒时刻。不在某个时刻之后 30 分钟内的唤醒会被拒绝，防止事后挑时间 |
 | `costs.fee_pct` | 每边手续费，占成交额的百分比 |

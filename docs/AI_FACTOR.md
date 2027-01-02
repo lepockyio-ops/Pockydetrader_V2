@@ -32,7 +32,8 @@
 
 LLM 可能记得过去的行情，所以**历史回测不能当证据**，只用来查代码。只算登记之后新产生的行情。
 
-- 开始前登记一次，同时冻结规则、代码、角色说明和模型名称。之后任何一个文件变了，每天的决定自动停止。
+- 开始前登记一次，同时冻结规则、代码和角色说明。之后任何一个文件变了，每天的决定自动停止。
+- 用什么模型由 agent 自己决定，框架不指定（用户决定 2027-01-02）。每次回答都自动记下实际用的模型，`report` 列出各用了几次。中途换模型不停止、不重新计时：决定都在行情发生之前做出，换模型不会让结果变成事后诸葛。这时检验的是“这个 agent 连同它自己选的模型”，不是某一个模型。
 - 满 12 周（84 天）再过 7 天后，只判断一次。在那之前 `report` 只显示次数，不显示盈亏。
 - 两条都满足才算通过：
   1. **赚钱**：这 12 周里开的单，扣掉手续费和资金费率后合计为正。到期还没平的按到期时的价格算。
@@ -83,10 +84,10 @@ sudo systemctl stop s03-ai-factor
 sudo -u <账号> mkdir -p user_data/ai_factor/trial
 sudo -u <账号> sh -c 'mv user_data/tradesv3.ai-factor.dryrun.sqlite* user_data/ai_factor/trial/'
 sudo systemctl start s03-ai-factor
-sudo -u <账号> /opt/s03/venv/bin/python -m s03ft.cli ai register --start 2027-01-20 --model "<模型的完整名称和版本>"
+sudo -u <账号> /opt/s03/venv/bin/python -m s03ft.cli ai register --start 2027-01-20
 ```
 
-`--start` 是开始日期（UTC，例子里的日期要改），必须在以后，只能登记一次。**测试期间不要换 Hermes 的模型**，程序看不到模型有没有换；换了就要在新目录重新登记、重新计时。
+`--start` 是开始日期（UTC，例子里的日期要改），必须在以后，只能登记一次。实际用的模型从 Hermes 的会话记录里查，也写进 `~/.local/state/s03/hermes-models.jsonl`；查不到时记为“未知”，不影响决定。
 
 **随时查看进度**：`s03ft ai report`（在这个目录里运行 `python -m s03ft.cli ai report`）。
 

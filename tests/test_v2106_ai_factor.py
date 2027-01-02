@@ -58,11 +58,14 @@ def home(tmp_path, tab, monkeypatch):
     return tmp_path
 
 
+USED = {"main": ["big"], "sub": ["small"]}
+
+
 def answer(body, opens=(("C01", "long", 0.5, 10),), closes=(), score=None):
     s = {r["coin"]: r["total"] - 50 for r in body["coins"]}
     s |= {c: 40 if d == "long" else -40 for c, d, _, _ in opens} | (score or {})
     return {"wake_id": body["wake_id"], "market": "震荡", "scores": s, "close": [{"coin": c, "reason": "理由失效"} for c in closes],
-            "open": [{"coin": c, "side": d, "size": z, "stop_pct": p, "reason": "低波动且接近高点"} for c, d, z, p in opens]}
+            "open": [{"coin": c, "side": d, "size": z, "stop_pct": p, "reason": "低波动且接近高点"} for c, d, z, p in opens]}, USED
 
 
 # ---------------------------------------------------------------- 因子表
@@ -160,6 +163,7 @@ def test_run_writes_once(home):
     assert seen[0] != seen[1] and sorted(seen[0]) == sorted(seen[1])                               # 每次顺序不同
     d = json.loads((home / "user_data/ai_factor/days/2027-01-05.json").read_text("utf-8"))
     assert d["trial"] and d["until"] == (DAY + timedelta(minutes=180)).isoformat() and d["input_sha256"] == ai.sha(d["input"]) and len(d["votes"]) == 3
+    assert [v["models"] for v in d["votes"]] == [USED] * 3
     assert json.loads((home / "user_data/pairs/ai-factor.json").read_text())["pairs"] == ["BTC/USDT:USDT", "C01/USDT:USDT"]
     assert ai.cmd_run(home, AT, lambda *a: pytest.fail("不能再问"))["status"] == "exists"
 
@@ -187,11 +191,11 @@ def test_run_refuses_outside_the_window(home):
 
 def test_register_freezes_rules(home):
     with pytest.raises(RuntimeError, match="以后"):
-        ai.cmd_register(home, "2027-01-04", "m", AT)
-    r = ai.cmd_register(home, "2027-01-05", "model-x", DAY - timedelta(hours=1))
+        ai.cmd_register(home, "2027-01-04", AT)
+    r = ai.cmd_register(home, "2027-01-05", DAY - timedelta(hours=1))
     assert r["end"] == "2027-03-30" and E.report(home, DAY)["progress"]["total_days"] == 84
     with pytest.raises(RuntimeError, match="已经登记"):
-        ai.cmd_register(home, "2027-02-01", "m", AT)
+        ai.cmd_register(home, "2027-02-01", AT)
     assert ai.cmd_run(home, AT, lambda h, b: answer(b))["status"] == "ok"
     f = home / "user_data/ai-factor-rules.json"
     f.write_text(f.read_text("utf-8").replace('"weeks": 12', '"weeks": 2'), "utf-8")
@@ -205,11 +209,12 @@ def test_ask_goes_through_the_wake_script_without_tools(home, tmp_path):
     fake.write_text(f"#!{sys.executable}\nimport json,sys\nq=sys.stdin.read()\nopen({str(tmp_path / 'seen')!r},'w').write(json.dumps([sys.argv,q]))\n"
                     "print(json.dumps({'wake_id': 'w1', 'ok': 1}))\n")
     fake.chmod(0o755)
-    env = {"S03_HERMES_BIN": str(fake), "S03_ROLES_DIR": "/nonexistent", "S03_HERMES_WORKDIR": "/nonexistent"}        # 像 hermes.env 那样指向别处
+    env = {"S03_HERMES_BIN": str(fake), "S03_ROLES_DIR": "/nonexistent", "S03_HERMES_WORKDIR": "/nonexistent",
+           "S03_HERMES_MODELS": str(tmp_path / "models.jsonl"), "HERMES_HOME": str(tmp_path)}        # 像 hermes.env 那样指向别处
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
     try:
-        assert ai.ask(home, {"mode": "daily", "wake_id": "w1", "coins": ["测试币"]}) == {"wake_id": "w1", "ok": 1}
+        assert ai.ask(home, {"mode": "daily", "wake_id": "w1", "coins": ["测试币"]}) == ({"wake_id": "w1", "ok": 1}, None)          # 查不到模型不影响回答
         with pytest.raises(ValueError):
             ai.ask(home, {"mode": "other", "wake_id": "w1"})
     finally:
@@ -217,6 +222,11 @@ def test_ask_goes_through_the_wake_script_without_tools(home, tmp_path):
             os.environ.pop(k) if v is None else os.environ.update({k: v})
     argv, q = json.loads((tmp_path / "seen").read_text())
     assert argv[argv.index("--toolsets") + 1] == "delegation" and "测试币" in q and "中长线波段交易员" in q
+
+
+def test_models_come_from_the_subagent_first():
+    day = lambda *m: {"votes": [{"ok": True, "models": x} for x in m] + [{"ok": False}]}  # noqa: E731
+    assert E.models([day(USED, None), day({"main": ["big"], "sub": []}, USED)]) == {"small": 2, "未知": 1, "big": 1}
 
 
 # ---------------------------------------------------------------- 模拟盘的持仓
@@ -253,7 +263,7 @@ def test_book_shows_positions_reasons_and_recent_results(home, db):
 
 
 # ---------------------------------------------------------------- 判断
-REG = {"start": "2027-01-05", "end": "2027-03-30", "model": "m", "rules": RULES, "files": {}}
+REG = {"start": "2027-01-05", "end": "2027-03-30", "rules": RULES, "files": {}}
 
 
 def sim(llm, factor, n=84, seed=1):
@@ -302,12 +312,13 @@ def test_open_trades_are_valued_at_the_end():
 
 def test_report_hides_profit_until_the_end_and_judges_once(home, db, monkeypatch):
     assert E.report(home, AT)["status"] == "unregistered"
-    ai.cmd_register(home, "2027-01-05", "m", DAY - timedelta(hours=1))
+    ai.cmd_register(home, "2027-01-05", DAY - timedelta(hours=1))
     for i in range(3):
         ai.cmd_run(home, AT + timedelta(days=i), lambda h, b: answer(b))
     db([{"id": "ai-20270105-C01-L", "open": 100.0, "pnl": 12.0}, {"id": "ai-20270101-C02-L", "open": 100.0, "pnl": 50.0}])
     r = E.report(home, DAY + timedelta(days=2, hours=3))
     g = r["progress"]
+    assert g["models"] == {"small": 9} and "small 9 次" in E.text(r)
     assert (g["passed_days"], g["valid_days"], g["trades"], g["agreement"], g["open_decisions"]) == (3, 3, 1, 1.0, 3)   # 登记前的不算
     assert "盈亏" in E.text(r) and "12.0" not in json.dumps(r) and not (home / "user_data/ai_factor/result.json").exists()
     assert E.report(home, datetime(2027, 4, 5, tzinfo=UTC))["status"] == "running"
@@ -404,5 +415,5 @@ def test_config_matches_what_the_user_approved():
 def test_cli_registers_ai():
     from s03ft.cli import build_parser
 
-    a = build_parser().parse_args(["ai", "register", "--start", "2027-02-01", "--model", "m"])
+    a = build_parser().parse_args(["ai", "register", "--start", "2027-02-01"])
     assert a.sub == "register" and callable(a.fn)

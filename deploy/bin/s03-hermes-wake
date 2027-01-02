@@ -19,6 +19,10 @@
 import os
 import json
 import re
+import contextlib
+import datetime
+import pathlib
+import sqlite3
 import uuid
 import shutil
 import subprocess
@@ -91,6 +95,49 @@ def hermes_bin(env: dict) -> str:
 def hermes_cmd(env: dict, *args: str) -> list[str]:
     profile = env.get("S03_HERMES_PROFILE", "").strip()      # v2.44：默认用你现有的 agent，不另建 profile
     return [hermes_bin(env), *(("-p", profile) if profile else ()), *args]
+
+
+def models_used(stderr: str, env: dict) -> dict | None:
+    """v2.107：这次唤醒实际用了哪些模型。框架不指定模型，由 agent 自己选，这里只记录。
+    hermes -Q 在标准错误里给出 session_id；从它的会话库（只读，只取编号和模型名）查主 agent 和它派出的子 agent。查不到返回 None。"""
+    sid = re.findall(r"^session_id: (\S+)\s*$", stderr or "", re.M)
+    home = env.get("HERMES_HOME", "").strip() or os.path.join(env.get("HOME", ""), ".hermes")
+    profile = env.get("S03_HERMES_PROFILE", "").strip()
+    path = os.path.join(home, *(("profiles", profile) if profile and profile != "default" else ()), "state.db")
+    if not sid or not os.path.isfile(path):
+        return None
+    tree = ("WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT s.id FROM sessions s JOIN t ON s.parent_session_id = t.id) "
+            "SELECT t.id, {0} FROM t JOIN {1} WHERE {0} IS NOT NULL AND {0} != '' ORDER BY 2")
+    try:
+        with contextlib.closing(sqlite3.connect(pathlib.Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            rows = db.execute(tree.format("s.model", "sessions s ON s.id = t.id"), (sid[-1],)).fetchall()
+            try:                                             # 中途换过备用模型时，这张表比 sessions.model 准；旧版 Hermes 没有
+                used = db.execute(tree.format("u.model", "session_model_usage u ON u.session_id = t.id AND u.api_call_count > 0 AND u.task = ''"),
+                                  (sid[-1],)).fetchall()
+            except sqlite3.Error:
+                used = []
+    except sqlite3.Error:
+        return None
+    known = {i for i, _ in used}
+    rows = used + [r for r in rows if r[0] not in known]
+    out = {"main": sorted({m for i, m in rows if i == sid[-1]}), "sub": sorted({m for i, m in rows if i != sid[-1]})}
+    return out if rows else None
+
+
+def log_models(role: str, mode: str, models: dict | None, env: dict) -> None:
+    """打印到标准错误（进 journal，s03ft ai 从这里读），并追加到记录文件。写不进去不影响唤醒。"""
+    print("models: " + json.dumps(models, ensure_ascii=False), file=sys.stderr)
+    home = env.get("HOME", "")
+    path = env.get("S03_HERMES_MODELS", "").strip() or (os.path.join(home, ".local/state/s03/hermes-models.jsonl") if home else "")
+    if not path:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "role": role, "mode": mode,
+                                "models": models}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def main(argv=None, env=None, run=subprocess.run, stdin=None) -> int:
@@ -190,6 +237,7 @@ def main(argv=None, env=None, run=subprocess.run, stdin=None) -> int:
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"hermes 未运行完成：{type(e).__name__}")
         return 1
+    log_models(role, argv[1] if planner else "", models_used(r.stderr, env), env)
     out = (r.stdout or "").strip()
     if observer:
         if r.returncode:

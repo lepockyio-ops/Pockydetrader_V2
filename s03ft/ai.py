@@ -2,7 +2,7 @@
 
   s03ft ai check                         只读：取公开行情，打印今天的因子表；不问 LLM，不写文件
   s03ft ai run                           每天日线收盘后：因子表 → 问 LLM 3 次 → 取多数 → 写当天的决定
-  s03ft ai register --start 日期 --model 模型名   登记正式测试（只能一次），之后规则和代码不能改
+  s03ft ai register --start 日期         登记正式测试（只能一次），之后规则和代码不能改
   s03ft ai report                        进度；满期后给出唯一一次判断
 
 本模块只读公开行情，不下单。决定写进 user_data/ai_factor/days/<日期>.json，由模拟盘策略 AgentFactor 读取，
@@ -320,8 +320,9 @@ def merge(votes: list[dict], day: str, rules: dict) -> dict:
     return {"scores": scores, "open": out, "close": [{"coin": c, "pair": f"{c}/USDT:USDT", "reasons": r} for c, r in sorted(closes.items()) if len(r) >= need]}
 
 
-def ask(home: Path, body: dict) -> dict:
-    """问一次 LLM。默认经 Hermes（只开 delegation，没有命令工具）；S03_AI_WAKE 可换成任何从标准输入读 JSON、输出 JSON 的程序。"""
+def ask(home: Path, body: dict) -> tuple[dict, dict | None]:
+    """问一次 LLM，返回 (回答, 实际用的模型)。用什么模型由 agent 自己决定，这里只记录，查不到为 None。
+    默认经 Hermes（只开 delegation，没有命令工具）；S03_AI_WAKE 可换成任何从标准输入读 JSON、输出 JSON 的程序。"""
     # 固定用本目录的角色说明（登记时冻结的那份），不受 hermes.env 里的目录影响
     env = {**os.environ, "S03_ROLES_DIR": str(home / "deploy" / "hermes" / "roles"), "S03_HERMES_WORKDIR": str(home / "deploy" / "hermes"), "S03_HERMES_TIMEOUT_S": "1200"}
     wake = env.get("S03_AI_WAKE", "").strip() or str(home / "deploy" / "bin" / "s03-hermes-wake")
@@ -330,7 +331,8 @@ def ask(home: Path, body: dict) -> dict:
     lines = (r.stdout or "").strip().splitlines()
     if r.returncode or not lines:
         raise ValueError(f"LLM 没有返回有效结果（退出码 {r.returncode}）：{' '.join(lines[-1:])[:200]}")
-    return json.loads(lines[-1])
+    used = re.findall(r"^models: (.+)$", r.stderr or "", re.M)
+    return json.loads(lines[-1]), json.loads(used[-1]) if used else None
 
 
 def prompt_body(t: dict, held: list, done: list, rules: dict, as_of: datetime) -> dict:
@@ -372,10 +374,10 @@ def cmd_run(home: Path, now: datetime | None = None, asker=ask) -> dict:
         rows = list(body["coins"])
         random.Random(wake).shuffle(rows)                         # 每次打乱币的先后，避免偏向排在前面的
         try:
-            raw = asker(home, {**body, "wake_id": wake, "coins": rows})
+            raw, models = asker(home, {**body, "wake_id": wake, "coins": rows})
             v = check_vote(raw, wake, coins, {h["coin"]: h for h in held}, rules)
             good.append(v)
-            votes.append({"ok": True, **v})
+            votes.append({"ok": True, "models": models, **v})
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             votes.append({"ok": False, "error": str(e)[:300]})
         print(f"第 {i + 1} 次：{'有效' if votes[-1]['ok'] else votes[-1]['error']}", file=sys.stderr)
@@ -388,7 +390,7 @@ def cmd_run(home: Path, now: datetime | None = None, asker=ask) -> dict:
     if clock() >= end:
         raise RuntimeError("问完时已过有效时间，今天不做")
     trial = reg is None or not reg["start"] <= day < reg["end"]
-    out = {"day": day, "as_of": as_of.isoformat(), "until": end.isoformat(), "created": clock().isoformat(), "trial": trial, "model": (reg or {}).get("model"), "register_sha256": sha(reg) if reg else None,
+    out = {"day": day, "as_of": as_of.isoformat(), "until": end.isoformat(), "created": clock().isoformat(), "trial": trial, "register_sha256": sha(reg) if reg else None,
            "input_sha256": sha(body), "input": body, "pool": t["pool"], "no_data": t["no_data"], "votes": votes, **merge(good, day, rules)}
     keep = sorted({"BTC/USDT:USDT", *(o["pair"] for o in out["open"]), *(f"{c}/USDT:USDT" for c in open_now)})
     write_json(p.pairs, {"pairs": keep})
@@ -396,20 +398,18 @@ def cmd_run(home: Path, now: datetime | None = None, asker=ask) -> dict:
     return {"ok": True, "day": day, "status": "trial" if trial else "ok", "valid_votes": len(good), "open": out["open"], "close": out["close"]}
 
 
-def cmd_register(home: Path, start: str, model: str, now: datetime | None = None) -> dict:
+def cmd_register(home: Path, start: str, now: datetime | None = None) -> dict:
     p, now = Paths(home), now or datetime.now(UTC)
     if p.register.exists():
-        raise RuntimeError(f"已经登记过：{p.register}。换规则、模型或代码要在新目录作为新实验登记")
+        raise RuntimeError(f"已经登记过：{p.register}。换规则或代码要在新目录作为新实验登记")
     s = datetime.strptime(start, "%Y-%m-%d").replace(tzinfo=UTC)
     if s <= now:
         raise RuntimeError("开始日期必须是以后的日期（UTC），不能补登记")
-    if not model.strip():
-        raise RuntimeError("要写明模型的完整名称和版本")
     rules = p.rules()
-    reg = {"start": start, "end": (s + timedelta(weeks=rules["judge"]["weeks"])).strftime("%Y-%m-%d"), "model": model.strip(), "registered": now.isoformat(),
+    reg = {"start": start, "end": (s + timedelta(weeks=rules["judge"]["weeks"])).strftime("%Y-%m-%d"), "registered": now.isoformat(),
            "rules": rules, "files": frozen(home)}
     write_json(p.register, reg, new=True)
-    return {"ok": True, **{k: reg[k] for k in ("start", "end", "model")}, "file": str(p.register)}
+    return {"ok": True, **{k: reg[k] for k in ("start", "end")}, "file": str(p.register)}
 
 
 def cmd_check(home: Path, now: datetime | None = None) -> dict:
@@ -444,11 +444,11 @@ def cmd_ai(a, home: Path, emit) -> int:
             return emit(r, a.json, "\n".join([f"{r['day']}{'（试运行，不计入正式测试）' if r['status'] == 'trial' else ''}：有效回答 {r['valid_votes']} 次，开仓 {len(r['open'])} 个，"
                                               f"平仓 {[c['coin'] for c in r['close']] or '无'}", *map(say, r["open"])]))
         if a.sub == "register":
-            if not a.start or not a.model:
-                print("要写 --start 和 --model", file=sys.stderr)
+            if not a.start:
+                print("要写 --start", file=sys.stderr)
                 return 2
-            r = cmd_register(home, a.start, a.model)
-            return emit(r, a.json, f"已登记：{r['start']} 至 {r['end']}（UTC），模型 {r['model']}。之后不要改规则、代码和模型")
+            r = cmd_register(home, a.start)
+            return emit(r, a.json, f"已登记：{r['start']} 至 {r['end']}（UTC）。之后不要改规则和代码")
         from s03ft import ai_eval
 
         r = ai_eval.report(home)
@@ -464,6 +464,5 @@ def add_parser(sub, emit) -> None:
     p = sub.add_parser("ai", help="AI 因子交易员：每天按因子表和交易风格由 LLM 决定（只用于本地模拟盘，不下单）")
     p.add_argument("sub", choices=["check", "run", "register", "report"])
     p.add_argument("--start", help="register：开始日期（UTC，YYYY-MM-DD）")
-    p.add_argument("--model", help="register：LLM 的完整名称和版本")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=lambda a: cmd_ai(a, HOME, emit))
