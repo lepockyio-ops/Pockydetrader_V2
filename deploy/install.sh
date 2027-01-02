@@ -318,6 +318,8 @@ else
   # v2.97：临场单自动回退与锁定。只放示例和定时器，不创建 guard.json（由你写），不启用定时器
   install -m 0644 "$SRC/deploy/agent-live/guard.example.json" "$R/etc/s03/agent-live/guard.example.json"
   sub "$H/systemd/s03-live-guard.service" "$SD/s03-live-guard.service"; install -m 0644 "$H/systemd/s03-live-guard.timer" "$SD/"
+  # v2.108：第 3 步把已有的 *.env 都收紧成只有 root 能读；这几个不含密钥，体检以 agent 账号读它们，重装后要恢复，否则临场交易员开不了
+  chmod 0644 "$E/forward.env" "$E/plan.env" "$E/live.env" "$E/thesis.env"; chmod 0640 "$E/reports.env"
   fake || systemctl daemon-reload
 fi
 

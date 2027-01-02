@@ -424,6 +424,13 @@ def test_install_opens_modules_by_default(tmp_path):
     assert (fr / E / "agent-level").read_text().strip() == "0" and not (fr / "srv/s03-follow").exists()
     s = subprocess.run([sys.executable, str(fr / "usr/local/sbin/s03-modules"), "status", "--prefix", str(fr)], capture_output=True, text=True)
     assert s.returncode == 0 and "0x9e8b 跟随（follow）：已关闭" in s.stdout
+    # v2.108：重装（升级）后 agent 账号还读得到这几个不含密钥的文件；以前变成 0600，临场交易员的体检不通过
+    r = subprocess.run(["bash", str(ROOT / "deploy/install.sh"), "--prefix", str(fr)], capture_output=True, text=True,
+                       env={**os.environ, "SUDO_USER": "pocky"})
+    assert r.returncode == 0, r.stderr[-2000:]
+    mode = {f.name: f.stat().st_mode & 0o777 for f in (fr / E).glob("*.env")}
+    assert {mode[f"{n}.env"] for n in ("plan", "live", "forward", "thesis", "hermes")} == {0o644} and mode["reports.env"] == 0o640
+    assert {mode[f"{n}.env"] for n in ("ft-trader", "ft-monitor", "heartbeat", "openclaw-gate")} == {0o600}
 
 
 def test_agents_cannot_switch_modules():
