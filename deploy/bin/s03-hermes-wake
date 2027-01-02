@@ -237,7 +237,7 @@ def main(argv=None, env=None, run=subprocess.run, stdin=None) -> int:
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"hermes 未运行完成：{type(e).__name__}")
         return 1
-    log_models(role, argv[1] if planner else "", models_used(r.stderr, env), env)
+    log_models(role, argv[1] if planner else "", models_used(getattr(r, "stderr", ""), env), env)
     out = (r.stdout or "").strip()
     if observer:
         if r.returncode:

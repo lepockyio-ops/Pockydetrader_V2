@@ -13,7 +13,7 @@ v2.77–v2.78 只做准备，**不下单，也没有任何下单接口**。交�
 | 只读查询与影子账本 | `s03ft live bounds|scan|record|update|positions|report`（`s03ft/live.py`） | 见下表 |
 | 唤醒脚本 | `/usr/local/lib/s03/s03-hermes-live scan` | 定时器每 15 分钟（示例值）跑一次，到期才唤醒交易员 |
 | 交易员角色 | `deploy/hermes/roles/s03-live-trader.md` | 没有工具，只返回一个 JSON |
-| 定时器 | `s03-wake-live.timer` | install.sh 只安装，不启用 |
+| 定时器 | `s03-wake-live.timer` | v2.107 起默认启用（影子模式，体检通过才启用），见 [MODULES](MODULES.md) |
 | 影子账本 | `/var/lib/s03-live/shadow.sqlite`（`S03_LIVE_DB`） | 唤醒、决定（含拒绝原因）、纸面持仓 |
 
 | 命令 | 作用 |
@@ -55,6 +55,8 @@ v2.77–v2.78 只做准备，**不下单，也没有任何下单接口**。交�
 - v2.90 之前结算的持仓没有这张表的记录，`live report` 单独列在 `closed_before_v290`，不合并统计。**口径变了，只用于升级后新登记的窗口**；升级前先结算旧窗口。
 
 ## 启用步骤（你在服务器上操作）
+
+> v2.107 起这些步骤由 `sudo s03-modules on live` 代做（安装时默认运行）：没有边界文件和档位文件时按影子模式生成，体检通过才启用定时器，已有的不改。下面是手动做法。
 
 1. `sudo bash deploy/install.sh`（已装过就重装一次）：装好脚本、角色、定时器和 `/etc/s03/agent-live/bounds.example.json`，不创建档位文件和边界文件。
 2. 复制示例写边界文件，示例里的数值全部是**示例值**，按你的判断改：

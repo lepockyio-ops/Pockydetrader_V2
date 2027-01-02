@@ -73,10 +73,10 @@ s03ft forward register --config abc_2027q1.json
 
 ## 运行
 
-安装后有 `s03-hermes-forward` 和 `s03-wake-forward.timer`，**只安装不启用**。登记实验后，在 `/etc/s03/forward.env` 填实验名和行情目录，再由你启用：
+安装后有 `s03-hermes-forward` 和 `s03-wake-forward.timer`，没登记实验时不启用。登记实验后，在 `/etc/s03/forward.env` 填实验名和行情目录，再由你打开（v2.107）：
 
 ```bash
-sudo systemctl enable --now s03-wake-forward.timer
+sudo s03-modules on research
 ```
 
 定时器的 `OnCalendar` 要和登记的 `wake_times_utc` 一致（模板是 00:01 和 12:01 UTC，示例值）。

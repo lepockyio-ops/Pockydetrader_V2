@@ -1,7 +1,7 @@
 # 第二步：全权运营（v2.66–v2.71 开发版）
 
 agent 在你写的**边界文件**里运营默认 bot：从候选池里选交易对、在区间内调风险系数、从你列出的取值里换参数、启用你登记过的策略，并在默认策略、交易计划和临场单（v2.96，可选）之间分配风险份额。回撤或异常时自动退回你确认的配置并锁定第二步（v2.70）。
-只能用于本地模拟盘，或在边界文件里授权的那一个官方模拟盘。**默认关闭**：档位不是 2、边界文件不存在或 `enabled` 为 `false` 时，代理拒绝一切第二步变更。
+只能用于本地模拟盘，或在边界文件里授权的那一个官方模拟盘。**v2.107 起默认在 2027-03-01 自动开启**（8 周实测期间保持关闭，见 [MODULES](MODULES.md)），在那之前和关掉以后：档位不是 2、边界文件不存在或 `enabled` 为 `false` 时，代理拒绝一切第二步变更。
 
 本页数值都是**示例值**，不是建议；边界里的每个数由你填写，代码不预设。
 
@@ -23,7 +23,7 @@ agent 在你写的**边界文件**里运营默认 bot：从候选池里选交易
 
 ## 边界文件
 
-安装不会放置这个文件。由你（root）从 [示例](../deploy/agent/agent-bounds.example.json) 复制：
+到 2027-03-01 还没有这个文件时，`s03-modules` 会按示例值生成（v2.107）。想用自己的数值，提前由你（root）从 [示例](../deploy/agent/agent-bounds.example.json) 复制后修改；8 周实测期间 `enabled` 要保持 `false`，结束后改为 `true`：
 
 ```bash
 sudo install -o root -g root -m 0644 deploy/agent/agent-bounds.example.json /etc/s03/agent-bounds.json
@@ -150,6 +150,8 @@ s03ft agent operator-report --since 2027-01-04 --until 2027-01-11 --min-trades <
 - 基准对照：没有保持原配置的影子 bot，报告不自动回测，而是给出“用基准配置回测变更后那段时间”的命令，由验收 agent 按 [验收手册](AGENT_OPERATOR_VALIDATION.md) 运行后对照。
 
 ## 启用第二步（由你在服务器上完成）
+
+> v2.107 起第 1 到 5 步由 `s03-modules` 在 2027-03-01 自动完成（基准配置除外：没有它时，自动回退就清空叠加配置，回到 `ft-config.json` 原样）。下面是手动做法。
 
 1. 按上面复制并编辑 `/etc/s03/agent-bounds.json`，填好全部数值（含 `rollback`；要分配风险再写 `allocation`），把 `enabled` 改为 `true`。
 2. 确认基准配置（见上），然后启用自动回退检查：`sudo systemctl enable --now s03-agent-guard.timer`。

@@ -1,4 +1,4 @@
-# 0x9e8b 首仓跟随的本地模拟盘（v2.104）。只由你手动安装和启用，见 docs/FOLLOW_0X9E8B.md。
+# 0x9e8b 首仓跟随的本地模拟盘（v2.104）。由你运行 s03-modules 安装和启用（v2.107），见 docs/FOLLOW_0X9E8B.md。
 # 用单独克隆的目录 /srv/s03-follow，不使用主程序目录，也不需要任何密钥。
 [Unit]
 Description=S03 Follow 0x9e8b (local simulation only, manual activation)

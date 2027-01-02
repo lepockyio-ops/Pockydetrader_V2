@@ -1,8 +1,8 @@
 {
-  "_说明": "复制为 /etc/s03/follow-0x9e8b-limits.json 后由你填写（权益比例，0 到 1 之间）。不填拒绝启动。含义见 docs/FOLLOW_0X9E8B.md",
+  "_说明": "s03-modules 在没有 /etc/s03/follow-0x9e8b-limits.json 时复制本文件（v2.107）。权益比例，0 到 1 之间。risk_per_trade 和 max_open_risk 是用户设定（2027-01-02），dry_run_wallet 是示例值。含义见 docs/FOLLOW_0X9E8B.md",
   "dry_run_wallet": 10000,
   "fw_limits": {
-    "risk_per_trade": null,
-    "max_open_risk": null
+    "risk_per_trade": 0.002,
+    "max_open_risk": 0.02
   }
 }

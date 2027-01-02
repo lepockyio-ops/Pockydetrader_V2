@@ -239,5 +239,6 @@ def test_install_hermes_and_switch_back(tmp_path):
     r = inst("--agent", "openclaw")                                                    # 切回 OpenClaw
     assert r.returncode == 0, r.stderr[-2000:]
     assert not (sd / "s03-wake-daily.service.d/hermes.conf").exists() and not (sd / "s03-hermes-alerts.path").exists()
+    assert not (sd / "s03-operator-on.timer").exists()                                 # v2.107：到点开启运营者的定时器也移除
     assert (fr / "home/openclaw/.openclaw/workspace-s03-ops/AGENTS.md").exists()
     assert os.access(fr / "usr/local/lib/s03/s03-hermes-wake", os.X_OK)              # 旧脚本留着无害

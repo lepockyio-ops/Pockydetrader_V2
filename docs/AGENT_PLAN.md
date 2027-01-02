@@ -12,7 +12,7 @@
 
 ## 隔离与授权
 
-[模板目录](../deploy/agent-plan/)在现有安装脚本的 systemd 安装路径之外，不会自动安装、启动或重启。模板沿用宿主服务用户 `s03trader`，仅隔离应用数据与访问入口，不提供单独的系统用户安全边界。
+[模板目录](../deploy/agent-plan/)在现有安装脚本的 systemd 安装路径之外，不会随主程序安装。v2.107 起由 `sudo s03-modules on plan` 安装和启动（安装时默认运行，密钥由你填，见 [MODULES](MODULES.md)）。模板沿用宿主服务用户 `s03trader`，仅隔离应用数据与访问入口，不提供单独的系统用户安全边界。
 
 | 项目 | 独立实例 |
 |---|---|
@@ -29,13 +29,15 @@
 
 ## 启用前的管理员核对事项
 
+> v2.107 起没有独立实例时，`s03-modules` 会按第 1 到 7 条准备好 OKX 官方模拟盘的全部文件，只留第 6 条的交易密钥和解除暂停给你。用其他交易所或自己的数值时按下面手动做，已有的文件不会被改。
+
 1. 单独准备用户目录 `/var/lib/s03-ft-agent/user_data` 及独立配置 `/etc/s03/agent-plan/ft-config.json`。以所选的 `user_data/config-testnet-*.json` 为起点，保留官方模拟环境地址、请求头、沙盒签名和禁用 WebSocket 的配置。官方模拟盘走 Freqtrade 的 live 代码路径，必须同时通过 `fw_testnet_only`、同步及异步客户端的实际环境检查。仅使用无真实资金权限的测试凭据。
 2. 要求 `strategy=AgentPlan`、`bot_name=s03-freqtrade-agent`、`initial_state=paused`、逐仓永续、独立交易库及本地 API。使用限价入场、交易所止损、`fw_entry.limit_fallback=skip`、`position_adjustment_enable=true`、`max_entry_position_adjustment=0`、`use_exit_signal=true`，关闭强制入场。不得叠加默认 bot 的配置。模板中的离线预检会拒绝额外覆盖文件及非凭据类 Freqtrade 环境变量。
 3. 用户设定 `fw_limits.risk_per_trade` 和 `fw_limits.max_open_risk`，核对净敞口、持仓数、方向和交易池。要求独立的 `fw_kill_switch.enabled=true` 和用户明确指定的 `daily_dd_pct`，状态文件使用独立用户目录下的 `fw_kill.json`。模拟余额由测试账户提供。
 4. 参考 [policy.example.json](../deploy/agent-plan/policy.example.json)。指定 `exchange`、`pairs`、`allowed_sources`（至少含 `market`，可分别授权 `derivs` 和 `research`）、UTC 授权起点 `authorized_from`、每日上限 `max_daily`、活动上限 `max_active`、有效分钟数上限 `max_valid_minutes`、区间最大宽度 `max_zone_pct`（百分数）、首目标最低毛盈亏比 `min_first_r` 和行情最大年龄 `max_quote_age_s`（秒）。重新授权要更新授权起点，配置变化后旧待执行计划失效。
 5. 在独立的 `monitor.toml` 明确填写监控合约并核对自动暂停。现有外部监控支持 Binance、OKX，对 Hyperliquid 会回退到 Binance。心跳无法证明 Hyperliquid 行情有效。策略另查所选模拟盘最新成交价，缺少合约标识或时间戳时拒绝入场。三家实际接口返回情况须分别验证。
 6. `testnet.env` 仅供交易服务使用。`gate.env`、`monitor.env` 只配置本地 API 访问权限，仅前者另含独立的 `S03_PLAN_GATE_TOKEN`。客户端从同目录 `gate.token` 读取匹配令牌。凭据不进仓库，不复用默认令牌。
-7. 管理员在全新独立目录中调用 `s03ft.plan_execution.init_book()` 一次。该函数拒绝覆盖已有文件。不能用重建库解除占用。配置核验、手动启动、解除暂停、分配新角色与正式授权均需独立人工操作。v2.65 的唤醒定时器只安装不启用，见[定时唤醒](#定时唤醒v265)。
+7. 管理员在全新独立目录中调用 `s03ft.plan_execution.init_book()` 一次。该函数拒绝覆盖已有文件。不能用重建库解除占用。配置核验、手动启动、解除暂停、分配新角色与正式授权均需独立人工操作。v2.65 的唤醒定时器 v2.107 起由 `s03-modules` 启用，见[定时唤醒](#定时唤醒v265)。
 
 ## 提交与状态
 
@@ -93,7 +95,7 @@ AgentPlan 每轮发现这种计划就向交易所查清，**只撤单或平仓�
 
 `s03-hermes-plan`（安装到 `/usr/local/lib/s03/`）把观察员、交易员和计划代理串起来。模型都经 `s03-hermes-wake` 调用，只开 delegation，没有命令工具；调用计划代理的是脚本本身，且只用 `s03ft gate plan`，不调用默认代理，也不调用 freqtrade 的 forceenter / forceexit。
 
-| 定时器（只安装不启用） | 时间（示例值） | 做什么 |
+| 定时器（v2.107 起默认启用） | 时间（示例值） | 做什么 |
 |---|---|---|
 | `s03-wake-plan.timer` | 每天 00:16 UTC | `analyze`：`freqtrade download-data` 更新公开行情（K 线、资金费率、标记价）→ 每个交易对一份快照 → 观察员判断 → 判断为多或空时交给交易员 `s03-plan-trader` → 交易员选 submit 时调用 `gate plan submit` |
 | `s03-plan-check.timer` | 每 4 小时的第 1 分钟 | `check`：`gate plan list` 取活动计划，每份取一份新快照交给交易员，按返回的 hold / cancel / tighten / exit 调用代理 |

@@ -1,5 +1,5 @@
 [Unit]
-Description=v2.70：每周一 01:30 UTC 唤醒运营者（示例值，默认不启用）
+Description=v2.70：每周一 01:30 UTC 唤醒运营者（示例值，v2.107 起由 s03-modules 在 2027-03-01 启用）
 
 [Timer]
 OnCalendar=Mon *-*-* 01:30:00 UTC

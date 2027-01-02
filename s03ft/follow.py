@@ -193,7 +193,7 @@ def cmd_backtest(home: Path, limits: str, extra: list[str]) -> dict:
     if miss:
         raise RuntimeError(f"缺行情：{miss}。先运行 s03ft follow data")
     if not Path(limits).exists():
-        raise RuntimeError(f"没有风险限制文件 {limits}：复制 deploy/follow/follow-0x9e8b-limits.example.json 后填写")
+        raise RuntimeError(f"没有风险限制文件 {limits}：复制 deploy/follow/follow-0x9e8b-limits.example.json")
     rule, lost = rule_trades(S, datadir, tr.sig)
     a = stats([r["net"] for r in rule])
     same = a["n"] == EXPECT[0] and abs(a["mean"] - EXPECT[1]) < 1e-4
