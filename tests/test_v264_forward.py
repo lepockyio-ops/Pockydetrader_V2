@@ -26,7 +26,7 @@ UP = [(100, 100.6, 99.9, 100.5), (100.5, 100.6, 99.8, 100.2), (100.2, 104.5, 100
 def config(**over):
     c = {"name": "exp1", "groups": ["A", "B", "C"], "venue": "synthetic",
          "research_pairs": [PAIR], "confirm_pairs": ["CONF/USDT:USDT"], "tf": ["15m"], "format": "feather",
-         "funding_tf": "8h", "mark_tf": "8h", "model": "fixture", "prompt_version": "s03-observer-v2.60",
+         "funding_tf": "8h", "mark_tf": "8h", "model": "fixture", "prompt_version": "s03-observer-v2.109",
          "periods": {"observe": {"start": "2026-12-18T00:00:00+00:00", "end": "2026-12-25T00:00:00+00:00"},
                      "confirm": {"start": "2026-12-25T00:00:00+00:00", "end": "2027-01-01T00:00:00+00:00"},
                      "holdout": {"start": "2027-01-01T00:00:00+00:00", "end": "2027-01-08T00:00:00+00:00"}},
@@ -72,7 +72,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.urllib.request, "urlopen", forbidden)
     monkeypatch.setattr(cli.subprocess, "run", forbidden)
     for k, v in {"S03_OBSERVATIONS_DB": "观察.sqlite", "S03_FORWARD_DB": "forward.sqlite",
-                 "S03_REPORTS_DB": "research.sqlite", "S03_REPORTS_DOCS_DB": "docs.sqlite",
+                 "S03_REPORTS_DOCS_DB": "docs.sqlite",
                  "S03_NEWS_EVENTS_FILE": "news.json"}.items():
         monkeypatch.setenv(k, str(tmp_path / v))
     write_data(tmp_path)
@@ -98,8 +98,8 @@ def decide(wid, group, view, now=T0 + timedelta(minutes=2), model="fixture"):
     rec = market.run(Namespace(action="review", wake_id=f"{wid}-{group}"), now, None)["records"][0]
     s = rec["snapshot"]
     d = {"snapshot_id": rec["snapshot_id"], "view": view, "thesis": "合成", "confidence": 0.5, "model": model,
-         "prompt_version": "s03-observer-v2.60", "sources": s["sources"],
-         "report_views": [{"view_id": v["view_id"], "stance": "adopted", "reason": "测试"} for v in s.get("research", [])],
+         "prompt_version": "s03-observer-v2.109", "sources": s["sources"],
+         "report_views": [{"view_id": v["view_id"], "stance": "adopted", "reason": "测试", "quote": "Support 42,000 and 40000"} for v in s.get("research", [])],
          "supporting": ["15m.close"], "contradicting": [], "reassess_if": [{"field": "15m.close", "op": "<", "value": 90}]}
     if view != "wait":
         sign = 1 if view == "long" else -1

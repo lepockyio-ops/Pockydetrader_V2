@@ -1,6 +1,5 @@
 [Unit]
-Description=v2.59：扫描 Google Drive 指定文件夹的机构周报（只读），保存新报告并转文字；成功后交给研究员
-OnSuccess=s03-reports-extract.service
+Description=v2.59：扫描 Google Drive 指定文件夹的机构周报（只读），保存新报告并转文字，原文直接入库（v2.109 起不经 LLM 整理）
 
 [Service]
 Type=oneshot

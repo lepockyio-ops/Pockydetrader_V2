@@ -31,3 +31,5 @@ user_data/pairs/
 user_data/follow_0x9e8b/
 # AI 因子交易员：每天的决定、登记和结果（程序生成）
 user_data/ai_factor/
+# 策略研究员：每周的因子值、结果和周报（程序生成）
+user_data/factor_track/

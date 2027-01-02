@@ -13,7 +13,7 @@
   s03ft metrics [--json]                      读取程序算好的复盘指标
   s03ft market snapshot|observe|review        本地行情观察、模拟判断与核对
   s03ft plan init|submit|cancel|price|simulate|list|show|recover  离线计划管理，无交易接口
-  s03ft reports auth|fetch|pending|input|record|list|show|asof|score  机构周报研究库与离线评分
+  s03ft reports auth|fetch|list|show|excerpt  机构周报：扫描下载、看原文和摘录
   s03ft attribution                           只读核对独立模拟盘交易归因
   s03ft agent report --since D --until D      v2.65 交易计划周报（只读：执行库、两个交易库、决策记录）
   s03ft forward register|status|snapshot|record|settle|open-holdout|report|replay|verify  v2.64 多组前向验证（离线，无交易接口）
@@ -684,6 +684,7 @@ def build_parser() -> argparse.ArgumentParser:
     from s03ft import live_risk; live_risk.add_parser(sub, emit)   # noqa: E702  v2.81：模块 B 熔断与冷却（只读查询）
     from s03ft import follow; follow.add_parser(sub, emit)   # noqa: E702  v2.105：0x9e8b 首仓跟随的回测（只读公开数据）
     from s03ft import ai; ai.add_parser(sub, emit)   # noqa: E702  v2.106：AI 因子交易员（只用于本地模拟盘）
+    from s03ft import track; track.add_parser(sub, emit)   # noqa: E702  v2.109：策略研究员（每周复查主力因子，只出报告）
     live_eval.add_parser(sub, emit)
     p = sub.add_parser("pairs", help="固定交易对列表：动态列表（全市场 + 流动性过滤）配置用于回测、下载数据、研究")
     p.add_argument("sub", choices=["freeze", "show"])

@@ -1,4 +1,4 @@
-"""八个模块默认开启（v2.107 六个，v2.108 加理由核对员和自检）：全部在假根目录里跑，systemd 命令只记录不执行。"""
+"""九个模块默认开启（v2.107 六个，v2.108 加理由核对员和自检，v2.109 加策略研究员）：全部在假根目录里跑，systemd 命令只记录不执行。"""
 import datetime as dt
 import importlib.machinery
 import importlib.util
@@ -119,9 +119,9 @@ def test_first_run_opens_what_it_can_and_explains_the_rest(fr, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     for name, tag in (("plan", "跳过"), ("research", "跳过"), ("live", "开启"), ("operator", "等待"), ("follow", "开启"), ("ai", "开启"),
-                      ("thesis", "开启"), ("selfcheck", "开启")):
+                      ("thesis", "开启"), ("selfcheck", "开启"), ("track", "开启")):
         assert f"[{tag}] {m.NAMES[name]}（{name}）" in out, out
-    assert "testnet.env" in out and "S03_FORWARD_EXPERIMENT" in out and "Google" in out
+    assert "testnet.env" in out and "S03_FORWARD_EXPERIMENT" in out and "8 周实测期间不接入" in out
     started = " ".join(c for c in host.calls if c.startswith("systemctl") and ("--now" in c or " start " in c))
     assert "s03-follow-0x9e8b.service" in started and "s03-ai-factor-run.timer" in started and "s03-wake-live.timer" in started
     for never in ("s03-freqtrade.service", "s03-freqtrade-live", "s03-freqtrade-agent", "s03-live-guard", "s03-wake-trader",
@@ -259,12 +259,54 @@ def test_research_opens_each_half_on_its_own(fr, capsys):
     _, host = on(fr, "research")
     out = capsys.readouterr().out
     assert "[开启] 研究" in out and "没开 机构周报" in out
-    assert host.did("enable --now s03-wake-forward.timer") and not host.did("s03-reports-fetch")
+    assert host.did("enable --now s03-wake-forward.timer")
+    after = MARCH + dt.timedelta(days=1)
+    assert not on(fr, "research", now=after)[1].did("enable --now s03-reports-fetch") and "Google" in capsys.readouterr().out
     r = fr / E / "reports.env"
     r.write_text(r.read_text("utf-8").replace("S03_GDRIVE_FOLDER_ID=", "S03_GDRIVE_FOLDER_ID=abc"), "utf-8")
-    assert not on(fr, "research")[1].did("s03-reports-fetch")                       # 有编号没令牌
+    assert not on(fr, "research", now=after)[1].did("enable --now s03-reports-fetch")       # 有编号没令牌
     (fr / E / "gdrive-token.json").write_text("{}")
-    assert on(fr, "research")[1].did("enable --now s03-reports-fetch.timer")
+    assert on(fr, "research", now=after)[1].did("enable --now s03-reports-fetch.timer")
+
+
+def test_reports_stay_out_of_the_8_weeks(fr, capsys):
+    """用户决定 2027-01-02：实测期间不接周报，已经打开的也关掉；交易计划的来源里也不带。"""
+    r = fr / E / "reports.env"
+    r.write_text(r.read_text("utf-8").replace("S03_GDRIVE_FOLDER_ID=", "S03_GDRIVE_FOLDER_ID=abc"), "utf-8")
+    (fr / E / "gdrive-token.json").write_text("{}")
+    _, host = on(fr, "research", "plan")
+    assert host.did("disable --now s03-reports-fetch.timer") and not host.did("enable --now s03-reports-fetch")
+    assert "2027-03-01 之后" in capsys.readouterr().out
+    assert "S03_PLAN_SOURCES=market derivs\n" in (fr / E / "plan.env").read_text("utf-8")
+
+
+def test_reports_wait_for_the_new_main_program(fr, capsys):
+    (fr / E / "reports.env").write_text("S03_GDRIVE_FOLDER_ID=abc\n", "utf-8")
+    (fr / E / "gdrive-token.json").write_text("{}")
+    u = fr / "etc/systemd/system/s03-reports-fetch.service"
+    u.write_text(u.read_text("utf-8").replace("[Unit]\n", "[Unit]\nOnSuccess=s03-reports-extract.service\n"), "utf-8")
+    _, host = on(fr, "research", now=MARCH)
+    assert "先更新主程序" in capsys.readouterr().out and not host.did("s03-reports-fetch")
+
+
+# ------------------------------------------------------------------ 策略研究员
+def test_researcher_runs_from_its_own_folder(fr, monkeypatch):
+    """8 周实测期间也能开：只用自己的目录，不碰主程序；再开一次不换代码。"""
+    monkeypatch.setattr(m.Box, "own_copy", REAL_COPY)
+    _, host = on(fr, "track")
+    d, sd = fr / "srv/s03-research-track", fr / "etc/systemd/system"
+    assert (d / "s03ft/track.py").exists() and (d / "deploy/hermes/roles/s03-research-weekly.md").exists() and not (d / "user_data/factor_track").exists()
+    s, t = ((sd / f"s03-research-track.{x}").read_text("utf-8") for x in ("service", "timer"))
+    assert "User=pocky" in s and "WorkingDirectory=/srv/s03-research-track" in s and "CPUQuota=50%" in s and "@" not in s
+    assert "OnCalendar=Sun *-*-* 03" in t and host.did("enable --now s03-research-track.timer")
+    assert not (fr / "opt/s03/ft-s03").exists()
+    (d / "s03ft/track.py").write_text("old")
+    on(fr, "track")
+    assert (d / "s03ft/track.py").read_text() == "old"
+    old = fr / "old-main"                                                           # 之后用主程序（还是 v2.108）再开一次，不出错
+    (old / "deploy/hermes/systemd").mkdir(parents=True)
+    b = m.Box(old, str(fr), "pocky", now=NOW, run=Host(fr))
+    assert m.turn_on(b, ["track"], [], None) == 0 and (sd / "s03-research-track.timer").read_text("utf-8") == t
 
 
 # ------------------------------------------------------------------ 运营者
