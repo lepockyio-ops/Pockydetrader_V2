@@ -1,0 +1,10 @@
+[Unit]
+Description=v2.109：每周日东京 12:00 运行策略研究员（用户设定 2027-01-02；由 s03-modules 启用）
+
+[Timer]
+# 14:00 和 16:00 只在前一次没成功时才真的做（例如行情取不到），成功过就马上退出
+OnCalendar=Sun *-*-* 03,05,07:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

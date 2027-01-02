@@ -15,7 +15,7 @@
        ├─ s03-review 子 agent     每周复盘                  只读 inbox、写 drafts，不执行命令                                   → 按类别派最多 4 个阅读叶子子 agent
        ├─ s03-trader 子 agent     模拟盘方案切换、维持记录、单独授权恢复（v2.54）  只能跑 s03ft gate policy/status/maintain/preset/resume、status、metrics   不再派生
        ├─ s03-observer 子 agent   手动观察本地快照（v2.55）  只返回 JSON，不执行命令，不再派生
-       └─ s03-reports 子 agent    整理一份机构周报（v2.59）  只返回 JSON，没有工具，不执行命令，不再派生
+       └─ s03-research-weekly 子 agent  给每周的因子复查写说明（v2.109）  只返回 JSON，没有工具，不执行命令，不再派生
 ```
 
 | 文件 | 安装到 | 作用 |

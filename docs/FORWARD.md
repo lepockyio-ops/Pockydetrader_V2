@@ -8,7 +8,7 @@
 
 每次唤醒先读一次行情，再从这份读数派生三份快照，所以三组的行情和衍生品部分逐字节相同。
 
-| 组 | `sources` | `context` | 机构观点 |
+| 组 | `sources` | `context` | 机构周报 |
 |---|---|---|---|
 | A | market、derivs | 无 | 无 |
 | B | market、derivs | `news_event_count` | 无 |
@@ -33,7 +33,7 @@
   "format": "feather",
   "funding_tf": "1h",
   "mark_tf": "1h",
-  "prompt_version": "s03-observer-v2.60",
+  "prompt_version": "s03-observer-v2.109",
   "periods": {
     "observe": {"start": "2027-01-04T00:00:00Z", "end": "2027-03-01T00:00:00Z"},
     "confirm": {"start": "2027-03-01T00:00:00Z", "end": "2027-04-01T00:00:00Z"},

@@ -1,23 +1,19 @@
-"""v2.59 机构周报研究库（用户决定 2026-12-20）。
+"""v2.59 机构周报研究库（用户决定 2026-12-20）；v2.109 起原文直接入库，不再经 LLM 整理（用户决定 2027-01-02）。
 
-两个库、两个账号，互不越权：
-  文件库（S03_REPORTS_DOCS_DB，默认 /var/lib/s03-reports/documents.sqlite）：
-    `s03ft reports fetch` 由专用系统用户 s03reports 运行，用你个人 Google 账号的只读 OAuth 令牌
-    （S03_GDRIVE_TOKEN，默认 /etc/s03/gdrive-token.json，s03reports 0600）扫描指定文件夹（S03_GDRIVE_FOLDER_ID），
-    新文件按 SHA-256 保存原件、转成文字，记下系统实际收到的时间。agent 用户只能读这个库，读不到令牌。
-  研究库（S03_REPORTS_DB，默认 ~/.local/state/s03/research.sqlite）：
-    研究 agent（s03-reports，没有任何工具）读一份报告的文字，返回结构化记录；`s03ft reports record` 校验后写入。
-    校验要求：每条信息带原文引文且能在原文里找到，页码在范围内，支撑 / 阻力价位在原文出现，原文没有的留空。
+文件库（S03_REPORTS_DOCS_DB，默认 /var/lib/s03-reports/documents.sqlite）：
+  `s03ft reports fetch` 由专用系统用户 s03reports 运行，用你个人 Google 账号的只读 OAuth 令牌
+  （S03_GDRIVE_TOKEN，默认 /etc/s03/gdrive-token.json，s03reports 0600）扫描指定文件夹（S03_GDRIVE_FOLDER_ID），
+  新文件按 SHA-256 保存原件、转成文字，记下系统实际收到的时间。agent 用户只能读这个库，读不到令牌。
 
-周报没有任何交易权限：本模块不连交易引擎、代理或交易所，所有输出标 executable=false。
-时点查询（asof）只用当时已发布、收到并入库的报告，同一来源同一标的只取最新一份，其余标为被取代。
+行情快照要周报时（--sources … research），`excerpts` 由程序从原文截取：每个币取最近几份提到它的报告，只截开头和提到它的段落。
+周报没有任何交易权限：本模块不连交易引擎、代理或交易所，所有输出标 executable=false。截取只用当时已收到的报告。
+v2.108 及以前由研究 agent 整理的记录（~/.local/state/s03/research.sqlite）不再读写，文件保留在原处。
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import json
-import math
 import os
 import re
 import secrets
@@ -30,7 +26,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from xml.etree import ElementTree
 
-PROMPT_VERSION = "s03-reports-v2.59"
 SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -42,19 +37,23 @@ MIME = {
 }
 MAX_BYTES = 50 * 1024 * 1024
 MAX_TEXT = 400_000
-BIASES = ("bullish", "bearish", "neutral", "mixed")
-BIAS_KEYS = ("market", "macro", "liquidity", "onchain", "etf_flows", "derivatives", "technical")
-KINDS = ("data", "opinion", "forecast", "recommendation")
-TOPICS = ("macro", "liquidity", "onchain", "etf_flows", "derivatives", "technical", "sector",
-          "price_forecast", "trade_idea", "other")
+# 截取的范围：用户 2027-01-02 采纳的推荐值，都是示例值，没有经过数据验证
+WINDOW_DAYS = 14          # 只看近 14 天的报告
+MAX_REPORTS = 2           # 每个币最多 2 份
+MAX_CHARS = 12_000        # 每个币合计最多 12,000 字
+OPENING = 1_500           # 每份开头最多截这么多（通常是摘要）
+BEFORE, AFTER = 250, 450  # 提到该币的地方，前后各留多少字
+BLOCK = 1_500             # 单段最长；更长的切开，便于挑选
+# 代码以外的常见写法。没列出的币只按代码找（区分大小写，避免把普通单词当成币）
+ALIASES = {"BTC": ("bitcoin", "比特币"), "ETH": ("ethereum", "以太坊"), "SOL": ("solana",), "BNB": ("币安币",), "XRP": ("ripple", "瑞波币"),
+           "DOGE": ("dogecoin", "狗狗币"), "HYPE": ("hyperliquid",), "LINK": ("chainlink",), "AVAX": ("avalanche",), "ADA": ("cardano",),
+           "NVDA": ("nvidia", "英伟达"), "TSLA": ("tesla", "特斯拉"), "AAPL": ("apple", "苹果"), "MSFT": ("microsoft", "微软"),
+           "AMZN": ("amazon", "亚马逊"), "GOOGL": ("google", "alphabet", "谷歌"), "META": ("meta platforms",), "MSTR": ("microstrategy",),
+           "COIN": ("coinbase",)}
 PAGE = "\f"
 
 
 # ------------------------------------------------------------------ 通用
-def _json(obj) -> str:
-    return json.dumps(obj, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -74,12 +73,6 @@ def _utc(s: str) -> datetime:
     return d.astimezone(timezone.utc)
 
 
-def _unique(items):
-    if len(dict(items)) != len(items):
-        raise ValueError("JSON 字段重复")
-    return dict(items)
-
-
 def _norm(s: str) -> str:
     """引文比对：统一全角半角、去掉所有空白、小写。PDF 转文字常把一句话断成几行。"""
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", s)).lower()
@@ -95,10 +88,6 @@ def docs_db_path() -> Path:
     return Path(os.environ.get("S03_REPORTS_DOCS_DB", "/var/lib/s03-reports/documents.sqlite"))
 
 
-def research_db_path() -> Path:
-    return Path(os.environ.get("S03_REPORTS_DB", Path.home() / ".local/state/s03/research.sqlite"))
-
-
 DOCS_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS documents(
         sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL, size INTEGER NOT NULL, pages INTEGER,
@@ -107,11 +96,6 @@ DOCS_SCHEMA = (
         drive_id TEXT NOT NULL, modified TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
         sha256 TEXT NOT NULL REFERENCES documents(sha256), seen_at TEXT NOT NULL,
         PRIMARY KEY(drive_id, modified))""",
-)
-RESEARCH_SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS extractions(
-        doc_sha256 TEXT PRIMARY KEY, record TEXT NOT NULL, record_sha256 TEXT NOT NULL,
-        received_at TEXT NOT NULL, recorded_at TEXT NOT NULL)""",
 )
 
 
@@ -304,234 +288,108 @@ def auth(client_secret: Path, out: Path, port: int) -> dict:
     return {"token_file": str(out)}
 
 
-# ------------------------------------------------------------------ 研究 agent 的输入与校验
-def _document(sha: str) -> dict:
-    with closing(_connect(docs_db_path(), DOCS_SCHEMA, readonly=True)) as db:
-        row = db.execute("SELECT sha256,kind,pages,received_at,text,text_error FROM documents WHERE sha256=?",
-                         (sha,)).fetchone()
-        names = [r[0] for r in db.execute("SELECT DISTINCT name FROM sightings WHERE sha256=?", (sha,))]
-    if row is None:
-        raise ValueError("文件库里没有这份报告")
-    keys = ("sha256", "kind", "pages", "received_at", "text", "text_error")
-    return {**dict(zip(keys, row)), "names": names}
-
-
-def agent_input(sha: str) -> dict:
-    d = _document(_sha_arg(sha))
-    if d["text_error"] or not d["text"]:
-        raise ValueError(f"这份报告没有可用文字：{d['text_error']}")
-    pages = d["text"].split(PAGE) if d["pages"] else [d["text"]]
-    body = "\n".join(f"=== 第 {i} 页 ===\n{p}" for i, p in enumerate(pages, 1)) if d["pages"] else d["text"]
-    return {"doc_sha256": d["sha256"], "file_names": d["names"], "kind": d["kind"], "pages": d["pages"],
-            "prompt_version": PROMPT_VERSION, "text": body, "executable": False}
-
-
-def _str(v, n, field, null=False):
-    if v is None and null:
-        return None
-    if not isinstance(v, str) or not v.strip() or len(v) > n:
-        raise ValueError(f"{field} 必须是 1–{n} 字的字符串")
-    return v
-
-
-def _num(v, field):
-    if type(v) not in (int, float) or not math.isfinite(v) or v <= 0:
-        raise ValueError(f"{field} 必须是正数")
-    return v
-
-
-def _number_in_text(v, text: str) -> bool:
-    """原文里有没有这个数。v2.103：按完整的数比对，不再是子串（以前原文只有 142000 时 42000 也算找到）。"""
-    text = unicodedata.normalize("NFKC", text.replace("，", "， ")).lower()       # 全角逗号是分隔，不是千分位
-    if float(v).is_integer():
-        i = int(v)
-        forms = {str(i), f"{i:,}", f"{i:,}".replace(",", " ")}
-        tail = r"(?:\.0+)?"
-        if i >= 1000 and i % 1000 == 0:
-            forms.add(f"{i // 1000}k")
-    else:
-        forms, tail = {repr(v), f"{v:,}"}, "0*"
-    for f in forms:
-        lead = r"(?<!\d)(?<!\d\.)" + (r"(?<!\d,)" if len(re.match(r"\d+", f)[0]) == 3 else "")
-        end = "" if f.endswith("k") else tail + r"(?!\d|\.\d|,\d{3}(?!\d))"
-        if re.search(lead + re.escape(f).replace(r"\ ", r"\s") + end, text):
-            return True
-    return False
-
-
-def validate(rec: dict, doc: dict) -> None:
-    """研究 agent 的输出只记录报告里写了的内容。不认的、找不到出处的一律拒绝，不替它修补。"""
-    if set(rec) != {"doc_sha256", "source", "title", "published_at", "model", "prompt_version", "views", "items"}:
-        raise ValueError("字段不对：须恰好包含 doc_sha256 / source / title / published_at / model / prompt_version / views / items")
-    if rec["doc_sha256"] != doc["sha256"]:
-        raise ValueError("doc_sha256 与报告不符")
-    if rec["prompt_version"] != PROMPT_VERSION:
-        raise ValueError(f"prompt_version 须为 {PROMPT_VERSION}")
-    _str(rec["source"], 100, "source")
-    _str(rec["title"], 300, "title", null=True)
-    _str(rec["model"], 100, "model")
-    if rec["published_at"] is not None:
-        if _utc(_str(rec["published_at"], 40, "published_at")) > _utc(doc["received_at"]) + timedelta(days=1):
-            raise ValueError("发布时间晚于收到时间")
-    text = doc["text"]
-    full = _norm(text)
-    pages = [_norm(p) for p in text.split(PAGE)] if doc["pages"] else None
-    if not isinstance(rec["items"], list) or not isinstance(rec["views"], list) or len(rec["items"]) > 200:
-        raise ValueError("views、items 必须是数组（items 最多 200 条）")
-    for i, it in enumerate(rec["items"]):
-        f = f"items[{i}]"
-        if not isinstance(it, dict) or set(it) != {"kind", "topic", "asset", "text", "quote", "pages"}:
-            raise ValueError(f"{f} 须恰好包含 kind / topic / asset / text / quote / pages")
-        if it["kind"] not in KINDS or it["topic"] not in TOPICS:
-            raise ValueError(f"{f}：kind 只能是 {KINDS}，topic 只能是 {TOPICS}")
-        _str(it["asset"], 30, f + ".asset", null=True)
-        _str(it["text"], 500, f + ".text")
-        q = _norm(_str(it["quote"], 300, f + ".quote"))
-        if len(q) < 4 or q not in full:
-            raise ValueError(f"{f}.quote 在原文里找不到（须逐字摘录）")
-        if not isinstance(it["pages"], list) or any(type(p) is not int for p in it["pages"]):
-            raise ValueError(f"{f}.pages 须为整数数组")
-        if pages is None:
-            if it["pages"]:
-                raise ValueError(f"{f}：Word 文件和 Google 文档没有固定页码，pages 须为空数组")
-        else:
-            if not it["pages"] or any(not 1 <= p <= len(pages) for p in it["pages"]):
-                raise ValueError(f"{f}.pages 须在 1–{len(pages)} 之间")
-            if not any(q in pages[p - 1] for p in it["pages"]):
-                raise ValueError(f"{f}.quote 不在所写的页码上")
-    for i, v in enumerate(rec["views"]):
-        f = f"views[{i}]"
-        keys = {"asset", "horizon", "biases", "key_support", "key_resistance", "invalidation", "key_risks"}
-        if not isinstance(v, dict) or set(v) != keys:
-            raise ValueError(f"{f} 须恰好包含 {sorted(keys)}")
-        _str(v["asset"], 30, f + ".asset")
-        _str(v["horizon"], 60, f + ".horizon", null=True)
-        if not isinstance(v["biases"], dict) or set(v["biases"]) != set(BIAS_KEYS) or any(
-                b is not None and b not in BIASES for b in v["biases"].values()):
-            raise ValueError(f"{f}.biases 须含 {BIAS_KEYS}，取值 {BIASES} 或 null（原文没写就 null）")
-        for key in ("key_support", "key_resistance"):
-            if not isinstance(v[key], list) or len(v[key]) > 10:
-                raise ValueError(f"{f}.{key} 须为数组")
-            for x in v[key]:
-                if not _number_in_text(_num(x, f"{f}.{key}"), text):
-                    raise ValueError(f"{f}.{key} 的 {x} 在原文里找不到")
-        _str(v["invalidation"], 300, f + ".invalidation", null=True)
-        if not isinstance(v["key_risks"], list) or len(v["key_risks"]) > 10:
-            raise ValueError(f"{f}.key_risks 须为数组")
-        for r in v["key_risks"]:
-            _str(r, 200, f + ".key_risks")
-
-
-def record(sha: str, raw: str, now: datetime | None = None) -> dict:
-    doc = _document(_sha_arg(sha))
-    if doc["text_error"] or not doc["text"]:
-        raise ValueError("这份报告没有可用文字")
-    if len(raw) > 200_000:
-        raise ValueError("记录过长")
-    rec = json.loads(raw, object_pairs_hook=_unique)
-    if not isinstance(rec, dict):
-        raise ValueError("记录必须是 JSON 对象")
-    validate(rec, doc)
-    body = _json(rec)
-    with closing(_connect(research_db_path(), RESEARCH_SCHEMA)) as db, db:
-        if db.execute("SELECT 1 FROM extractions WHERE doc_sha256=?", (sha,)).fetchone():
-            raise ValueError("这份报告已有记录，禁止覆盖")
-        db.execute("INSERT INTO extractions VALUES (?,?,?,?,?)",
-                   (sha, body, _sha(body.encode()), doc["received_at"], _stamp(now or _now())))
-    return {"doc_sha256": sha, "record_sha256": _sha(body.encode()), "items": len(rec["items"]),
-            "views": len(rec["views"])}
-
-
-# ------------------------------------------------------------------ 查询
-def _rows():
-    path = research_db_path()
+# ------------------------------------------------------------------ 查询与截取
+def _rows(when: datetime) -> list[dict]:
+    """当时已经收到的报告，每个 Drive 文件只留最新一版，同一份内容只算一次；最新的在前。
+    日期用 Drive 的修改时间：第一次扫描会把文件夹里的旧报告一起收进来，按收到时间排不出新旧。"""
+    path = docs_db_path()
     if not path.exists():
         return []
-    with closing(_connect(path, RESEARCH_SCHEMA, readonly=True)) as db:
-        rows = db.execute("SELECT doc_sha256,record,record_sha256,received_at,recorded_at FROM extractions").fetchall()
+    with closing(_connect(path, DOCS_SCHEMA, readonly=True)) as db:
+        rows = db.execute("SELECT s.drive_id,s.modified,s.name,s.seen_at,d.sha256,d.kind,d.pages,d.received_at,d.text_error,d.text "
+                          "FROM sightings s JOIN documents d ON d.sha256=s.sha256").fetchall()
+    keys = ("drive_id", "modified", "name", "seen_at", "doc_sha256", "kind", "pages", "received_at", "text_error", "text")
+    latest = {}
+    for r in (dict(zip(keys, row)) for row in rows):
+        r["at"] = _utc(r["modified"])
+        if _utc(r["seen_at"]) <= when and (r["drive_id"] not in latest or latest[r["drive_id"]]["at"] < r["at"]):
+            latest[r["drive_id"]] = r
+    out = {}
+    for r in sorted(latest.values(), key=lambda r: (r["at"], r["drive_id"]), reverse=True):
+        out.setdefault(r["doc_sha256"], r)
+    return list(out.values())
+
+
+def pattern(asset: str) -> re.Pattern:
+    """一个币在报告里的写法：代码（区分大小写，可带 USDT / USD 后缀）和常见全称。单个字母的代码要写成 $X 才算。"""
+    code = re.escape(asset.upper())
+    code = rf"\${code}" if len(asset) == 1 else rf"(?<![A-Za-z0-9]){code}"
+    names = "".join(rf"|(?i:(?<![a-z0-9]){re.escape(n)}(?![a-z0-9]))" if n.isascii() else "|" + re.escape(n) for n in ALIASES.get(asset.upper(), ()))
+    return re.compile(rf"{code}(?:[/-]?USD[TC]?)?(?![A-Za-z0-9]){names}")
+
+
+def _clean(text: str) -> str:
+    """去掉看不见的控制字符和方向符（可能用来藏指令），合并多余空白。"""
+    text = "".join(c if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cn") else " " for c in text)
+    return re.sub(r"\n\s*\n\s*", "\n\n", re.sub(r"[^\S\n]+", " ", text)).strip()
+
+
+def _snap(text: str, start: int, end: int) -> tuple[int, int]:
+    """把边界挪到附近的句末或换行，不把句子切断；附近没有就不挪。"""
+    left = max((text.rfind(c, max(0, start - 150), start) + len(c) for c in "\n。！？" if text.rfind(c, max(0, start - 150), start) >= 0), default=start)
+    right = min((text.find(c, end, end + 150) + 1 for c in "\n。！？" if text.find(c, end, end + 150) >= 0), default=min(end, len(text)))
+    return left if start > 0 else 0, right
+
+
+def excerpt(text: str, pages: int | None, rx: re.Pattern, budget: int) -> dict | None:
+    """从一份报告里截取：开头 + 提到该币的段落。没提到该币返回 None。超出字数时先留提到次数多的段落。"""
+    parts = [_clean(p) for p in text.split(PAGE)] if pages else [_clean(text)]
+    hits = [[m.start() for m in rx.finditer(p)] for p in parts]
+    if not any(hits):
+        return None
+    spans, left = [], OPENING
+    for i, p in enumerate(parts):                                   # 开头可能跨过只有标题的封面页
+        if p and left > 0:
+            spans.append((i, 0, _snap(p, 0, left)[1] if len(p) > left else len(p), True))
+            left -= len(p)
+    for i, p in enumerate(parts):
+        at = []
+        for h in hits[i]:
+            a, b = _snap(p, max(0, h - BEFORE), h + AFTER)
+            a = max([a, *(e for j, _, e, _ in spans if j == i)])    # 已经在开头里的不重复
+            if at and a <= at[-1][1]:
+                at[-1][1] = max(at[-1][1], b)
+            elif a < b and h >= a:
+                at.append([a, b])
+        spans += [(i, x, min(x + BLOCK, b), False) for a, b in at for x in range(a, b, BLOCK)]
+    count = lambda s: sum(s[1] <= h < s[2] for h in hits[s[0]])      # noqa: E731
+    keep, used = [], 0
+    for s in sorted(spans, key=lambda s: (not s[3], -count(s), s)):
+        size = min(s[2] - s[1], budget - used)
+        if size < min(200, s[2] - s[1]):
+            continue
+        keep.append((s[0], s[1], s[1] + size))
+        used += size
+    blocks = [{"page": i + 1 if pages else None, "text": parts[i][a:b].strip()} for i, a, b in sorted(keep)]
+    shown = sum(a <= h < b for i, a, b in keep for h in hits[i])
+    return {"excerpts": [b for b in blocks if b["text"]], "mentions": sum(map(len, hits)), "mentions_shown": shown}
+
+
+def excerpts(when: datetime, asset: str) -> list[dict]:
+    """行情快照用：近 WINDOW_DAYS 天里提到该标的的最新 MAX_REPORTS 份报告，原文截取，不经 LLM。编号 = 报告哈希前 16 位。"""
+    rx, found = pattern(asset), []
+    for r in _rows(when):
+        if len(found) == MAX_REPORTS or r["at"] <= when - timedelta(days=WINDOW_DAYS):
+            break
+        if r["text"] and not r["text_error"] and rx.search(r["text"]):
+            found.append(r)
     out = []
-    for sha, body, digest, received, recorded in rows:
-        if _sha(body.encode()) != digest:
-            raise ValueError(f"记录 {sha[:12]} 校验失败")
-        rec = json.loads(body, object_pairs_hook=_unique)
-        if rec["doc_sha256"] != _sha_arg(sha):
-            raise ValueError("报告与研究记录不匹配")
-        out.append({"doc_sha256": sha, "record": rec, "received_at": received, "recorded_at": recorded})
+    for r in found:
+        got = excerpt(r["text"], r["pages"], rx, MAX_CHARS // len(found))
+        if got:
+            out.append({"view_id": r["doc_sha256"][:16], "source": _clean(r["name"])[:200], "doc_sha256": r["doc_sha256"], "asset": asset.upper(),
+                        "modified_at": _stamp(r["at"]), "received_at": r["received_at"], "pages": r["pages"], **got})
     return out
 
 
-def pending() -> list[str]:
-    with closing(_connect(docs_db_path(), DOCS_SCHEMA, readonly=True)) as db:
-        docs = [r[0] for r in db.execute(
-            "SELECT sha256 FROM documents WHERE text IS NOT NULL AND text_error IS NULL ORDER BY received_at")]
-    done = {r["doc_sha256"] for r in _rows()}
-    return [d for d in docs if d not in done]
-
-
-def horizon_days(h: str | None) -> float | None:
-    """“1-4 weeks”“2 周”“30 days”“1 个月”→ 上限天数；看不懂返回 None（不判断是否过期）。"""
-    if not h:
-        return None
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:[-–~至到]\s*(\d+(?:\.\d+)?))?\s*(days|day|weeks|week|months|month|个月|天|周|月|d|w)(?![a-z])",
-                  h.lower())
-    if not m:
-        return None
-    n = float(m.group(2) or m.group(1))
-    unit = m.group(3)
-    return n * (1 if unit in ("day", "days", "d", "天") else 7 if unit in ("week", "weeks", "w", "周") else 30)
-
-
-def available_at(row):
-    return max(_utc(row["received_at"]), _utc(row["recorded_at"]),
-               _utc(row["record"]["published_at"] or row["received_at"]))
-
-
-def asof(when: datetime, asset: str | None = None) -> dict:
-    """时点查询：只看当时已可用的报告；同一来源同一标的最新一份为当前观点，较早的标为被取代；
-    按观点周期上限推算已过期的标为过期（周期看不懂的不标）。"""
-    rows = [r for r in _rows() if available_at(r) <= when]
-    rows.sort(key=lambda r: (r["received_at"], r["doc_sha256"]))
-    latest, views = {}, []
-    for r in rows:
-        for i, v in enumerate(r["record"]["views"]):
-            if asset and v["asset"].upper() != asset.upper():
-                continue
-            key = (r["record"]["source"], v["asset"].upper())
-            entry = {"source": r["record"]["source"], "doc_sha256": r["doc_sha256"], "received_at": r["received_at"],
-                     "published_at": r["record"]["published_at"], "view_index": i, **v}
-            latest[key] = entry
-            views.append(entry)
-    current = {id(e) for e in latest.values()}
-    for e in views:
-        days = horizon_days(e["horizon"])
-        start = _utc(e["published_at"] or e["received_at"])
-        e["status"] = ("superseded" if id(e) not in current
-                       else "expired" if days is not None and start + timedelta(days=days) < when else "current")
-    return {"as_of": _stamp(when), "views": views, "executable": False}
-
-
-def snapshot_views(when: datetime, asset: str) -> list[dict]:
-    """v2.60 行情快照用：只取该标的当前有效的观点（每个来源最新一份），附上同一份报告里该标的
-    和宏观（asset 为空）的原文摘录。编号 = 报告哈希前 16 位 + 观点序号，判断只能用这个编号引用观点。"""
-    got = asof(when, asset)
-    records = {r["doc_sha256"]: r["record"] for r in _rows() if available_at(r) <= when}
-    out = []
-    for v in got["views"]:
-        if v["status"] != "current":
-            continue
-        items = [it for it in records[v["doc_sha256"]]["items"]
-                 if it["asset"] is None or it["asset"].upper() == asset.upper()]
-        view = {k: v[k] for k in v if k not in ("status", "view_index")}
-        out.append({"view_id": f"{v['doc_sha256'][:16]}-{v['view_index']}", **view, "items": items})
-    return sorted(out, key=lambda x: x["view_id"])
+def quote_found(quote: str, view: dict) -> bool:
+    """引句是否逐字出现在给过的截取段落里（忽略空白和全角半角）。"""
+    q = _norm(quote)
+    return len(q) >= 6 and any(q in _norm(b["text"]) for b in view["excerpts"])
 
 
 # ------------------------------------------------------------------ 命令行
-def run(a, stdin=None) -> dict:
-    if a.action == "score":
-        from s03ft.report_score import score
-
-        return score(a, _now())
+def run(a) -> dict:
     if a.action == "fetch":
         import requests
 
@@ -542,25 +400,16 @@ def run(a, stdin=None) -> dict:
         return fetch(folder, token, db, raw, requests.Session())
     if a.action == "auth":
         return auth(Path(a.client_secret), Path(a.out), a.port)
-    if a.action == "pending":
-        return {"pending": pending()}
-    if a.action == "input":
-        return agent_input(a.doc)
-    if a.action == "record":
-        return record(a.doc, (stdin or sys.stdin).read(200_001))
     if a.action == "list":
-        return {"reports": [{"doc_sha256": r["doc_sha256"], "source": r["record"]["source"],
-                             "title": r["record"]["title"], "published_at": r["record"]["published_at"],
-                             "received_at": r["received_at"], "views": len(r["record"]["views"]),
-                             "items": len(r["record"]["items"])} for r in _rows()]}
+        return {"reports": [{k: r[k] for k in ("doc_sha256", "name", "modified", "received_at", "kind", "pages", "text_error")} for r in _rows(_now())]}
     if a.action == "show":
-        sha = _sha_arg(a.doc)
-        hit = [r for r in _rows() if r["doc_sha256"] == sha]
+        hit = [r for r in _rows(_now()) if r["doc_sha256"] == _sha_arg(a.doc)]
         if not hit:
-            raise ValueError("研究库里没有这份报告的记录")
-        return hit[0]
-    if a.action == "asof":
-        return asof(_utc(a.time) if a.time else _now(), a.asset)
+            raise ValueError("文件库里没有这份报告，或已有更新的版本")
+        return {k: hit[0][k] for k in ("doc_sha256", "name", "modified", "received_at", "pages", "text_error", "text")}
+    if a.action == "excerpt":
+        when = _utc(a.time) if a.time else _now()
+        return {"as_of": _stamp(when), "asset": a.asset.upper(), "window_days": WINDOW_DAYS, "reports": excerpts(when, a.asset)}
     raise ValueError("未知动作")
 
 
@@ -580,18 +429,9 @@ def add_parser(sub, emit):
     au.add_argument("--out", default="gdrive-token.json")
     au.add_argument("--port", type=int, default=8765)
     act.add_parser("fetch", help="扫描文件夹、保存新报告并转文字（s03reports 用户运行）")
-    act.add_parser("pending", help="还没有结构化记录的报告")
-    for name in ("input", "record", "show"):
-        c = act.add_parser(name)
-        c.add_argument("--doc", required=True, help="报告的 SHA-256")
-    q = act.add_parser("asof", help="某一时刻能用的机构观点（按收到时间）")
+    act.add_parser("list", help="已入库的报告")
+    c = act.add_parser("show", help="一份报告的全文")
+    c.add_argument("--doc", required=True, help="报告的 SHA-256")
+    q = act.add_parser("excerpt", help="某个币在某一时刻会给交易计划看的原文截取")
+    q.add_argument("--asset", required=True, help="例如 BTC")
     q.add_argument("--time", help="含时区的 ISO 时间；不填 = 现在")
-    q.add_argument("--asset")
-    act.add_parser("list")
-    score = act.add_parser("score", help="用本地已收盘日线复核机构观点，输出逐条依据和去重汇总")
-    score.add_argument("--pair", required=True)
-    score.add_argument("--benchmark-pair", help="可选，同计价和结算币种的市场基准")
-    score.add_argument("--venue", required=True, help="本地行情来源，须由使用者确认")
-    score.add_argument("--data-dir", type=Path, required=True)
-    score.add_argument("--format", choices=("feather", "csv"), default="feather")
-    score.add_argument("--time", required=True, help="评估截止时间，须带时区")

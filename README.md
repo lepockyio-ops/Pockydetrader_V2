@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.108 开发版 · 含 v2.83 离线证据采集
+# Pockydetrader_V2 · Learner v2.109 开发版 · 含 v2.83 离线证据采集
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -63,7 +63,7 @@ Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研�
 | 风险 | 策略自带单笔 0.406%、总在险 2.03%，开启回撤降险 |
 | 持仓 | 加密货币和美股永续各 5 个名额，含入场挂单 |
 | 保护与权限 | 已配置交易所止损，日内回撤总开关关闭，Agent 默认无切换及恢复权限 |
-| 八个模块（v2.107、v2.108） | 交易计划、研究、临场交易员（只记纸面）、0x9e8b、AI 因子、理由核对员（只出报告）、自检（每 3 天一次）安装时默认开启，运营者从 2027-03-01 起。都没有真钱路径，可单独关掉，见[八个模块](docs/MODULES.md) |
+| 九个模块（v2.107 到 v2.109） | 交易计划、研究、临场交易员（只记纸面）、0x9e8b、AI 因子、理由核对员（只出报告）、自检（每 3 天一次）、策略研究员（每周复查主力因子，只出报告）安装时默认开启，运营者从 2027-03-01 起。都没有真钱路径，可单独关掉，见[九个模块](docs/MODULES.md) |
 
 ## 3. 准备环境与本地试跑
 
@@ -142,9 +142,10 @@ python examples/plan_demo.py
 |---|---|
 | [市场观察](docs/OBSERVATION.md) | 从本地已收盘数据生成快照，记录判断、依据和缺报，区分历史回放与前向观察 |
 | [离线计划](docs/PLAN_MANAGEMENT.md) | 手动导入前向判断，在 SQLite 中登记实验额度、取消、到期和重启核对。记录标记为 `executable=false`，不会发送订单 |
-| [多来源综合判断](docs/SYNTHESIS.md) | 行情快照可选加入资金费率、标记价和当前有效的机构周报观点（按快照时刻截断）；观察员必须逐条写明采纳、否决或只记录及理由，支持和反驳的数据分开写，并给出重新评估条件；只凭周报不能给出方向。只产生研究记录，不下单 |
-| [机构周报研究库](docs/REPORTS.md) | 每周只读扫描 Google Drive 指定文件夹，新报告转文字后由没有工具的研究 agent 整理成结构化记录。校验引文、页码和价位，按发布、收到及入库三者最晚时间截断。没有交易权限，你完成 Google 授权后由 `s03-modules` 启用 |
-| [机构评分与交易归因](docs/ATTRIBUTION.md) | 本地日线核对 7 日与 30 日方向、宏观倾向和反转表现，跨机构合并重复观点。独立模拟盘按观察、计划、平仓串联，汇总净盈亏和 R。只读，默认不运行，不改变交易权重 |
+| [多来源综合判断](docs/SYNTHESIS.md) | 行情快照可选加入资金费率、标记价和当前有效的机构周报的原文摘录（按快照时刻截断）；观察员必须逐份写明采纳、否决或只记录及理由，采纳和否决要逐字引用原文，由程序核对，支持和反驳的数据分开写，并给出重新评估条件；只凭周报不能给出方向。只产生研究记录，不下单 |
+| [机构周报](docs/REPORTS.md) | 每周只读扫描 Google Drive 指定文件夹，新报告转成文字存好。做快照时由程序截取最近 14 天最新 2 份里提到该标的的段落，不经过 LLM 整理（v2.109）。没有交易权限，8 周实测（到 2027-03-01）期间不接入 |
+| [交易归因](docs/ATTRIBUTION.md) | 独立模拟盘按观察、计划、平仓串联，汇总净盈亏和 R，并按每份周报统计采纳、否决后的结果。只读，默认不运行，不改变交易权重 |
+| [策略研究员](docs/TRACK.md) | 每周日用新行情复查四个主力因子（低波动、接近高点、量价不同步、资金费率低）还灵不灵，只出报告（v2.109）。不自动找新因子，你的新想法用 `s03ft track add` 加进来 |
 | [多组前向验证](docs/FORWARD.md) | 同一份行情读数派生三组快照（A 行情 + 衍生品，B 再加新闻事件数，C 再加机构周报），观察员分别判断，按 15m K 线离线模拟扣费后的每笔 R。先登记后运行，确认期结束后计算，留出期只能打开一次，记录写进只追加的哈希链并可重放。只产生研究记录，登记实验后由 `s03-modules` 启用 |
 | [AgentPlan 独立模拟执行](docs/AGENT_PLAN.md) | 另行授权后，交易员 Agent 可自动提交新的前向判断。15 分钟收盘确认，入场前复查最新成交价，框架负责限价、定仓、止损和分批止盈。v2.107 起默认开启，密钥由你填 |
 | [AgentPlan 交易计划闭环（v2.65）](docs/AGENT_PLAN.md#定时唤醒v265) | 定时唤醒观察员和交易员 `s03-plan-trader`，交易员决定提交或放弃；成交后可收紧止损（只能收紧）或请求平掉这份计划的仓，由策略执行；`s03ft agent report` 每周与默认策略对照。v2.107 起默认开启 |
@@ -167,13 +168,14 @@ python examples/plan_demo.py
 | 运行测试并列出跳过原因 | `python -m pytest -q -rs -p no:cacheprovider` |
 | 查看可用本地模拟配置 | `s03ft sim list` |
 | 0x9e8b 跟随策略的回测（v2.105） | `s03ft follow data` 下载公开数据，`s03ft follow backtest` 核对并回测 |
-| 八个模块的开关（v2.107、v2.108，`on` / `off` 只由你运行） | `s03-modules status`，`sudo s03-modules on`，`sudo s03-modules off <模块>` |
+| 九个模块的开关（v2.107 到 v2.109，`on` / `off` 只由你运行） | `s03-modules status`，`sudo s03-modules on`，`sudo s03-modules off <模块>` |
 | AI 因子交易员（v2.106，只用于本地模拟盘） | `s03ft ai check` 看今天的因子表，`s03ft ai report` 看测试进度 |
 | 查看官方模拟盘命令 | `s03ft testnet --help` |
 | 查看观察与计划管理命令 | `s03ft market --help`、`s03ft plan --help` |
-| 多来源快照（v2.60） | `s03ft market snapshot … --sources market derivs research`；`s03ft market review --wake-id <编号>` 含观点采纳统计 |
-| 机构周报研究库 | `s03ft reports list`、`s03ft reports asof --asset BTC`、`s03ft reports pending` |
-| 机构评分与交易归因 | `s03ft reports score --help`、`s03ft attribution --help` |
+| 多来源快照（v2.60） | `s03ft market snapshot … --sources market derivs research`；`s03ft market review --wake-id <编号>` 含周报采纳统计 |
+| 机构周报 | `s03ft reports list`、`s03ft reports show --doc <SHA-256>`、`s03ft reports excerpt --asset BTC` |
+| 交易归因 | `s03ft attribution --help` |
+| 策略研究员（v2.109，在 `/srv/s03-research-track` 里运行） | `s03ft track report` 看最近一份周报，`s03ft track list` 看在跟踪哪些因子 |
 | 查看研究命令 | `s03ft lab --help`、`s03ft research --help` |
 | 美股数据（v2.76，手动） | `s03ft lab usdata perps --exchange okx`、`usdata perp-data --tf 1d`、`usdata stocks`、`usdata fred`、`usdata cboe`、`usdata review --tf 1h` |
 | 临场交易员影子模式（v2.77–v2.78，不下单） | `s03ft live-doctor --agent-user <账号>`（v2.87 上线体检，只读）、`s03ft live bounds`、`live scan`、`live record`、`live update`、`live positions`、`live report`；唤醒脚本 `s03-hermes-live scan`，见 [AGENT_LIVE](docs/AGENT_LIVE.md) |
@@ -200,7 +202,7 @@ python examples/plan_demo.py
 | 主题 | 文档 |
 |---|---|
 | 架构和接口 | [框架](docs/FRAMEWORK.md) · [策略模板](docs/STRATEGY_TEMPLATE.md) · [参考与限制](docs/REFERENCE.md) |
-| 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
+| 研究与复盘 | [研究流程](docs/RESEARCH_LAB.md) · [市场观察](docs/OBSERVATION.md) · [离线计划](docs/PLAN_MANAGEMENT.md) · [策略研究员](docs/TRACK.md) · [机构周报](docs/REPORTS.md) · [多来源综合判断](docs/SYNTHESIS.md) · [多组前向验证](docs/FORWARD.md) · [统计工具来源](fwresearch/NOTICE.md) |
 | 跟随策略 | [0x9e8b 首仓跟随](docs/FOLLOW_0X9E8B.md) |
 | AI 因子交易员 | [LLM 按因子和风格交易](docs/AI_FACTOR.md) |
 | 部署与运维 | [部署](deploy/README.md) · [操作手册](docs/manual-freqtrade.md) · [Hermes](deploy/hermes/README.md) · [OpenClaw](OPENCLAW.md) |
@@ -223,7 +225,7 @@ Hermes 通过白名单代理操作。Agent 不接触密钥，不直接下单，�
 
 代理通过受信任的本地 Freqtrade API 核验环境和方案摘要。摘要不覆盖全部运行参数。官方模拟盘重载后必须先暂停，只有原本运行且复查通过的实例才能继续运行。
 
-启用第二步（全权运营）的步骤见 [docs/AGENT_OPERATOR.md](docs/AGENT_OPERATOR.md#启用第二步由你在服务器上完成)：复制并填写边界文件（root 0644，含自动回退阈值），确认基准配置，先启用 `s03-agent-guard.timer`，档位改为 2，重启代理，再启用 `s03-wake-operator.timer`。v2.107 起默认在 2027-03-01（8 周实测结束后）由 `s03-modules` 自动完成，见[六个模块](docs/MODULES.md)。
+启用第二步（全权运营）的步骤见 [docs/AGENT_OPERATOR.md](docs/AGENT_OPERATOR.md#启用第二步由你在服务器上完成)：复制并填写边界文件（root 0644，含自动回退阈值），确认基准配置，先启用 `s03-agent-guard.timer`，档位改为 2，重启代理，再启用 `s03-wake-operator.timer`。v2.107 起默认在 2027-03-01（8 周实测结束后）由 `s03-modules` 自动完成，见[九个模块](docs/MODULES.md)。
 
 ### 启用第一步（切换方案）
 
@@ -245,21 +247,75 @@ Hermes 通过白名单代理操作。Agent 不接触密钥，不直接下单，�
 
 ```mermaid
 flowchart TD
-    A[付费机构周报] --> B[研究 Agent]
-    B --> C[结构化研究数据库]
-    C --> D[市场判断 Agent]
-    E[实时行情与技术指标] --> D
-    F[链上与资金流数据] --> D
-    G[新闻与宏观事件] --> D
-    D --> H[交易计划]
-    H --> I[框架风控校验]
-    I --> J[官方模拟盘]
-    J --> K[交易复盘与归因]
-    K --> L[机构观点有效性评估]
-    L --> C
+    subgraph IN[数据]
+        R[机构周报原文<br/>程序入库并截取，不经过 LLM]
+        M[K 线与技术指标<br/>资金费率、标记价]
+        E[新闻、财报和价格事件]
+        F[因子表]
+        W[0x9e8b 钱包的公开成交]
+        C[主力因子和每周新行情]
+    end
+    subgraph AG[LLM 岗位：只返回一个决定]
+        O[观察员] --> P[计划交易员]
+        L[临场交易员]
+        A[AI 因子交易员]
+        OP[运营者]
+    end
+    subgraph FW[框架代码：校验、定仓、止损、总开关]
+        G1[交易计划代理]
+        G2[临场边界核对]
+        G3[AgentFactor 策略]
+        G4[Follow0x9e8b 策略<br/>固定规则，没有 LLM]
+        G5[默认策略<br/>固定规则，没有 LLM]
+    end
+    subgraph EX[执行：都没有真钱]
+        D1[OKX 官方模拟盘]
+        D2[纸面记录]
+        D3[本地模拟盘]
+    end
+    R --> O
+    M --> O
+    M --> L
+    E --> L
+    F --> A
+    W --> G4
+    M --> G5
+    P --> G1 --> D1
+    L --> G2 --> D2
+    A --> G3 --> D3
+    G4 --> D3
+    G5 --> D3
+    OP -->|范围内调整| G5
+    subgraph RP[只出报告，不影响交易]
+        K[复盘与归因]
+        T[理由核对员]
+        S[策略研究员]
+    end
+    D1 --> K
+    D2 --> K
+    D3 --> K
+    D1 --> T
+    D2 --> T
+    C --> S
 ```
 
-研究 Agent 只负责阅读、提取和整理，没有任何交易权限，和交易执行隔离；市场判断 Agent 给出研究判断，另行授权的交易员 Agent 才能提交交易计划；框架独立执行风控。
+“LLM 岗位”里的五个没有命令工具，只返回决定，由脚本核对后交给框架；下单、仓位、止损和风险上限由框架代码执行，agent 改不了上限。运营者只在你写的边界内调整。机构周报到 2027-03-01（8 周实测结束）之后才接入。其余岗位不参与交易决定，或默认关闭，见下表。
+
+| 岗位 | 做什么 | v2.109 的默认状态 |
+|---|---|---|
+| [`s03-observer`](deploy/hermes/roles/s03-observer.md) 观察员 | 看快照，给出做多、做空或等待的判断 | 随交易计划开启 |
+| [`s03-plan-trader`](deploy/hermes/roles/s03-plan-trader.md) 计划交易员 | 决定是否提交交易计划，管理已有计划 | 开启，官方模拟盘 |
+| [`s03-live-trader`](deploy/hermes/roles/s03-live-trader.md) 临场交易员 | 盘中决定开仓、收紧止损、减仓、平仓 | 开启，只记纸面 |
+| [`s03-factor-trader`](deploy/hermes/roles/s03-factor-trader.md) AI 因子交易员 | 每天按因子表打分，决定开仓和平仓 | 开启，本地模拟盘 |
+| [`s03-operator`](deploy/hermes/roles/s03-operator.md) 运营者 | 在边界内调交易对、风险份额、参数和策略 | 2027-03-01 起开启 |
+| [`s03-trader`](deploy/hermes/roles/s03-trader.md) 方案切换员 | 在你写好的方案之间切换 | 关闭 |
+| [`s03-thesis-reviewer`](deploy/hermes/roles/s03-thesis-reviewer.md) 理由核对员 | 核对持仓理由是否还成立，只出报告 | 开启，每天两次 |
+| [`s03-research-weekly`](deploy/hermes/roles/s03-research-weekly.md) 策略研究员 | 每周日复查主力因子还灵不灵，给周报写说明 | 开启，只出报告 |
+| [`s03-research`](deploy/hermes/roles/s03-research.md) 策略研究员（按需） | 按你的新想法跑因子和回测研究 | 只由你发起 |
+| [`s03-ops`](deploy/hermes/roles/s03-ops.md) 运维 | 每日检查、处理服务故障 | 开启 |
+| [`s03-analyst`](deploy/hermes/roles/s03-analyst.md) 告警分析 | 解释监控告警 | 开启 |
+| [`s03-review`](deploy/hermes/roles/s03-review.md) 每周复盘 | 读日志写复盘草稿 | 开启 |
+| [`s03-selfcheck`](deploy/hermes/roles/s03-selfcheck.md) 自检 | 检查子 agent 能否正常派出 | 安装自检时 |
 
 ### 版本计划
 
@@ -317,7 +373,8 @@ flowchart TD
 | v2.105 | 0x9e8b 首仓跟随的回测：重放他的历史真实成交，先核对能否重现原检验，再跑框架版并逐笔对照；不改交易规则 | [回测](docs/FOLLOW_0X9E8B.md#回测v2105) |
 | v2.106 | AI 因子交易员：LLM 每天按因子表和中长线波段风格打分、开仓、定大小和止损、平仓，风险上限仍由框架执行；登记后跑 12 周，和“只按因子排名”比较一次。单独的本地模拟盘，默认不启用 | [AI 因子交易员](docs/AI_FACTOR.md) |
 | v2.107 | 六个模块默认开启：安装脚本装好并启动交易计划、研究、临场交易员（只记纸面）、0x9e8b、AI 因子，运营者在 8 周实测结束后（2027-03-01）自动开启；每个可单独关掉，缺密钥的跳过并提示。各岗位的模型改由 agent 自己选，框架只记录 | [模块说明](docs/MODULES.md) |
-| v2.108 | 修复行情下载：交易计划和临场交易员由定时器启动时下载报错、持仓检查和前向实验不更新行情、资金费率和标记价一直读不到；重装后不再把 `plan.env` 等不含密钥的文件收紧到 agent 读不到；理由核对员改为默认开启，自检每 3 天自动运行一次 | [行情下载](docs/MODULES.md#行情下载v2108-修复)、[八个模块](docs/MODULES.md) |
+| v2.108 | 修复行情下载：交易计划和临场交易员由定时器启动时下载报错、持仓检查和前向实验不更新行情、资金费率和标记价一直读不到；重装后不再把 `plan.env` 等不含密钥的文件收紧到 agent 读不到；理由核对员改为默认开启，自检每 3 天自动运行一次 | [行情下载](docs/MODULES.md#行情下载v2108-修复)、[模块说明](docs/MODULES.md) |
+| v2.109 | 机构周报原文直接入库：不再先交给 LLM 整理，由程序截取相关段落，采纳或否决必须逐字引用并核对；机构评分停用，归因改为按每份报告。策略研究员默认开启，每周日用新行情复查四个主力因子，只出报告。整体架构图和岗位表重画 | [机构周报](docs/REPORTS.md)、[策略研究员](docs/TRACK.md)。8 周实测期间服务器不用为它更新 |
 | v2.83–v2.84 | 第三步临场下单：模拟盘实测验收（要等前面各步启用后由你安排）、真钱试点（未开发，等关卡 3 由你决定） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。
@@ -355,9 +412,11 @@ flowchart TD
 | 4 研究工具 | v2.91 | 恢复 MCP 研究工具，只给研究 agent，默认不启用 | 开发版，默认不启用 |
 | 5 因子公式 | 未定 | 国泰君安 191（不依赖 A 股字段的部分）和学术 12 个因子；由策略研发负责 | 开工问题已确认；先跑现有因子基准，出来后再补 |
 
-服务器在 8 周测试结束前保持 v2.87，以上版本只在仓库里开发。
+服务器在 8 周测试（2027-01-04 至 03-01）期间保持 v2.108，之后的版本只在仓库里开发；策略研究员有自己的目录，可以单独打开。
 
-### v2.59 机构周报研究库
+### v2.59 机构周报
+
+> v2.109 起（用户决定 2027-01-02）周报原文直接入库，下面的“结构化提取”和 v2.63 的机构评分已停用，保留作设计记录。现在的做法见 [REPORTS](docs/REPORTS.md)。
 
 **信息类型与优先级**（用户初步建议，未经周报数据验证）
 
@@ -383,7 +442,7 @@ flowchart TD
 
 - **综合判断（v2.60，已完成）**：快照可选加入资金费率、标记价和机构周报观点（`--sources`，为 v2.64 的 A/B/C 分组准备）；每次判断记录每条观点采纳、否决或只记录的理由，支持和反驳的数据字段，以及 1–5 条重新评估条件。链上、ETF 资金流、未平仓量和事件日历不在这一版（用户决定 2026-12-20）。
 - **交易执行（v2.61–v2.62）**：AgentPlan 读取计划库，在独立的官方模拟盘 bot 上挂限价单、定仓、止损、分批止盈；订单与计划库同步，异常订单按现有止损缺失、部分成交卡住机制处理。计划额度改为按账户和现有持仓合并计量。
-- **机构观点评分（v2.63）**：按来源统计 7 日、30 日方向准确率和宏观、拐点判断表现；考虑预测周期、市场基准、样本量、观点模糊程度和机构之间的信息重复：几家机构说的是同一件事（观点相似度高）时按一份证据计，不当作多份独立证据（参考 AlphaAgent 的去重与防拥挤思路）。初期不给任何机构固定交易权重。
+- **机构观点评分（v2.63，v2.109 起停用）**：按来源统计 7 日、30 日方向准确率和宏观、拐点判断表现；考虑预测周期、市场基准、样本量、观点模糊程度和机构之间的信息重复：几家机构说的是同一件事（观点相似度高）时按一份证据计，不当作多份独立证据（参考 AlphaAgent 的去重与防拥挤思路）。初期不给任何机构固定交易权重。
 - **多组前向验证（v2.64）**：同一交易范围、风险预算和执行规则下比较三组。A 组：行情、技术指标、市场状态；B 组：A + 新闻与宏观事件；C 组：B + 机构周报。看扣除手续费、资金费、滑点后的每笔 R、最大回撤、错误方向交易、错过的机会、极端行情表现、周报实际影响决策的频率、模型调用与订阅成本。初期先在同一份市场快照上并行生成三组决策记录，不必部署三个 bot。已实现为 `s03ft forward`（见 [docs/FORWARD.md](docs/FORWARD.md)）：B 组的新闻事件数从 EQN 新闻事件文件统计，三组结果都用离线 15m 模拟计算（用户决定 2026-12-20）。
   - **评估协议**（参考 QBX 与 Hard to Fool，用户决定 2026-12-20）：开跑前冻结评估条件和各组配置；数据按时间分为观察期、确认期和只能打开一次的留出期，打开前先写下不可改的记录；除了更晚的时间段，还要用一批没参与研究的币做确认；被选中的结果要能按记录重放复现。
   - **同时满足才通过**：扣费后为正、成本加倍后仍为正、按周分块的 bootstrap 下界为正、每 4 周分段大多数为正（几个月的前向做不到按年，用户决定 2026-12-20），不看单一分数。笔数门槛、分段长度、置信水平等数值在登记实验时由你填写。

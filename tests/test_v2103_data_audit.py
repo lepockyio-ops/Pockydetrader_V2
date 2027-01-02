@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from fwresearch import eqn, universe as U, usdata as UD  # noqa: E402
-from s03ft import live, reports as R, testnet_ops as T  # noqa: E402
+from s03ft import live, testnet_ops as T  # noqa: E402
 from test_v222 import NOW, FakeClient, rest  # noqa: E402
 from test_v277_live import BTC, bounds, con, data, enter, rec, write_bars  # noqa: E402,F401
 from test_v290_shadow_costs import END, pos  # noqa: E402
@@ -160,15 +160,6 @@ def test_pull_continues_after_a_gap():
         return [[i * step, 1, 1, 1, 1, 1] for i in range(since // step + (since % step > 0), since // step + limit) if i in have]
 
     assert [r[0] // step for r in UD._pull(fetch, "X", "1h", 0, 500 * step)] == sorted(have)
-
-
-@pytest.mark.parametrize("v,text,ok", [
-    (42000, "阻力 142000", False), (42000, "阻力 420001", False), (42000, "阻力 42,000 附近", True), (200, "支撑 1,200", False),
-    (42000, "支撑42000，43000", True), (43000, "支撑42000，43000", True), (43000, "42000,43000", True), (42000, "42000,43000", True),
-    (1200, "1 200 点", True), (1200, "1200.00", True), (1200, "1200.5", False), (0.65, "10.65", False), (0.65, "0.650", True),
-    (48000, "48k", True), (48000, "148k", False), (100, "支撑 100，200", True), (200, "支撑 100，200", True), (42000, "42000usdt。", True)])
-def test_number_must_be_a_whole_number_in_the_text(v, text, ok):
-    assert R._number_in_text(v, text) is ok
 
 
 def test_failed_permutation_is_retried_on_resume(tmp_path, monkeypatch):

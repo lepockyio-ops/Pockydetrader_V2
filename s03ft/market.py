@@ -1,7 +1,8 @@
 """v2.55 本地观察。只读行情，单独保留快照和模拟判断，不接交易引擎。
 
-v2.60：快照可选加入衍生品（资金费率、标记价）和机构周报观点（--sources），判断须逐条处理观点、
-分开写支持和反驳的数据、给出重新评估条件。不带 --sources 时仍按 v2.55 格式。"""
+v2.60：快照可选加入衍生品（资金费率、标记价）和机构周报（--sources），判断须逐份处理周报、
+分开写支持和反驳的数据、给出重新评估条件。不带 --sources 时仍按 v2.55 格式。
+v2.109：周报由程序直接截取原文，不再经 LLM 整理；采纳或否决须附原文引句，由程序核对。"""
 from __future__ import annotations
 
 import hashlib
@@ -210,7 +211,7 @@ def _derivs(a, stem, as_of, frames):
 def _research(pair, as_of):
     from s03ft import reports
 
-    return reports.snapshot_views(as_of, pair.split("/")[0])
+    return reports.excerpts(as_of, pair.split("/")[0])
 
 
 def _fields(snap):
@@ -317,7 +318,7 @@ def validate(d, snap, now):
 
 
 def _validate_synth(d, snap, now):
-    """v2.60 综合判断：每条机构观点都要处理并写理由；支持与反驳分开；方向判断不能只靠周报。"""
+    """v2.60 综合判断：每份机构周报都要处理并写理由；支持与反驳分开；方向判断不能只靠周报。"""
     required = {"snapshot_id", "view", "thesis", "confidence", "model", "prompt_version", "sources",
                 "report_views", "supporting", "contradicting", "reassess_if"}
     if d["view"] in ("long", "short"):
@@ -332,17 +333,25 @@ def _validate_synth(d, snap, now):
         raise ValueError("置信度应在 0 至 1 之间")
     if d["sources"] != snap["sources"]:
         raise ValueError("sources 须照抄快照的来源列表")
-    ids = [v["view_id"] for v in snap.get("research", [])]
+    views = {v["view_id"]: v for v in snap.get("research", [])}
+    raw = any("excerpts" in v for v in views.values())          # v2.109 起是原文截取；以前的快照是整理过的观点，没有 quote
+    keys = {"view_id", "stance", "reason"} | ({"quote"} if raw else set())
     rv = d["report_views"]
-    if not isinstance(rv, list) or any(not isinstance(x, dict) or set(x) != {"view_id", "stance", "reason"} for x in rv):
-        raise ValueError("report_views 每项须恰好包含 view_id / stance / reason")
+    if not isinstance(rv, list) or any(not isinstance(x, dict) or set(x) != keys for x in rv):
+        raise ValueError(f"report_views 每项须恰好包含 {sorted(keys)}")
     got = [x["view_id"] for x in rv]
-    if len(set(got)) != len(got) or set(got) != set(ids):
-        raise ValueError("快照里的每条机构观点都要处理一次，不能多也不能少")
+    if len(set(got)) != len(got) or set(got) != set(views):
+        raise ValueError("快照里的每份机构周报都要处理一次，不能多也不能少")
     for x in rv:
         if x["stance"] not in STANCES:
             raise ValueError(f"stance 只允许 {STANCES}")
         _text(x, "reason", 300)
+        if raw and not (x["quote"] is None and x["stance"] == "noted"):
+            from s03ft import reports
+
+            _text(x, "quote", 300)
+            if not reports.quote_found(x["quote"], views[x["view_id"]]):
+                raise ValueError("quote 在给出的周报原文里找不到（采纳或否决须逐字摘录）")
     fields = _fields(snap)
     sup, con = d["supporting"], d["contradicting"]
     if (not isinstance(sup, list) or not sup or not isinstance(con, list)
@@ -353,7 +362,7 @@ def _validate_synth(d, snap, now):
     if set(sup) & set(con):
         raise ValueError("同一字段不能既支持又反驳")
     if d["view"] != "wait" and not any(not k.startswith("context.") for k in sup):
-        raise ValueError("方向判断须至少有一个行情或衍生品字段支持，不能只靠机构观点")
+        raise ValueError("方向判断须至少有一个行情或衍生品字段支持，不能只靠机构周报")
     as_of = _fresh(snap, now)
     cond = d["reassess_if"]
     if not isinstance(cond, list) or not 1 <= len(cond) <= REASSESS_MAX:
@@ -374,7 +383,7 @@ def _validate_synth(d, snap, now):
 
 
 def usage(records):
-    """按机构观点统计采纳、否决、只记录的次数（v2.63 机构评分用）。"""
+    """按报告统计采纳、否决、只记录的次数（v2.63；v2.109 起一份报告一条）。"""
     out = {}
     for r in records:
         snap, dec = r["snapshot"], r["decision"]
@@ -479,6 +488,6 @@ def add_parser(sub, emit):
     cmd.add_argument("--as-of", help="回放时间，含时区。不填则按采集时间前向记录")
     cmd.add_argument("--context", type=Path, help="可选的脱敏 JSON 摘要")
     cmd.add_argument("--sources", nargs="+", choices=SOURCES,
-                     help="v2.60 来源：market 必选，可加 derivs（资金费率、标记价）、research（机构周报观点）；不填为 v2.55 格式")
+                     help="v2.60 来源：market 必选，可加 derivs（资金费率、标记价）、research（机构周报原文截取）；不填为 v2.55 格式")
     cmd.add_argument("--funding-tf", choices=["1h", "4h", "8h"], default="8h", help="资金费率文件周期，按交易所设置（默认 8h）")
     cmd.add_argument("--mark-tf", choices=sorted(DERIV_PERIODS), default="8h", help="标记价文件周期，按交易所设置（默认 8h）")

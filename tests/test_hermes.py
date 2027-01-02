@@ -161,8 +161,8 @@ def test_hermes_dispatcher_and_role_templates():
         r = (H / "roles" / f"{role}.md").read_text("utf-8")
         assert f"`{skill}`" in r and "approved" in r and "freqtrade trade" in r
         assert ("delegate_task" in r) is spawn and (("不能**再派生" in r) is (not spawn))
-    assert set(wake.ROLES) == {"s03-ops", "s03-analyst", "s03-research", "s03-review", "s03-trader", "s03-observer", "s03-reports",
-                               "s03-plan-trader", "s03-operator", "s03-live-trader", "s03-thesis-reviewer", "s03-factor-trader"}
+    assert set(wake.ROLES) == {"s03-ops", "s03-analyst", "s03-research", "s03-review", "s03-trader", "s03-observer",
+                               "s03-plan-trader", "s03-operator", "s03-live-trader", "s03-thesis-reviewer", "s03-factor-trader", "s03-research-weekly"}
 
 
 # ------------------------------------------------------------------ v2.107：记录实际用的模型
