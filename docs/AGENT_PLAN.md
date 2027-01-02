@@ -98,7 +98,7 @@ AgentPlan 每轮发现这种计划就向交易所查清，**只撤单或平仓�
 | 定时器（v2.107 起默认启用） | 时间（示例值） | 做什么 |
 |---|---|---|
 | `s03-wake-plan.timer` | 每天 00:16 UTC | `analyze`：`freqtrade download-data` 更新公开行情（K 线、资金费率、标记价）→ 每个交易对一份快照 → 观察员判断 → 判断为多或空时交给交易员 `s03-plan-trader` → 交易员选 submit 时调用 `gate plan submit` |
-| `s03-plan-check.timer` | 每 4 小时的第 1 分钟 | `check`：`gate plan list` 取活动计划，每份取一份新快照交给交易员，按返回的 hold / cancel / tighten / exit 调用代理 |
+| `s03-plan-check.timer` | 每 4 小时的第 1 分钟 | `check`：`gate plan list` 取活动计划，有要检查的就先更新这些交易对的行情（v2.108；以前不更新，快照会因行情过期被拒），每份取一份新快照交给交易员，按返回的 hold / cancel / tighten / exit 调用代理 |
 | `s03-plan-report.timer` | 每周一 01:00 UTC | `report`：上一周的 `s03ft agent report`，见[周报](#周报v265) |
 
 - **时效**：判断和提交都要在快照所在的 15 分钟 K 线内完成（v2.60）。脚本在交易员前、提交前各核对一次，过了就记为 `timeout`，不提交。

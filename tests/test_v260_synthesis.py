@@ -93,6 +93,25 @@ def test_derivs_cut_at_snapshot_with_basis(env):
     assert pd.Timestamp(d["mark_closed_at"]) <= pd.Timestamp(NOW)
 
 
+def test_derivs_reads_the_files_freqtrade_really_writes(env):
+    """v2.108：freqtrade 2026.11 把 8 小时结算的费率也存成 1h 文件名，标记价没有 8h。以前按默认的 8h 找，两项一直缺失。"""
+    funding(env, end=NOW)
+    (env / "TEST_USDT_USDT-8h-funding_rate.feather").rename(env / "TEST_USDT_USDT-1h-funding_rate.feather")
+    mark(env)
+    for i, extra in enumerate(((), ("--funding-tf", "8h", "--mark-tf", "8h"), ("--funding-tf", "1h", "--mark-tf", "1h"))):
+        d = obs(capture(env, "--sources", "market", "derivs", *extra, wake=f"w{i}"))["snapshot"]["derivs"]
+        assert d["missing"] == [] and d["mark_tf"] == "1h" and "basis_pct" in d and len(d["funding_history"]) == market.FUNDING_N, extra
+
+
+def test_funding_staleness_uses_the_real_settlement_interval(env):
+    f = env / "TEST_USDT_USDT-1h-funding_rate.feather"
+    for step, age, missing in ((8, 15, []), (8, 25, ["funding"]), (1, 1, []), (1, 4, ["funding"])):     # 每 8 小时 / 每小时结算
+        dates = pd.date_range(end=pd.Timestamp(NOW) - pd.Timedelta(hours=age), periods=12, freq=f"{step}h")
+        pd.DataFrame({"date": dates, "funding_rate": 0.0001}).to_feather(f)
+        d = obs(capture(env, "--sources", "market", "derivs", wake=f"s{step}a{age}"))["snapshot"]["derivs"]
+        assert [x for x in d["missing"] if x == "funding"] == missing, (step, age)
+
+
 def test_derivs_missing_is_recorded_and_not_citable(env):
     s = snap(env, "market", "derivs")
     assert s["snapshot"]["derivs"]["missing"] == ["funding", "mark"]

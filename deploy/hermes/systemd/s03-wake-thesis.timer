@@ -1,8 +1,9 @@
 [Unit]
-Description=v2.99：每天两次核对持仓的入场理由（示例值，默认不启用；排在临场交易员下载行情之后）
+Description=v2.99：每天两次核对持仓的入场理由（示例值；v2.108 起由 s03-modules 默认启用）
 
 [Timer]
-OnCalendar=*-*-* 00,12:20:00 UTC
+# 东京 13:10 和 01:10。排在交易计划的持仓检查（每 4 小时的第 1 分钟）和临场交易员下载行情之后，避开每天 00:16 UTC 的计划分析
+OnCalendar=*-*-* 04,16:10:00 UTC
 Persistent=false
 
 [Install]

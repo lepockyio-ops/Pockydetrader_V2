@@ -322,6 +322,29 @@ def test_hermes_check_full_run_with_fake_hermes(tmp_path, capsys, monkeypatch):
     assert any("send" in c for c in calls)
 
 
+def test_scheduled_check_runs_every_third_day_and_reports(tmp_path, capsys, monkeypatch):
+    """v2.108（用户决定 2027-01-02）：每 3 天一次，结果发给用户；跨月也是 3 天。"""
+    monkeypatch.setattr(CHK, "SKILLS_DIR", str(tmp_path / "skills"))
+    env = {**_env(tmp_path, "nothing"), "S03_HERMES_DELIVER": "telegram"}
+    sent = []
+
+    def run(cmd, input=None, **kw):
+        if "send" in cmd:
+            sent.append(cmd[-1])
+        return SimpleNamespace(returncode=0, stdout="RESULT=BLOCKED", stderr="")
+
+    day0 = 20820                                                         # 2027-01-02
+    ran = []
+    for d in range(40):
+        n = len(sent)
+        CHK.main(["--scheduled"], env, run, clock=lambda: (day0 + d) * 86400 + 11400)
+        ran += [d] if len(sent) > n else []
+    assert ran == list(range(0, 40, 3))
+    assert sent[0].startswith("[S03 自检] ") and "2_skills_visible" in sent[0] and "4_deny_match" not in sent[0]
+    assert CHK.summary({"1_config": {"status": "PASS", "note": ""}, "5_send": {"status": "SKIP", "note": ""}}).startswith("[S03 自检] 全部通过")
+    assert "1 项" in CHK.summary({"4_deny_match": {"status": "UNKNOWN", "note": "没拿到明确结果"}})
+
+
 def test_okx_configs_use_qqq_for_us_equity():
     """用户决定 2026-12-12：OKX、Binance 配置里美股永续的行情状态看 QQQ 永续（Binance 在 v2.48 加）；Hyperliquid 不设。"""
     for name in ("config-sim-okx.json", "config-test-okx.json", "config-testnet-okx.json"):

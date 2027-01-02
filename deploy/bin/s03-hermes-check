@@ -3,6 +3,7 @@
 
   /usr/local/lib/s03/s03-hermes-check            全部检查（会真的调用几次模型，约几分钟）
   /usr/local/lib/s03/s03-hermes-check --offline  只查文件和配置，不调用模型
+  /usr/local/lib/s03/s03-hermes-check --scheduled  定时运行用（v2.108）：每 3 天真的查一次，并把结果发给你
 
 检查 v2.42–v2.44 没在真实 Hermes 上核实过的 5 件事，每项给出 PASS / FAIL / SKIP：
   1. hermes 能找到，配置里有 S03 需要的几项（技能目录、delegation 两层、无人值守 deny、S03 黑名单）
@@ -18,7 +19,9 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 
+EVERY_DAYS = 3                                     # 用户设定 2027-01-02：自检每 3 天一次
 SKILLS_DIR = "/usr/local/share/s03/hermes-skills"
 NEED_SKILLS = ("s03-dispatch", "s03ft-ops", "s03ft-alert", "s03ft-research", "s03ft-review")
 TOOLSETS = "terminal,file,delegation,skills,todo"
@@ -74,8 +77,20 @@ def oneshot(env: dict, hb: str, prompt: str, run=subprocess.run, timeout=600) ->
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 
-def main(argv=None, env=None, run=subprocess.run) -> int:
+def summary(res: dict) -> str:
+    """定时自检发给用户的一条消息。"""
+    bad = [f"- {k}：{v['note'][:200]}" for k, v in res.items() if v["status"] in ("FAIL", "UNKNOWN")]
+    if not bad:
+        return "[S03 自检] 全部通过：配置、技能、两层子 agent、命令黑名单。"
+    return f"[S03 自检] {len(bad)} 项没通过或没有明确结果：\n" + "\n".join(bad)
+
+
+def main(argv=None, env=None, run=subprocess.run, clock=time.time) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    scheduled = "--scheduled" in argv
+    if scheduled and int(clock() // 86400) % EVERY_DAYS:
+        print(f"今天不检查（每 {EVERY_DAYS} 天一次）")
+        return 0
     env = load_env() if env is None else env
     offline = "--offline" in argv
     res = {}
@@ -130,7 +145,8 @@ def main(argv=None, env=None, run=subprocess.run) -> int:
         else:
             prof = env.get("S03_HERMES_PROFILE", "").strip()
             try:
-                r = run([hb, *(("-p", prof) if prof else ()), "send", "--to", target, "[S03 自检] hermes send 测试消息"],
+                r = run([hb, *(("-p", prof) if prof else ()), "send", "--to", target,
+                         summary(res) if scheduled else "[S03 自检] hermes send 测试消息"],
                         capture_output=True, text=True, timeout=60)
                 ok = r.returncode == 0
                 put("5_send", "PASS" if ok else "FAIL",

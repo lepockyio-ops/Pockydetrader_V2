@@ -6,9 +6,9 @@
 #
 # 做的事：建用户与目录 → 安装 freqtrade 2026.11 与 s03ft → 生成配置与随机 token（只在文件不存在时）
 #        → 安装 systemd、sudoers、小工具 → 放置 agent 的规则、角色模板与技能（默认 Hermes） → enable 定时器 → 自检
-#        → 打开六个模块（v2.107，用户决定 2027-01-02：交易计划、研究、临场交易员、运营者、0x9e8b、AI 因子默认开启，见 docs/MODULES.md）
+#        → 打开八个模块（v2.107、v2.108，用户决定 2027-01-02：交易计划、研究、临场交易员、运营者、0x9e8b、AI 因子、理由核对员、自检默认开启，见 docs/MODULES.md）
 # 不做的事：不填交易所 API Key、不启动默认 bot（s03-freqtrade）、不改 dry_run、不修改你的 Hermes / OpenClaw 主配置。
-# --without follow,ai：这些模块不开，以后重装也不开；--no-modules：这次完全不碰模块。只有 Hermes 版有这六个模块。
+# --without follow,ai：这些模块不开，以后重装也不开；--no-modules：这次完全不碰模块。只有 Hermes 版有这八个模块。
 # --with-news：启用新闻采集（Odaily 每 5 分钟；存档 + 按币种的事件守卫，只收紧）和 EQN 事件触发扫描。都不需要密钥。
 # --with-vibe-trading（v2.91 恢复，用户决定 2026-12-24）：另建 /opt/s03/vt-venv 安装 Vibe-Trading，给 s03-research 找想法用；经 mcp-guard 白名单代理，
 #   没有交易类工具。只安装不启用：agent 配置里的 enabled 由你改。--with-blockbeats 已在 v2.41 删除。
@@ -240,11 +240,11 @@ if [[ $AGENT == openclaw ]]; then
   fake || systemctl disable --now s03-hermes-alerts.path s03-hermes-alerts.timer 2>/dev/null || true
   rm -rf "$SD/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.timer" "$SD/s03-hermes-alerts.service"
   fake || systemctl disable --now s03-wake-trader.timer s03-trader-check.timer s03-reports-fetch.timer s03-wake-forward.timer \
-    s03-wake-plan.timer s03-plan-check.timer s03-plan-report.timer s03-wake-operator.timer s03-agent-guard.timer s03-wake-live.timer s03-live-guard.timer s03-wake-thesis.timer s03-operator-on.timer 2>/dev/null || true
+    s03-wake-plan.timer s03-plan-check.timer s03-plan-report.timer s03-wake-operator.timer s03-agent-guard.timer s03-wake-live.timer s03-live-guard.timer s03-wake-thesis.timer s03-selfcheck.timer s03-operator-on.timer 2>/dev/null || true
   rm -f "$SD/s03-wake-trader.service" "$SD/s03-wake-trader.timer" "$SD/s03-trader-check.service" "$SD/s03-trader-check.timer"
   rm -f "$SD/s03-reports-fetch.service" "$SD/s03-reports-fetch.timer" "$SD/s03-reports-extract.service"
   rm -f "$SD/s03-wake-forward.service" "$SD/s03-wake-forward.timer"
-  for u in s03-wake-plan s03-plan-check s03-plan-report s03-wake-operator s03-agent-guard s03-wake-live s03-live-guard s03-wake-thesis s03-operator-on; do rm -f "$SD/$u.service" "$SD/$u.timer"; done
+  for u in s03-wake-plan s03-plan-check s03-plan-report s03-wake-operator s03-agent-guard s03-wake-live s03-live-guard s03-wake-thesis s03-selfcheck s03-operator-on; do rm -f "$SD/$u.service" "$SD/$u.timer"; done
   for u in s03-wake-daily.service s03-wake-weekly.service s03-notify-ops@.service s03-ft-monitor.service; do rm -f "$SD/$u.d/hermes.conf"; done
 else
   say "6/8 Hermes：在你已经装好的 Hermes agent（账号 $OC_USER）上配置，主 agent 调度 + 角色子 agent（v2.44）"
@@ -309,14 +309,17 @@ else
   # 熔断状态目录归 s03trader，agent 只读，不能放在 agent 可写的 /var/lib/s03-live
   install -m 0644 "$SRC/deploy/agent-live/risk.example.json" "$R/etc/s03/agent-live/risk.example.json"
   install -d -m 2750 "$R/var/lib/s03-live-risk"; own "s03trader:$OC_GROUP" "$R/var/lib/s03-live-risk"
-  # v2.99：交易理由跟踪（只出报告）。只安装不启用
+  # v2.99：交易理由跟踪（只出报告），v2.108 起由 s03-modules 启用；每 3 天自检（v2.108）
   if newfile "$E/thesis.env"; then install -m 0644 "$SRC/deploy/thesis.env.example" "$E/thesis.env"; fi
   sub "$H/systemd/s03-wake-thesis.service" "$SD/s03-wake-thesis.service"; install -m 0644 "$H/systemd/s03-wake-thesis.timer" "$SD/"
+  sub "$H/systemd/s03-selfcheck.service" "$SD/s03-selfcheck.service"; install -m 0644 "$H/systemd/s03-selfcheck.timer" "$SD/"
   # v2.98：临场单逐单确认。只放示例，不创建 confirm.json（由你写）
   install -m 0644 "$SRC/deploy/agent-live/confirm.example.json" "$R/etc/s03/agent-live/confirm.example.json"
   # v2.97：临场单自动回退与锁定。只放示例和定时器，不创建 guard.json（由你写），不启用定时器
   install -m 0644 "$SRC/deploy/agent-live/guard.example.json" "$R/etc/s03/agent-live/guard.example.json"
   sub "$H/systemd/s03-live-guard.service" "$SD/s03-live-guard.service"; install -m 0644 "$H/systemd/s03-live-guard.timer" "$SD/"
+  # v2.108：第 3 步把已有的 *.env 都收紧成只有 root 能读；这几个不含密钥，体检以 agent 账号读它们，重装后要恢复，否则临场交易员开不了
+  chmod 0644 "$E/forward.env" "$E/plan.env" "$E/live.env" "$E/thesis.env"; chmod 0640 "$E/reports.env"
   fake || systemctl daemon-reload
 fi
 
@@ -334,14 +337,14 @@ if ! fake; then
   fi
 fi
 
-# v2.107：六个模块默认开启。已有的配置不覆盖；缺密钥或数值的跳过并说明；一个模块出错不影响安装
+# v2.107：八个模块默认开启。已有的配置不覆盖；缺密钥或数值的跳过并说明；一个模块出错不影响安装
 if [[ $AGENT == hermes && $MODULES == 1 ]]; then
   ARGS=(on --agent-user "$OC_USER")
   [[ -n "$WITHOUT" ]] && ARGS+=(--without "$WITHOUT")
   fake && ARGS+=(--prefix "$R")
   python3 "$SRC/deploy/bin/s03-modules" "${ARGS[@]}" || echo "上面标“出错”的模块没有打开，其余安装不受影响。处理后运行 sudo s03-modules on <模块>"
 elif [[ -n "$WITHOUT" ]]; then
-  echo "--without 没有生效（OpenClaw 版没有这六个模块，或用了 --no-modules）"
+  echo "--without 没有生效（OpenClaw 版没有这八个模块，或用了 --no-modules）"
 fi
 
 say "8/8 自检"
@@ -369,6 +372,6 @@ cat <<EOF
      ok: true 后 systemctl start s03-news.timer；s03ft status 的 news_guard 应为 ok。
      EQN 事件触发扫描（v2.22，不需要密钥）：cd /opt/s03/ft-s03 && /opt/s03/venv/bin/python -m fwresearch news eqn-check 通过后
      systemctl start s03-news-eqn；python -m fwresearch news events --events-out /var/lib/s03-news/news_events.json 查看事件。
-  6. 六个模块（Hermes 版）：上面标“跳过”的按提示补齐后运行 sudo s03-modules on <模块>；关掉某个用 sudo s03-modules off <模块>；
+  6. 八个模块（Hermes 版）：上面标“跳过”的按提示补齐后运行 sudo s03-modules on <模块>；关掉某个用 sudo s03-modules off <模块>；
      查看用 s03-modules status。说明见 docs/MODULES.md。
 EOF

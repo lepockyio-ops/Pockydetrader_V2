@@ -355,7 +355,7 @@ class Data:
         if pair not in self.cache:
             stem = pair.replace("/", "_").replace(":", "_")
             self.cache[pair] = (sim.load_bars(self.dir / f"{stem}-15m-futures.{self.cfg['format']}"),
-                                sim.load_funding(self.dir / f"{stem}-{self.cfg['funding_tf']}-funding_rate.feather"))
+                                sim.load_funding(market.funding_file(self.dir, stem, self.cfg["funding_tf"])))
         return self.cache[pair]
 
 
@@ -364,7 +364,7 @@ def _simulate(cfg, data, w, group, call, now):
     if row["snapshot_id"] != call["snapshot_id"] or row["decision_hash"] != call["decision_hash"]:
         raise ValueError("观察库里的快照或判断与哈希链记录不一致")
     bars, funding = data.get(w["pair"])
-    period = timedelta(seconds=market.DERIV_PERIODS[cfg["funding_tf"]])
+    period = timedelta(seconds=market.funding_step([t for t, _ in funding[-market.FUNDING_N:]], cfg["funding_tf"]))
     return sim.simulate(row["decision"]["input"], row["snapshot"], market._utc(row["decision"]["recorded_at"]),
                         bars, funding, cfg["costs"], cfg["sim"], period)
 
@@ -559,7 +559,7 @@ def status(db, a, now):
     cfg = _config(db, a.experiment)
     period = period_of(cfg, now)
     return {"experiment": a.experiment, "period": period, "pairs": pairs_for(cfg, period) if period else [],
-            "on_schedule": _on_schedule(cfg, now), "groups": list(GROUPS)}
+            "on_schedule": _on_schedule(cfg, now), "groups": list(GROUPS), "venue": cfg["venue"], "tf": cfg["tf"], "format": cfg["format"]}
 
 
 # ------------------------------------------------------------------ 命令行

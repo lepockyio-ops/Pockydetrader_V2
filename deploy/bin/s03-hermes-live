@@ -68,17 +68,23 @@ def download(run, env, s, exchange, pairs, log):
         return
     data = Path(s["data_dir"])
     datadir = str(data.parent if data.name == "futures" else data)
+    userdir = Path(datadir) / "ft-userdir"                   # v2.108：定时器从 / 启动，不给这个目录 freqtrade 会直接报错退出
     cmd = [env.get("S03_FREQTRADE_BIN", "/opt/s03/venv/bin/freqtrade"), "download-data"]
     if env.get("S03_LIVE_FT_CONFIG", "").strip():
         cmd += ["-c", env["S03_LIVE_FT_CONFIG"].strip()]
     cmd += ["--exchange", exchange, "--trading-mode", "futures", "--pairs", *pairs, "--timeframes", *s["tf"],
             "--candle-types", "futures", "funding_rate", "mark", "--days", env.get("S03_LIVE_DOWNLOAD_DAYS", "60").strip(),
-            "--datadir", datadir, "--data-format-ohlcv", s["format"]]
+            "--datadir", datadir, "--userdir", str(userdir), "--data-format-ohlcv", s["format"]]
+    error = None
     try:
-        rc = getattr(run(cmd, capture_output=True, text=True, timeout=900), "returncode", 1)
-    except (OSError, subprocess.TimeoutExpired):
-        rc = 124
-    log("download", exit_code=rc, pairs=len(pairs))
+        userdir.mkdir(parents=True, exist_ok=True)
+        r = run(cmd, capture_output=True, text=True, timeout=900)
+        rc = getattr(r, "returncode", 1)
+        if rc:
+            error = ((getattr(r, "stderr", "") or getattr(r, "stdout", "") or "").strip().splitlines() or [""])[-1][-200:]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        rc, error = 124, type(e).__name__
+    log("download", exit_code=rc, pairs=len(pairs), **({"error": error} if error else {}))
 
 
 def valid(got, wake) -> bool:

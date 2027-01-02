@@ -7,6 +7,7 @@ import sqlite3
 from argparse import Namespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -483,6 +484,31 @@ def test_forward_script_random_order_and_failure_isolated():
     recs = [c for c in calls if c[1:3] == ["forward", "record"]]
     assert len(recs) == 3 and [r[r.index("--order") + 1] for r in recs] == ["0", "1", "2"]
     assert all("gate" not in c for c in calls)
+
+
+def test_forward_script_updates_data_before_the_first_snapshot(tmp_path, capsys):
+    """v2.108：以前没有任何一步更新行情，快照会因为 15 分钟 K 线过期被拒。"""
+    m = _load("s03-hermes-forward")
+    calls = []
+
+    def run(cmd, **k):
+        calls.append(cmd)
+        if cmd[1:3] == ["forward", "status"]:
+            return Result(out={"ok": True, "period": "observe", "on_schedule": True, "pairs": ["X/USDT:USDT"], "venue": "okx",
+                               "tf": ["15m", "1h"], "format": "feather"})
+        if cmd[1] == "download-data":
+            assert Path(cmd[cmd.index("--userdir") + 1]).is_dir()
+            return SimpleNamespace(returncode=2, stdout="", stderr="第一行\n交易所连不上")
+        return Result(out={"ok": True, "status": "ok"})
+    env = {"S03_FORWARD_DATA_DIR": str(tmp_path / "forward/futures")}
+    assert m.main(["exp1"], run=run, env=env) == 0                       # 下载失败不中止，过旧的数据由快照拒绝
+    kinds = [c[1] if c[1] == "download-data" else c[2] for c in calls]
+    assert kinds[:3] == ["status", "download-data", "snapshot"] and "交易所连不上" in capsys.readouterr().out
+    dl = calls[1]
+    assert dl[dl.index("--exchange") + 1] == "okx" and dl[dl.index("--datadir") + 1] == str(tmp_path / "forward")
+    calls.clear()
+    m.main(["exp1"], run=run, env={**env, "S03_FORWARD_DOWNLOAD": "0"})
+    assert not any(c[1] == "download-data" for c in calls)
 
 
 def test_forward_script_skips_off_schedule():

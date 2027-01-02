@@ -22,7 +22,7 @@
 - 子 agent 失败就如实报告，不要自己接手执行命令。完整流程见 `deploy/hermes/AGENTS.md`。
 - **代你交易·第一阶段**（v2.54，限模拟盘，默认观察。每次决策须记录编号、理由、数据依据与置信度，维持用 `s03ft gate maintain`）：`s03-trader` 角色可以用 `s03ft gate preset` 在 Pocky 写好的方案清单（`/etc/s03/agent-presets.json`）之间切换、只调低风险，
   仅在独立授权时用 `s03ft gate resume` 恢复监控的关键告警自动暂停。规则（间隔、空仓换策略、恢复条件）由白名单代理强制执行，见 `deploy/hermes/roles/s03-trader.md`。
-- **六个模块的开关**（v2.107，用户决定 2027-01-02：默认全部开启）：交易计划、研究、临场交易员（影子模式）、运营者（2027-03-01 起）、0x9e8b 跟随、AI 因子交易员由 `deploy/install.sh` 或 `sudo s03-modules on` 打开，缺的授权文件由它按 `docs/MODULES.md` 列出的数值生成。
+- **八个模块的开关**（v2.107、v2.108，用户决定 2027-01-02：默认全部开启）：交易计划、研究、临场交易员（影子模式）、运营者（2027-03-01 起）、0x9e8b 跟随、AI 因子交易员、理由核对员（只出报告）、自检（每 3 天一次）由 `deploy/install.sh` 或 `sudo s03-modules on` 打开，缺的授权文件由它按 `docs/MODULES.md` 列出的数值生成。
   `s03-modules on` 和 `s03-modules off` 只由 Pocky 以 root 运行，不要代做；`install.sh` 会顺带打开模块，列给 Pocky 确认时要写明；`s03-modules status` 只读，可以运行。生成的授权文件和边界文件与 Pocky 手写的同等对待：不要修改，也不要建议放宽里面的数值。
 - **第二步·全权运营**（v2.66–v2.70 开发版，档位 2；v2.107 起默认在 2027-03-01 自动开启，8 周实测期间必须保持关闭）：只有在 `/etc/s03/agent-bounds.json` 已启用（由 Pocky 写，或由 `s03-modules` 生成）且档位为 2 时，运营者 `s03-operator`（没有工具，只返回 JSON）才会被 `s03-hermes-operator` 唤醒，由脚本校验后调用 `s03ft gate tune|strategy|allocate`：在边界内选交易对、调风险系数（≤ 1）、按编号换参数、启用登记过且判定通过的策略、在默认策略和交易计划之间分风险份额。对话里不要直接调用这三个命令。
   自动回退后第二步被锁定，不要删除锁定标记（`/var/lib/s03-ft/agent-step2-lock.json`）或基准配置（`/etc/s03/agent-baseline.json`），解锁只由 Pocky 操作。不要读写或建议修改边界文件里的数值，被拒绝就如实报告；见 `docs/AGENT_OPERATOR.md`。
