@@ -245,21 +245,65 @@ Hermes 通过白名单代理操作。Agent 不接触密钥，不直接下单，�
 
 ```mermaid
 flowchart TD
-    A[付费机构周报] --> B[研究 Agent]
-    B --> C[结构化研究数据库]
-    C --> D[市场判断 Agent]
-    E[实时行情与技术指标] --> D
-    F[链上与资金流数据] --> D
-    G[新闻与宏观事件] --> D
-    D --> H[交易计划]
-    H --> I[框架风控校验]
-    I --> J[官方模拟盘]
-    J --> K[交易复盘与归因]
-    K --> L[机构观点有效性评估]
-    L --> C
+    subgraph IN[数据]
+        R[机构周报原文<br/>程序入库并截取，不经过 LLM]
+        M[K 线与技术指标<br/>资金费率、标记价]
+        E[新闻、财报和价格事件]
+        F[因子表]
+        W[0x9e8b 钱包的公开成交]
+    end
+    subgraph AG[LLM 岗位：只返回一个决定]
+        O[观察员] --> P[计划交易员]
+        L[临场交易员]
+        A[AI 因子交易员]
+        OP[运营者]
+    end
+    subgraph FW[框架代码：校验、定仓、止损、总开关]
+        G1[交易计划代理]
+        G2[临场边界核对]
+        G3[AgentFactor 策略]
+        G4[Follow0x9e8b 策略<br/>固定规则，没有 LLM]
+        G5[默认策略<br/>固定规则，没有 LLM]
+    end
+    subgraph EX[执行：都没有真钱]
+        D1[OKX 官方模拟盘]
+        D2[纸面记录]
+        D3[本地模拟盘]
+    end
+    R --> O
+    M --> O
+    M --> L
+    E --> L
+    F --> A
+    W --> G4
+    M --> G5
+    P --> G1 --> D1
+    L --> G2 --> D2
+    A --> G3 --> D3
+    G4 --> D3
+    G5 --> D3
+    OP -->|范围内调整| G5
+    D1 --> K[复盘与归因：只出报告]
+    D2 --> K
+    D3 --> K
 ```
 
-研究 Agent 只负责阅读、提取和整理，没有任何交易权限，和交易执行隔离；市场判断 Agent 给出研究判断，另行授权的交易员 Agent 才能提交交易计划；框架独立执行风控。
+图里的五个 LLM 岗位没有命令工具，只返回决定，由脚本核对后交给框架；下单、仓位、止损和风险上限由框架代码执行，agent 改不了上限。运营者只在你写的边界内调整。其余岗位不参与交易决定，或默认关闭，见下表。
+
+| 岗位 | 做什么 | v2.107 起的默认状态 |
+|---|---|---|
+| [`s03-observer`](deploy/hermes/roles/s03-observer.md) 观察员 | 看快照，给出做多、做空或等待的判断 | 随交易计划开启 |
+| [`s03-plan-trader`](deploy/hermes/roles/s03-plan-trader.md) 计划交易员 | 决定是否提交交易计划，管理已有计划 | 开启，官方模拟盘 |
+| [`s03-live-trader`](deploy/hermes/roles/s03-live-trader.md) 临场交易员 | 盘中决定开仓、收紧止损、减仓、平仓 | 开启，只记纸面 |
+| [`s03-factor-trader`](deploy/hermes/roles/s03-factor-trader.md) AI 因子交易员 | 每天按因子表打分，决定开仓和平仓 | 开启，本地模拟盘 |
+| [`s03-operator`](deploy/hermes/roles/s03-operator.md) 运营者 | 在边界内调交易对、风险份额、参数和策略 | 2027-03-01 起开启 |
+| [`s03-trader`](deploy/hermes/roles/s03-trader.md) 方案切换员 | 在你写好的方案之间切换 | 关闭 |
+| [`s03-thesis-reviewer`](deploy/hermes/roles/s03-thesis-reviewer.md) 理由核对员 | 核对持仓理由是否还成立，只出报告 | 关闭 |
+| [`s03-research`](deploy/hermes/roles/s03-research.md) 策略研究员 | 跑因子和回测研究 | 只由你发起 |
+| [`s03-ops`](deploy/hermes/roles/s03-ops.md) 运维 | 每日检查、处理服务故障 | 开启 |
+| [`s03-analyst`](deploy/hermes/roles/s03-analyst.md) 告警分析 | 解释监控告警 | 开启 |
+| [`s03-review`](deploy/hermes/roles/s03-review.md) 每周复盘 | 读日志写复盘草稿 | 开启 |
+| [`s03-selfcheck`](deploy/hermes/roles/s03-selfcheck.md) 自检 | 检查子 agent 能否正常派出 | 安装自检时 |
 
 ### 版本计划
 
