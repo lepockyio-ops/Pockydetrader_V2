@@ -49,6 +49,18 @@ def load_days(p: ai.Paths, reg: dict) -> list[dict]:
     return out
 
 
+def models(days: list[dict]) -> dict[str, int]:
+    """{实际做判断的模型: 有效回答次数}。做判断的是子 agent，查不到它时算主 agent 的。"""
+    n: dict[str, int] = {}
+    for d in days:
+        for v in d["votes"]:
+            if v["ok"]:
+                m = v.get("models") or {}
+                k = " + ".join(m.get("sub") or m.get("main") or ["未知"])
+                n[k] = n.get(k, 0) + 1
+    return dict(sorted(n.items(), key=lambda x: -x[1]))
+
+
 def progress(days: list[dict], trades: list[dict], reg: dict, now: datetime) -> dict:
     """只有次数，没有盈亏。agreement：同一天几次回答之间打分的平均排序相关，越高说明 LLM 越稳定。"""
     start, end = (datetime.strptime(reg[k], "%Y-%m-%d").replace(tzinfo=timezone.utc) for k in ("start", "end"))
@@ -57,7 +69,7 @@ def progress(days: list[dict], trades: list[dict], reg: dict, now: datetime) -> 
     for d in days:
         v = [x["scores"] for x in d["votes"] if x["ok"]]
         agree += [rank_corr([a[c] for c in a], [b[c] for c in a]) for i, a in enumerate(v) for b in v[i + 1:]]
-    return {"start": reg["start"], "end": reg["end"], "model": reg["model"], "total_days": (end - start).days, "passed_days": passed, "valid_days": len(days),
+    return {"start": reg["start"], "end": reg["end"], "models": models(days), "total_days": (end - start).days, "passed_days": passed, "valid_days": len(days),
             "invalid_votes": sum(not x["ok"] for d in days for x in d["votes"]), "dropped_items": sum(len(x.get("dropped", [])) for d in days for x in d["votes"]),
             "open_decisions": sum(len(d["open"]) for d in days), "close_decisions": sum(len(d["close"]) for d in days), "trades": len(trades),
             "agreement": round(statistics.fmean(agree), 2) if agree else None}
@@ -146,7 +158,8 @@ def text(r: dict) -> str:
     if r["status"] == "unregistered":
         return f"还没有登记正式测试。已有 {r['trial_days']} 天试运行，不计入测试"
     g = r["progress"]
-    out = [f"测试 {g['start']} 至 {g['end']}（UTC），模型 {g['model']}",
+    out = [f"测试 {g['start']} 至 {g['end']}（UTC）",
+           "实际用的模型（agent 自己选）：" + ("、".join(f"{k} {n} 次" for k, n in g["models"].items()) or "还没有记录"),
            f"已过 {g['passed_days']} / {g['total_days']} 天，有效 {g['valid_days']} 天；开仓决定 {g['open_decisions']} 个，平仓决定 {g['close_decisions']} 个，实际成交 {g['trades']} 笔",
            f"无效回答 {g['invalid_votes']} 次，去掉的单条 {g['dropped_items']} 条；几次回答的一致程度 {'-' if g['agreement'] is None else g['agreement']}（1 = 完全一致）"]
     if r["status"] == "running":

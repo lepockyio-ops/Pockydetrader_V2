@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""六个模块的开关（v2.107，用户决定 2027-01-02：默认全部开启）。只由用户以 root 运行，agent 不得调用 on / off。
+
+  sudo s03-modules on [模块…] [--without 模块,模块] [--agent-user 账号] [--operator-from 2027-03-01]
+  sudo s03-modules off 模块…        # 停掉并记住，以后重装也不会再打开
+  s03-modules status                # 只读
+
+  follow    0x9e8b 首仓跟随（本地模拟盘）          plan      交易计划（OKX 官方模拟盘）
+  ai        AI 因子交易员（本地模拟盘）            live      临场交易员（影子模式，只记纸面成交）
+  research  前向实验 + 机构周报（只做研究记录）    operator  运营者（默认 2027-03-01 起自动开启）
+
+install.sh 最后会运行 on；也可以从新克隆的目录单独运行（sudo python3 deploy/bin/s03-modules on），不更新主程序 /opt/s03。
+规则：已有的配置和授权文件一律不覆盖；缺密钥或缺数值的模块跳过并说明；某个模块出错不影响其他模块。
+没有任何真钱路径：只生成本地模拟盘、官方模拟盘和影子模式的配置。数值的来源见 docs/MODULES.md。
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+OPERATOR_FROM = "2027-03-01"                       # 用户设定 2027-01-02：8 周实测结束后再开，以免影响实测
+CRYPTO = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
+OKX_KEYS = ("FREQTRADE__EXCHANGE__KEY", "FREQTRADE__EXCHANGE__SECRET", "FREQTRADE__EXCHANGE__PASSWORD")
+NAMES = {"plan": "交易计划", "research": "研究", "live": "临场交易员", "operator": "运营者", "follow": "0x9e8b 跟随", "ai": "AI 因子交易员"}
+ALIASES = {"0x9e8b": "follow", "ai-factor": "ai"}
+UNITS = {
+    "plan": ("s03-wake-plan.timer", "s03-plan-check.timer", "s03-plan-report.timer"),
+    "research": ("s03-wake-forward.timer", "s03-reports-fetch.timer"),
+    "live": ("s03-wake-live.timer",),
+    "operator": ("s03-operator-on.timer", "s03-wake-operator.timer", "s03-agent-guard.timer"),
+    "follow": ("s03-follow-0x9e8b.service",),
+    "ai": ("s03-ai-factor-run.timer", "s03-ai-factor.service"),
+}
+PLAN_BOT = ("s03-ft-agent-monitor", "s03-freqtrade-agent", "s03-ft-agent-gate")
+# 复制到单独目录时不带的内容（和 install.sh 相同，另去掉本地运行产生的文件）
+SKIP = {"user_data/data", "user_data/backtest_results", "user_data/logs", "user_data/ai_factor", "user_data/follow_0x9e8b",
+        "user_data/config-private.json", "monitor/var", "research/results", "research/lab", ".git", ".hypothesis", ".pytest_cache"}
+
+
+class Skip(Exception):
+    """这个模块现在开不了；内容就是告诉用户缺什么。"""
+
+
+class Box:
+    """目标机器。prefix 非空 = 测试用的假根目录：照样写文件，不改属主、不碰 systemd。"""
+
+    def __init__(self, src: Path, prefix: str = "", agent: str = "", now=None, run=None):
+        self.src, self.prefix, self.agent, self.calls = src, prefix, agent, []
+        self.now = now or dt.datetime.now(dt.timezone.utc)
+        self.fake = bool(prefix) and run is None
+        self._run = run or subprocess.run
+        self.group = agent
+        self.home = f"/home/{agent}"
+        if agent and not prefix:
+            import grp
+            import pwd
+            u = pwd.getpwnam(agent)
+            self.group, self.home = grp.getgrgid(u.pw_gid).gr_name, u.pw_dir
+
+    def p(self, path: str) -> Path:
+        return Path(self.prefix + path)
+
+    def sh(self, *cmd: str, check: bool = True):
+        self.calls.append(" ".join(cmd))
+        if self.fake:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        r = self._run(list(cmd), capture_output=True, text=True)
+        if check and r.returncode:
+            raise RuntimeError(f"{' '.join(cmd)}：{(r.stderr or r.stdout or '').strip()[-300:]}")
+        return r
+
+    def systemctl(self, *a: str, check: bool = True):
+        return self.sh("systemctl", *a, check=check)
+
+    def running(self, unit: str) -> bool:
+        return not self.fake and self.systemctl("is-active", "--quiet", unit, check=False).returncode == 0
+
+    def own(self, owner: str, path: Path, recursive: bool = False) -> None:
+        if not self.prefix:
+            self.sh("chown", *(["-R"] if recursive else []), owner, str(path))
+
+    def folder(self, path: str, mode: int, owner: str) -> Path:
+        d = self.p(path)
+        d.mkdir(parents=True, exist_ok=True)
+        self.own(owner, d)
+        d.chmod(mode)
+        return d
+
+    def new(self, path: str, text: str, mode: int = 0o644) -> bool:
+        """只在文件不存在时写（root 拥有）。返回是否写了。"""
+        f = self.p(path)
+        if f.exists() or f.is_symlink():
+            return False
+        f.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as h:
+            h.write(text)
+        f.chmod(mode)
+        return True
+
+    def new_json(self, path: str, body: dict, mode: int = 0o644) -> bool:
+        return self.new(path, json.dumps(body, ensure_ascii=False, indent=2) + "\n", mode)
+
+    def json(self, path: str) -> dict:
+        try:
+            d = json.loads(self.p(path).read_text("utf-8"))
+        except (OSError, ValueError) as e:
+            raise Skip(f"{path} 读不了（{type(e).__name__}）") from None
+        if not isinstance(d, dict):
+            raise Skip(f"{path} 不是 JSON 对象")
+        return d
+
+    def env(self, path: str) -> dict:
+        """环境文件里的键值；读不到 = 空。值可能是密钥，只用来判断填没填，不输出。"""
+        out = {}
+        with contextlib.suppress(OSError):
+            for line in self.p(path).read_text("utf-8").splitlines():
+                k, sep, v = line.strip().partition("=")
+                if sep and not k.startswith("#"):
+                    out[k.strip()] = v.strip().strip("\"'")
+        return out
+
+    def unit(self, name: str) -> str:
+        return f"/etc/systemd/system/{name}"
+
+    def need_units(self, *names: str) -> None:
+        miss = [n for n in names if not self.p(self.unit(n)).exists()]
+        if miss:
+            raise Skip(f"没有安装 {'、'.join(miss)}：先运行 sudo bash deploy/install.sh")
+
+    def own_copy(self, dst: str, needs: str, owner: str) -> bool:
+        """把当前版本复制成这个模块自己的目录；已有目录一律不动（测试期间不能换代码）。"""
+        if self.p(dst).exists():
+            if not (self.p(dst) / needs).exists():
+                raise Skip(f"{dst} 已存在，但里面没有 {needs}：核对后自己处理，脚本不覆盖")
+            return False
+        if not (self.src / needs).exists():
+            raise Skip(f"{self.src} 里没有 {needs}：从新版本的仓库目录运行本脚本")
+
+        def ignore(d, names):
+            rel = Path(d).relative_to(self.src).as_posix()
+            return [n for n in names if n == "__pycache__" or n.endswith(".egg-info") or ".sqlite" in n
+                    or (n if rel == "." else f"{rel}/{n}") in SKIP]
+
+        tmp = self.p(dst + ".new")
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(self.src, tmp, ignore=ignore)
+        tmp.rename(self.p(dst))
+        self.sh("chmod", "-R", "u+rwX,go+rX,go-w", str(self.p(dst)))         # 克隆时的 umask 可能让服务账号读不了
+        self.own("root:root", self.p(dst), recursive=True)
+        self.own(owner, self.p(dst) / "user_data", recursive=True)
+        return True
+
+    def no_twin(self, strategy: str, unit: str) -> None:
+        """同一台机器上已经有人在跑同一个策略（不是我们的服务）：不再开第二份。"""
+        if self.fake or self.running(unit):
+            return
+        if self.sh("pgrep", "-f", f"strategy {strategy}( |$)", check=False).returncode == 0:
+            raise Skip(f"这台服务器上已经有另一份 {strategy} 在运行，没有再开第二份")
+
+
+# ------------------------------------------------------------------ 各模块。返回一行说明；开不了就抛 Skip
+def follow(b: Box) -> str:
+    unit = "s03-follow-0x9e8b.service"
+    b.no_twin("Follow0x9e8b", unit)
+    b.own_copy("/srv/s03-follow", "user_data/strategies/Follow0x9e8b.py", "s03trader:s03trader")
+    b.new("/etc/s03/follow-0x9e8b-limits.json", (b.src / "deploy/follow/follow-0x9e8b-limits.example.json").read_text("utf-8"))
+    lim = b.json("/etc/s03/follow-0x9e8b-limits.json").get("fw_limits") or {}
+    if not lim.get("risk_per_trade") or not lim.get("max_open_risk"):
+        raise Skip("/etc/s03/follow-0x9e8b-limits.json 的 risk_per_trade 或 max_open_risk 没填（示例里是 0.002 和 0.02）")
+    b.new(b.unit(unit), (b.src / "deploy/follow" / f"{unit}.example").read_text("utf-8"))
+    b.systemctl("daemon-reload")
+    b.systemctl("enable", "--now", unit)
+    return f"本地模拟盘已启动：单笔风险 {lim['risk_per_trade']:.2%}，总风险 {lim['max_open_risk']:.2%}"
+
+
+def ai(b: Box) -> str:
+    b.no_twin("AgentFactor", "s03-ai-factor.service")
+    b.own_copy("/srv/s03-ai-factor", "user_data/strategies/AgentFactor.py", f"{b.agent}:{b.group}")
+    for name in ("s03-ai-factor.service", "s03-ai-factor-run.service", "s03-ai-factor-run.timer"):
+        text = (b.src / "deploy/ai-factor" / f"{name}.example").read_text("utf-8")
+        b.new(b.unit(name), text.replace("User=CHANGE_ME", f"User={b.agent}").replace("Group=CHANGE_ME", f"Group={b.group}"))
+    b.systemctl("daemon-reload")
+    b.systemctl("enable", "--now", "s03-ai-factor.service", "s03-ai-factor-run.timer")
+    if b.p("/srv/s03-ai-factor/user_data/ai_factor/register.json").exists():
+        return "本地模拟盘运行中，12 周测试已登记"
+    return "本地模拟盘已启动，每天东京 09:50 决定一次。试运行 2 到 3 天后由你登记开始日期（docs/AI_FACTOR.md）"
+
+
+def _doctor(b: Box) -> None:
+    """s03ft live-doctor（只读体检）有不通过的项就不启用定时器。"""
+    r = b.sh("/usr/local/bin/s03ft", "live-doctor", "--agent-user", b.agent, "--json", check=False)
+    if r.returncode:
+        try:
+            bad = [f"{c['item']}：{c['detail']}（{c['fix']}）" for c in json.loads(r.stdout)["checks"] if c["status"] == "fail"]
+        except (ValueError, KeyError, TypeError):
+            bad = [(r.stdout or r.stderr or "").strip()[-300:]]
+        raise Skip("\n".join(["体检没通过，处理后运行 sudo s03-modules on live："] + bad))
+
+
+def live(b: Box) -> str:
+    b.need_units("s03-wake-live.timer", "s03-wake-live.service")
+    b.new("/etc/s03/live.env", (b.src / "deploy/agent-live/live.env.example").read_text("utf-8"))
+    d = json.loads((b.src / "deploy/agent-live/bounds.example.json").read_text("utf-8"))
+    d.update(enabled=True, mode="shadow", authorized_from=b.now.isoformat(timespec="seconds"))
+    d["pair_pool"] = {"crypto": CRYPTO, "us_equity": ["NVDA/USDT:USDT", "TSLA/USDT:USDT", "AAPL/USDT:USDT"]}
+    if not b.env("/etc/s03/live.env").get("S03_NEWS_FILE"):
+        d["wake"]["events"] = [e for e in d["wake"]["events"] if e != "news"]      # 没配新闻文件时体检会不通过
+    b.new_json("/etc/s03/agent-live/bounds.json", d)
+    b.new("/etc/s03/agent-live/agent-level", "3\n")
+    have, level = b.json("/etc/s03/agent-live/bounds.json"), b.p("/etc/s03/agent-live/agent-level").read_text("utf-8").strip()
+    if have.get("enabled") is not True or level != "3":
+        raise Skip(f"你已有的设定是关闭的（bounds.json 的 enabled = {have.get('enabled')}，档位 {level}），没有改动")
+    data = b.env("/etc/s03/live.env").get("S03_LIVE_DATA_DIR", "")
+    if data.startswith("/var/lib/s03-live/") and not b.p(data).exists():
+        b.p(data).mkdir(parents=True)
+        b.own(f"{b.agent}:{b.group}", b.p("/var/lib/s03-live"), recursive=True)
+    _doctor(b)
+    b.systemctl("enable", "--now", "s03-wake-live.timer")
+    if have.get("mode") != "shadow":
+        return f"唤醒已启动。注意：你已有的边界文件写的是 mode = {have.get('mode')}，没有改动"
+    return "影子模式已启动，只记纸面成交，不下单"
+
+
+def research(b: Box) -> str:
+    done, miss = [], []
+    b.need_units("s03-wake-forward.timer", "s03-reports-fetch.timer")
+    if b.env("/etc/s03/forward.env").get("S03_FORWARD_EXPERIMENT"):
+        b.systemctl("enable", "--now", "s03-wake-forward.timer")
+        done.append("前向实验的定时唤醒已启动")
+    else:
+        miss.append("前向实验：还没登记。登记后把实验名填进 /etc/s03/forward.env 的 S03_FORWARD_EXPERIMENT（docs/FORWARD.md）")
+    e = b.env("/etc/s03/reports.env")
+    if e.get("S03_GDRIVE_FOLDER_ID") and b.p(e.get("S03_GDRIVE_TOKEN") or "/etc/s03/gdrive-token.json").exists():
+        b.systemctl("enable", "--now", "s03-reports-fetch.timer")
+        done.append("机构周报每周扫描已启动")
+    else:
+        miss.append("机构周报：还没有你的 Google 授权或文件夹编号（docs/REPORTS.md 的第一次设置）")
+    if not done:
+        raise Skip("\n".join(miss))
+    return "\n".join(done + [f"没开 {m}" for m in miss])
+
+
+def _plan_fresh(b: Box) -> None:
+    """全新安装时按已定数值建独立实例。已经有任何一部分就不进来，避免把两套拼在一起。"""
+    a, root = "/etc/s03/agent-plan", "/var/lib/s03-ft-agent"
+    if any(b.p(f"{root}/{f}").exists() for f in ("execution.sqlite", "tradesv3.agent-testnet.sqlite")):
+        raise Skip(f"{a}/ft-config.json 不见了，但 {root} 里有以前的记录：核对后自己处理，脚本不重建")
+    half = [f for f in ("testnet.env", "gate.env", "monitor.env", "gate.token") if b.p(f"{a}/{f}").exists()]
+    if half:
+        raise Skip(f"{a}/ 里有 {'、'.join(half)}，但没有 ft-config.json：独立实例只建了一半，按 docs/AGENT_PLAN.md 补完")
+    b.folder(a, 0o755, "root:root")
+    b.folder(root, 0o755, "s03trader:s03trader")
+    for d in ("user_data", "user_data/data", "user_data/logs"):
+        b.folder(f"{root}/{d}", 0o750, "s03trader:s03trader")
+    b.folder("/var/lib/s03-plan-input", 0o2750, f"{b.agent}:s03trader")     # agent 写观察库和行情，计划代理只读
+    cfg = json.loads((b.src / "user_data/config-testnet-okx.json").read_text("utf-8"))
+    cfg.update(strategy="AgentPlan", bot_name="s03-freqtrade-agent", initial_state="paused", force_entry_enable=False, timeframe="15m",
+               position_adjustment_enable=True, max_entry_position_adjustment=0, use_exit_signal=True,
+               db_url=f"sqlite:///{root}/tradesv3.agent-testnet.sqlite", pairlists=[{"method": "StaticPairList"}],
+               fw_kill_switch={"enabled": True, "daily_dd_pct": 3.0},
+               api_server={"enabled": True, "listen_ip_address": "127.0.0.1", "listen_port": 8081, "verbosity": "error",
+                           "enable_openapi": False, "CORS_origins": []})
+    cfg["fw_limits"].update(risk_per_trade=0.00406, max_open_risk=0.0203)
+    cfg["exchange"]["pair_whitelist"] = CRYPTO
+    user, pw, token = "s03api", secrets.token_urlsafe(36), secrets.token_urlsafe(36)
+    b.new(f"{a}/testnet.env", "# 填 OKX Demo Trading 的 Key（独立的模拟账户，不和其他 bot 共用；不要填正式账户的 Key）\n"
+          + "".join(f"{k}=\n" for k in OKX_KEYS)
+          + f"FREQTRADE__API_SERVER__USERNAME={user}\nFREQTRADE__API_SERVER__PASSWORD={pw}\n"
+          f"FREQTRADE__API_SERVER__JWT_SECRET_KEY={secrets.token_urlsafe(36)}\nFREQTRADE__API_SERVER__WS_TOKEN={secrets.token_urlsafe(36)}\n", 0o600)
+    b.new(f"{a}/gate.env", f"FT_API_USER={user}\nFT_API_PASS={pw}\nS03_PLAN_GATE_TOKEN={token}\n", 0o600)
+    b.new(f"{a}/monitor.env", f"FT_API_USER={user}\nFT_API_PASS={pw}\n", 0o600)
+    if b.new(f"{a}/gate.token", token + "\n", 0o400):
+        b.own(f"{b.agent}:{b.group}", b.p(f"{a}/gate.token"))
+    mon = (b.src / "deploy/agent-plan/monitor.example.toml").read_text("utf-8").split("\n", 1)[1]      # 去掉“请填写”那行说明
+    b.new(f"{a}/monitor.toml", mon.replace('venue = "auto"', 'venue = "okx"').replace("pairs = []", f"pairs = {json.dumps(CRYPTO)}"))
+    b.new_json(f"{a}/ft-config.json", cfg)                                  # 最后写：有它才算建好
+
+
+def _plan_env(b: Box, policy: dict) -> None:
+    """plan.env 还是空模板时，按授权文件填交易所、交易对和数据来源。填过的不动。"""
+    f = b.p("/etc/s03/plan.env")
+    b.new("/etc/s03/plan.env", (b.src / "deploy/plan.env.example").read_text("utf-8"))
+    if b.env("/etc/s03/plan.env").get("S03_PLAN_EXCHANGE"):
+        return
+    rep = b.env("/etc/s03/reports.env")
+    src = [s for s in policy["allowed_sources"] if s != "research" or rep.get("S03_GDRIVE_FOLDER_ID")]
+    text = f.read_text("utf-8")
+    for k, v in (("EXCHANGE", policy["exchange"]), ("PAIRS", " ".join(policy["pairs"])), ("SOURCES", " ".join(src))):
+        text = re.sub(rf"^S03_PLAN_{k}=.*$", lambda _, k=k, v=v: f"S03_PLAN_{k}={v}", text, flags=re.M)
+    f.write_text(text, "utf-8")
+
+
+def plan(b: Box) -> str:
+    a, root = "/etc/s03/agent-plan", "/var/lib/s03-ft-agent"
+    b.need_units(*UNITS["plan"])
+    if not b.p(f"{a}/ft-config.json").exists():
+        _plan_fresh(b)
+    if b.p(f"{a}/policy.json").exists() or b.json(f"{a}/ft-config.json")["exchange"].get("name") == "okx":
+        b.new_json(f"{a}/policy.json", {
+            "enabled": True, "exchange": "okx", "pairs": CRYPTO, "allowed_sources": ["market", "derivs", "research"],
+            "authorized_from": b.now.isoformat(timespec="seconds"), "max_daily": 3, "max_active": 3, "max_valid_minutes": 1440,
+            "max_zone_pct": 1.0, "min_first_r": 1.0, "max_quote_age_s": 60})
+    else:
+        raise Skip(f"{a}/policy.json 没有，而已有的实例不是 OKX：授权文件由你写")
+    b.new(f"{a}/agent-level", "1.5\n")
+    policy, level = b.json(f"{a}/policy.json"), b.p(f"{a}/agent-level").read_text("utf-8").strip()
+    if policy.get("enabled") is not True or level != "1.5":
+        raise Skip(f"你已有的授权是关闭的（policy.json 的 enabled = {policy.get('enabled')}，档位 {level}），没有改动")
+    _plan_env(b, policy)
+    miss = [f for f in ("testnet.env", "gate.env", "monitor.env", "gate.token", "monitor.toml") if not b.p(f"{a}/{f}").exists()]
+    if miss:
+        raise Skip(f"{a}/ 里缺 {'、'.join(miss)}（docs/AGENT_PLAN.md 的核对事项）")
+    if policy["exchange"] == "okx" and not all(b.env(f"{a}/testnet.env").get(k) for k in OKX_KEYS):
+        raise Skip(f"文件都准备好了，只差密钥：把 OKX Demo Trading 的 Key、Secret、Passphrase 填进 {a}/testnet.env，再运行 sudo s03-modules on plan")
+    for u in PLAN_BOT:
+        b.new(b.unit(f"{u}.service"), (b.src / "deploy/agent-plan" / f"{u}.service.example").read_text("utf-8"))
+    b.systemctl("daemon-reload")
+    if not b.p(f"{root}/execution.sqlite").exists():
+        if b.p(f"{root}/tradesv3.agent-testnet.sqlite").exists():
+            raise Skip(f"{root}/execution.sqlite 不见了，但有以前的交易记录：核对后自己处理，脚本不重建")
+        b.sh("runuser", "-u", "s03trader", "--", "/opt/s03/venv/bin/python", "-c", "from s03ft import plan_execution as b; b.init_book()")
+    b.systemctl("start", *(f"{u}.service" for u in PLAN_BOT))
+    b.systemctl("enable", "--now", *UNITS["plan"])
+    return "模拟盘和定时唤醒已启动。bot 每次启动后是暂停的，暂停时不接受新计划，核对后由你解除暂停"
+
+
+def _operator_from(state: dict) -> dt.datetime:
+    return dt.datetime.fromisoformat(state.get("operator_from") or OPERATOR_FROM).replace(tzinfo=dt.timezone.utc)
+
+
+def operator(b: Box) -> str:
+    when = _operator_from(load_state(b))
+    b.need_units("s03-agent-guard.timer", "s03-wake-operator.timer")
+    if b.p("/var/lib/s03-ft/agent-step2-lock.json").exists():
+        raise Skip("自动回退后已锁定（/var/lib/s03-ft/agent-step2-lock.json）：核对原因、由你解锁后再开")
+    day = when.strftime("%Y-%m-%d")
+    if b.now < when:
+        b.p(b.unit("s03-operator-on.service")).write_text(
+            "[Unit]\nDescription=v2.107：到日期后开启运营者（8 周实测结束之后，用户设定 2027-01-02）\n\n[Service]\nType=oneshot\n"
+            f"ExecStart=/usr/local/sbin/s03-modules on operator --scheduled --agent-user {b.agent}\n", "utf-8")
+        b.p(b.unit("s03-operator-on.timer")).write_text(
+            f"[Unit]\nDescription=v2.107：{day} 00:00 UTC 开启运营者\n\n[Timer]\nOnCalendar={day} 00:00:00 UTC\nPersistent=true\n\n"
+            "[Install]\nWantedBy=timers.target\n", "utf-8")
+        b.systemctl("daemon-reload")
+        b.systemctl("enable", "s03-operator-on.timer")
+        b.systemctl("restart", "s03-operator-on.timer")                     # 改过日期时要重新读
+        return f"等待中：{day} 00:00 UTC（东京 09:00）自动开启，在那之前什么都不动"
+    d = {k: v for k, v in json.loads((b.src / "deploy/agent/agent-bounds.example.json").read_text("utf-8")).items() if k != "_字段"}
+    d.update(_说明="由 s03-modules 生成。数值全部是示例值，没有经过数据验证，由你修改；含义见 docs/AGENT_OPERATOR.md",
+             enabled=True, authorized_from=b.now.isoformat(timespec="seconds"))
+    changed = b.new_json("/etc/s03/agent-bounds.json", d)
+    if b.json("/etc/s03/agent-bounds.json").get("enabled") is not True:
+        raise Skip("你已有的 /etc/s03/agent-bounds.json 是 enabled = false，没有改动")
+    b.systemctl("enable", "--now", "s03-agent-guard.timer")                 # 自动回退检查必须先开
+    f = b.p("/etc/s03/agent-level")
+    if not f.exists() or f.read_text("utf-8").strip() != "2":
+        f.write_text("2\n", "utf-8")
+        f.chmod(0o644)
+        changed = True
+    if changed:
+        b.systemctl("restart", "s03-ft-gate")
+    b.systemctl("enable", "--now", "s03-wake-operator.timer")
+    b.systemctl("disable", "--now", "s03-operator-on.timer", check=False)
+    return "已开启：每周一东京 10:30 唤醒，只能在 /etc/s03/agent-bounds.json 的范围内调整模拟盘"
+
+
+MODULES = {"plan": plan, "research": research, "live": live, "operator": operator, "follow": follow, "ai": ai}
+
+
+# ------------------------------------------------------------------ 开关状态
+STATE = "/etc/s03/modules.json"
+
+
+def load_state(b: Box) -> dict:
+    return b.json(STATE) if b.p(STATE).exists() else {"off": []}
+
+
+def save_state(b: Box, state: dict) -> None:
+    f = b.p(STATE)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", "utf-8")
+    f.chmod(0o644)
+
+
+def turn_on(b: Box, names: list[str], without: list[str], when: str | None, scheduled: bool = False) -> int:
+    state = load_state(b)
+    if scheduled and "operator" in state.get("off", []):                    # 定时器到点时，用户已经关掉了
+        return 0
+    off = (set(state.get("off", [])) - set(names)) | set(without)
+    state["off"] = sorted(off)
+    if when:
+        state["operator_from"] = when
+    save_state(b, state)
+    me = b.p("/usr/local/sbin/s03-modules")
+    if Path(__file__).resolve() != me.resolve():
+        me.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(__file__, me)
+        me.chmod(0o755)
+    bad = 0
+    print("\n== 模块（默认全部开启；关掉某个：sudo s03-modules off <模块>）")
+    for name in names or MODULES:
+        if name in off:
+            tag, text = "已关闭", f"要打开：sudo s03-modules on {name}"
+        else:
+            try:
+                tag, text = "开启", MODULES[name](b)
+                if text.startswith("等待中"):
+                    tag, text = "等待", text.removeprefix("等待中：")
+            except Skip as e:
+                tag, text = "跳过", str(e)
+            except Exception as e:                                          # 一个模块出错不影响其他模块
+                tag, text, bad = "出错", f"{type(e).__name__}：{e}", 1
+        print(f"[{tag}] {NAMES[name]}（{name}）" + "".join(f"\n    {line}" for line in text.splitlines()))
+    return bad
+
+
+def turn_off(b: Box, names: list[str]) -> int:
+    state = load_state(b)
+    state["off"] = sorted(set(state.get("off", [])) | set(names))
+    save_state(b, state)
+    for name in names:
+        for u in UNITS[name]:
+            if b.p(b.unit(u)).exists():
+                b.systemctl("disable", "--now", u, check=False)
+        note = ""
+        if name == "operator":
+            f = b.p("/etc/s03/agent-level")
+            if f.exists() and f.read_text("utf-8").strip() == "2":
+                f.write_text("0\n", "utf-8")
+                b.systemctl("restart", "s03-ft-gate", check=False)
+                note = "，档位已改回 0。已生效的调整不会撤销（docs/AGENT_OPERATOR.md）"
+        elif name == "plan":
+            note = "，不再有新计划。模拟盘 bot 还在运行，继续管理已有持仓"
+        elif name in ("follow", "ai"):
+            note = "。已有的模拟持仓不会自动平"
+        print(f"[已关闭] {NAMES[name]}（{name}）{note}")
+    return 0
+
+
+def status(b: Box) -> int:
+    off = load_state(b).get("off", [])
+    for name in MODULES:
+        print(f"{NAMES[name]}（{name}）" + ("：已关闭" if name in off else ""))
+        for u in UNITS[name] + (tuple(f"{x}.service" for x in PLAN_BOT) if name == "plan" else ()):
+            if b.p(b.unit(u)).exists():
+                r = b.systemctl("is-active", u, check=False)
+                print(f"    {u}：{(r.stdout or '').strip() or '未知'}")
+    return 0
+
+
+def _names(text: list[str]) -> list[str]:
+    out = [ALIASES.get(t.lower(), t.lower()) for x in text for t in x.split(",") if t]
+    bad = [t for t in out if t not in MODULES]
+    if bad:
+        raise SystemExit(f"没有这个模块：{'、'.join(bad)}。可用的：{'、'.join(MODULES)}")
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="s03-modules", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=("on", "off", "status"))
+    ap.add_argument("modules", nargs="*")
+    ap.add_argument("--without", action="append", default=[], help="这次和以后都不开的模块，逗号分隔；正在运行的不会被停掉")
+    ap.add_argument("--agent-user", default="", help="运行 Hermes 的账号，默认是执行 sudo 的账号")
+    ap.add_argument("--operator-from", help=f"运营者自动开启的日期（UTC），默认 {OPERATOR_FROM}；实测延期时改这个")
+    ap.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--prefix", default="", help="只用于测试：假的根目录")
+    a = ap.parse_args(argv)
+    names, without = _names(a.modules), _names(a.without)
+    if a.operator_from:
+        try:
+            a.operator_from = dt.date.fromisoformat(a.operator_from).isoformat()
+        except ValueError:
+            raise SystemExit("--operator-from 要写成 2027-03-01 这样的日期") from None
+    here = Path(__file__).resolve().parents[2]
+    src = here if (here / "deploy/install.sh").exists() else Path(a.prefix + "/opt/s03/ft-s03")
+    if a.cmd == "status":
+        return status(Box(src, a.prefix))
+    if not a.prefix and os.geteuid() != 0:
+        raise SystemExit("请用 root 运行（sudo s03-modules …）")
+    if a.cmd == "off":
+        if not names:
+            raise SystemExit("要关掉哪个模块？例如 sudo s03-modules off follow")
+        return turn_off(Box(src, a.prefix), names)
+    user = a.agent_user or os.environ.get("SUDO_USER", "")
+    if user in ("", "root"):
+        raise SystemExit("请用平时运行 Hermes 的账号执行 sudo，或加 --agent-user <那个账号>")
+    b = Box(src, a.prefix, user)
+    if not a.prefix and not Path("/opt/s03/venv/bin/python").exists():
+        raise SystemExit("还没安装主程序：先运行 sudo bash deploy/install.sh")
+    return turn_on(b, names, without, a.operator_from, a.scheduled)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,8 +1,11 @@
 """v2.42：Hermes 版（一个 agent + 普通子 agent）：唤醒脚本、告警队列、配置片段、部署布局。"""
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import importlib.util
@@ -162,6 +165,51 @@ def test_hermes_dispatcher_and_role_templates():
                                "s03-plan-trader", "s03-operator", "s03-live-trader", "s03-thesis-reviewer", "s03-factor-trader"}
 
 
+# ------------------------------------------------------------------ v2.107：记录实际用的模型
+def _state_db(path, usage=True):
+    """Hermes 1.0 会话库里用到的几列（2027-01-02 用真实的 Hermes 核对过）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE sessions(id TEXT PRIMARY KEY, parent_session_id TEXT, model TEXT)")
+        db.executemany("INSERT INTO sessions VALUES(?,?,?)", [("p1", None, "big"), ("c1", "p1", "small"), ("g1", "c1", "tiny"), ("x", None, "other")])
+        if usage:
+            db.execute("CREATE TABLE session_model_usage(session_id TEXT, model TEXT, task TEXT, api_call_count INTEGER)")
+            db.executemany("INSERT INTO session_model_usage VALUES(?,?,?,?)",
+                           [("p1", "big", "", 2), ("p1", "title", "title_generation", 1), ("c1", "backup", "", 1), ("x", "other", "", 3)])
+    db.close()
+
+
+def test_wake_records_models_actually_used(tmp_path, capsys):
+    _state_db(tmp_path / "h/.hermes/state.db")
+    env = {"HOME": str(tmp_path / "h"), "S03_HERMES_WORKDIR": str(tmp_path)}
+    run = FakeRun()
+    run_ = lambda cmd, **kw: SimpleNamespace(returncode=0, stdout="好", stderr="\nsession_id: p1\n") if "chat" in cmd else run(cmd, **kw)  # noqa: E731
+    assert wake.main(["s03-ops", "每日例行"], env=env, run=run_) == 0
+    want = {"main": ["big"], "sub": ["backup", "tiny"]}                                  # 以实际计费的模型为准，没有计费记录的用会话里写的
+    row = json.loads((tmp_path / "h/.local/state/s03/hermes-models.jsonl").read_text("utf-8"))
+    assert row["role"] == "s03-ops" and row["models"] == want and "models: " + json.dumps(want) in capsys.readouterr().err
+
+
+def test_models_unknown_never_breaks_the_wake(tmp_path):
+    _state_db(tmp_path / ".hermes/profiles/s03/state.db", usage=False)
+    env = {"HOME": str(tmp_path)}
+    err = "session_id: p1"
+    assert wake.models_used(err, env) is None                                            # 默认 profile 没有会话库
+    assert wake.models_used(err, {**env, "S03_HERMES_PROFILE": "s03"}) == {"main": ["big"], "sub": ["small", "tiny"]}
+    assert wake.models_used(err, {**env, "HERMES_HOME": str(tmp_path / ".hermes/profiles/s03")})["main"] == ["big"]
+    assert wake.models_used("", env) is None and wake.models_used("session_id: 没有这个", {**env, "S03_HERMES_PROFILE": "s03"}) is None
+    (tmp_path / ".hermes/state.db").write_text("坏文件", "utf-8")
+    assert wake.models_used(err, env) is None
+
+
+def test_framework_never_picks_a_model():
+    """用户 2027-01-02：各岗位用什么模型由 agent 自己设置，框架里不指定。"""
+    for f in (*(ROOT / "deploy/hermes").rglob("*.yaml"), ROOT / "deploy/openclaw/openclaw.s03.json5"):
+        assert not re.search(r"^[^#/]*\bmodel\b\s*:", f.read_text("utf-8"), re.M), f.name
+    for f in (ROOT / "deploy/bin").glob("s03-hermes-*"):
+        assert "--model" not in f.read_text("utf-8") and "--provider" not in f.read_text("utf-8"), f.name
+
+
 # ------------------------------------------------------------------ 部署
 @pytest.mark.skipif(shutil.which("bash") is None, reason="需要 bash")
 def test_install_hermes_and_switch_back(tmp_path):
@@ -191,5 +239,6 @@ def test_install_hermes_and_switch_back(tmp_path):
     r = inst("--agent", "openclaw")                                                    # 切回 OpenClaw
     assert r.returncode == 0, r.stderr[-2000:]
     assert not (sd / "s03-wake-daily.service.d/hermes.conf").exists() and not (sd / "s03-hermes-alerts.path").exists()
+    assert not (sd / "s03-operator-on.timer").exists()                                 # v2.107：到点开启运营者的定时器也移除
     assert (fr / "home/openclaw/.openclaw/workspace-s03-ops/AGENTS.md").exists()
     assert os.access(fr / "usr/local/lib/s03/s03-hermes-wake", os.X_OK)              # 旧脚本留着无害

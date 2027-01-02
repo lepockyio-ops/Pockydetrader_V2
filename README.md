@@ -1,4 +1,4 @@
-# Pockydetrader_V2 · Learner v2.106 开发版 · 含 v2.83 离线证据采集
+# Pockydetrader_V2 · Learner v2.107 开发版 · 含 v2.83 离线证据采集
 
 Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研究、回测、模拟交易、订单执行与监控。
 
@@ -63,6 +63,7 @@ Learner 基于 Freqtrade，支持加密货币和美股永续合约的策略研�
 | 风险 | 策略自带单笔 0.406%、总在险 2.03%，开启回撤降险 |
 | 持仓 | 加密货币和美股永续各 5 个名额，含入场挂单 |
 | 保护与权限 | 已配置交易所止损，日内回撤总开关关闭，Agent 默认无切换及恢复权限 |
+| 六个模块（v2.107） | 交易计划、研究、临场交易员（只记纸面）、0x9e8b、AI 因子安装时默认开启，运营者从 2027-03-01 起。都没有真钱路径，可单独关掉，见[六个模块](docs/MODULES.md) |
 
 ## 3. 准备环境与本地试跑
 
@@ -109,7 +110,7 @@ python examples/plan_demo.py
 
 ## 7. 策略层
 
-[MartinLukPullback](user_data/strategies/MartinLukPullback.py) 用日线判断趋势，等待小时线回踩均线后确认入场。仓库另含 [MartinLukML05](user_data/strategies/MartinLukML05.py) 和按行情分配子策略的 [FwRouter](user_data/strategies/FwRouter.py)。[Follow0x9e8b](user_data/strategies/Follow0x9e8b.py)（v2.104）跟随一个 Hyperliquid 公开地址的首次建仓，只能用于本地模拟盘和回测（v2.105），默认不启用，见[说明](docs/FOLLOW_0X9E8B.md)。[AgentFactor](user_data/strategies/AgentFactor.py)（v2.106）由 LLM 每天按因子表和交易风格决定开平仓，只能用于 OKX 本地模拟盘，默认不启用，见[说明](docs/AI_FACTOR.md)。
+[MartinLukPullback](user_data/strategies/MartinLukPullback.py) 用日线判断趋势，等待小时线回踩均线后确认入场。仓库另含 [MartinLukML05](user_data/strategies/MartinLukML05.py) 和按行情分配子策略的 [FwRouter](user_data/strategies/FwRouter.py)。[Follow0x9e8b](user_data/strategies/Follow0x9e8b.py)（v2.104）跟随一个 Hyperliquid 公开地址的首次建仓，只能用于本地模拟盘和回测（v2.105），v2.107 起默认开启，见[说明](docs/FOLLOW_0X9E8B.md)。[AgentFactor](user_data/strategies/AgentFactor.py)（v2.106）由 LLM 每天按因子表和交易风格决定开平仓，只能用于 OKX 本地模拟盘，v2.107 起默认开启，见[说明](docs/AI_FACTOR.md)。
 
 自定义策略继承 `FrameworkStrategy`，可从 [MyStrategy.py](user_data/strategies/MyStrategy.py) 开始。策略提供 `enter_long` 或 `enter_short` 和绝对止损价 `fw_stop`，可另设挂单价、最差入场价及信号优先级。接口约定见[策略模板](docs/STRATEGY_TEMPLATE.md)。
 
@@ -142,11 +143,11 @@ python examples/plan_demo.py
 | [市场观察](docs/OBSERVATION.md) | 从本地已收盘数据生成快照，记录判断、依据和缺报，区分历史回放与前向观察 |
 | [离线计划](docs/PLAN_MANAGEMENT.md) | 手动导入前向判断，在 SQLite 中登记实验额度、取消、到期和重启核对。记录标记为 `executable=false`，不会发送订单 |
 | [多来源综合判断](docs/SYNTHESIS.md) | 行情快照可选加入资金费率、标记价和当前有效的机构周报观点（按快照时刻截断）；观察员必须逐条写明采纳、否决或只记录及理由，支持和反驳的数据分开写，并给出重新评估条件；只凭周报不能给出方向。只产生研究记录，不下单 |
-| [机构周报研究库](docs/REPORTS.md) | 每周只读扫描 Google Drive 指定文件夹，新报告转文字后由没有工具的研究 agent 整理成结构化记录。校验引文、页码和价位，按发布、收到及入库三者最晚时间截断。没有交易权限，定时器默认不启用 |
+| [机构周报研究库](docs/REPORTS.md) | 每周只读扫描 Google Drive 指定文件夹，新报告转文字后由没有工具的研究 agent 整理成结构化记录。校验引文、页码和价位，按发布、收到及入库三者最晚时间截断。没有交易权限，你完成 Google 授权后由 `s03-modules` 启用 |
 | [机构评分与交易归因](docs/ATTRIBUTION.md) | 本地日线核对 7 日与 30 日方向、宏观倾向和反转表现，跨机构合并重复观点。独立模拟盘按观察、计划、平仓串联，汇总净盈亏和 R。只读，默认不运行，不改变交易权重 |
-| [多组前向验证](docs/FORWARD.md) | 同一份行情读数派生三组快照（A 行情 + 衍生品，B 再加新闻事件数，C 再加机构周报），观察员分别判断，按 15m K 线离线模拟扣费后的每笔 R。先登记后运行，确认期结束后计算，留出期只能打开一次，记录写进只追加的哈希链并可重放。只产生研究记录，唤醒定时器默认不启用 |
-| [AgentPlan 独立模拟执行](docs/AGENT_PLAN.md) | 另行授权后，交易员 Agent 可自动提交新的前向判断。15 分钟收盘确认，入场前复查最新成交价，框架负责限价、定仓、止损和分批止盈。默认关闭 |
-| [AgentPlan 交易计划闭环（v2.65）](docs/AGENT_PLAN.md#定时唤醒v265) | 定时唤醒观察员和交易员 `s03-plan-trader`，交易员决定提交或放弃；成交后可收紧止损（只能收紧）或请求平掉这份计划的仓，由策略执行；`s03ft agent report` 每周与默认策略对照。定时器只安装不启用 |
+| [多组前向验证](docs/FORWARD.md) | 同一份行情读数派生三组快照（A 行情 + 衍生品，B 再加新闻事件数，C 再加机构周报），观察员分别判断，按 15m K 线离线模拟扣费后的每笔 R。先登记后运行，确认期结束后计算，留出期只能打开一次，记录写进只追加的哈希链并可重放。只产生研究记录，登记实验后由 `s03-modules` 启用 |
+| [AgentPlan 独立模拟执行](docs/AGENT_PLAN.md) | 另行授权后，交易员 Agent 可自动提交新的前向判断。15 分钟收盘确认，入场前复查最新成交价，框架负责限价、定仓、止损和分批止盈。v2.107 起默认开启，密钥由你填 |
+| [AgentPlan 交易计划闭环（v2.65）](docs/AGENT_PLAN.md#定时唤醒v265) | 定时唤醒观察员和交易员 `s03-plan-trader`，交易员决定提交或放弃；成交后可收紧止损（只能收紧）或请求平掉这份计划的仓，由策略执行；`s03ft agent report` 每周与默认策略对照。v2.107 起默认开启 |
 | [AgentPlan 订单对账](docs/AGENT_PLAN.md#订单同步与恢复) | 核对订单、实际持仓和总风险，重启后补记成交与平仓。零成交撤单须有交易所回报和空仓证据，无法核实则保留占用，禁止重挂 |
 | 官方模拟盘对账 | 只读比较交易所持仓、挂单、止损与本地数据库，列出差异 |
 
@@ -166,6 +167,7 @@ python examples/plan_demo.py
 | 运行测试并列出跳过原因 | `python -m pytest -q -rs -p no:cacheprovider` |
 | 查看可用本地模拟配置 | `s03ft sim list` |
 | 0x9e8b 跟随策略的回测（v2.105） | `s03ft follow data` 下载公开数据，`s03ft follow backtest` 核对并回测 |
+| 六个模块的开关（v2.107，`on` / `off` 只由你运行） | `s03-modules status`，`sudo s03-modules on`，`sudo s03-modules off <模块>` |
 | AI 因子交易员（v2.106，只用于本地模拟盘） | `s03ft ai check` 看今天的因子表，`s03ft ai report` 看测试进度 |
 | 查看官方模拟盘命令 | `s03ft testnet --help` |
 | 查看观察与计划管理命令 | `s03ft market --help`、`s03ft plan --help` |
@@ -221,7 +223,7 @@ Hermes 通过白名单代理操作。Agent 不接触密钥，不直接下单，�
 
 代理通过受信任的本地 Freqtrade API 核验环境和方案摘要。摘要不覆盖全部运行参数。官方模拟盘重载后必须先暂停，只有原本运行且复查通过的实例才能继续运行。
 
-启用第二步（全权运营）的步骤见 [docs/AGENT_OPERATOR.md](docs/AGENT_OPERATOR.md#启用第二步由你在服务器上完成)：复制并填写边界文件（root 0644，含自动回退阈值），确认基准配置，先启用 `s03-agent-guard.timer`，档位改为 2，重启代理，再启用 `s03-wake-operator.timer`。默认不启用。
+启用第二步（全权运营）的步骤见 [docs/AGENT_OPERATOR.md](docs/AGENT_OPERATOR.md#启用第二步由你在服务器上完成)：复制并填写边界文件（root 0644，含自动回退阈值），确认基准配置，先启用 `s03-agent-guard.timer`，档位改为 2，重启代理，再启用 `s03-wake-operator.timer`。v2.107 起默认在 2027-03-01（8 周实测结束后）由 `s03-modules` 自动完成，见[六个模块](docs/MODULES.md)。
 
 ### 启用第一步（切换方案）
 
@@ -314,6 +316,7 @@ flowchart TD
 | v2.104 | 0x9e8b 首仓跟随策略：单独的本地模拟盘实例，默认不启用；不改框架、现有配置和 `s03ft/live.py` | [0x9e8b 首仓跟随](docs/FOLLOW_0X9E8B.md) |
 | v2.105 | 0x9e8b 首仓跟随的回测：重放他的历史真实成交，先核对能否重现原检验，再跑框架版并逐笔对照；不改交易规则 | [回测](docs/FOLLOW_0X9E8B.md#回测v2105) |
 | v2.106 | AI 因子交易员：LLM 每天按因子表和中长线波段风格打分、开仓、定大小和止损、平仓，风险上限仍由框架执行；登记后跑 12 周，和“只按因子排名”比较一次。单独的本地模拟盘，默认不启用 | [AI 因子交易员](docs/AI_FACTOR.md) |
+| v2.107 | 六个模块默认开启：安装脚本装好并启动交易计划、研究、临场交易员（只记纸面）、0x9e8b、AI 因子，运营者在 8 周实测结束后（2027-03-01）自动开启；每个可单独关掉，缺密钥的跳过并提示。各岗位的模型改由 agent 自己选，框架只记录 | [六个模块](docs/MODULES.md) |
 | v2.83–v2.84 | 第三步临场下单：模拟盘实测验收（要等前面各步启用后由你安排）、真钱试点（未开发，等关卡 3 由你决定） | 计划，见下方[第三阶段路线图](#第三阶段路线图临场下单) |
 
 研究数据库提前做，是为了在交易执行模块开发期间就开始积累真实的前向研究记录。

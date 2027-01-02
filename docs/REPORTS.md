@@ -25,7 +25,7 @@
 3. 把令牌放到服务器：`sudo install -o s03reports -g s03reports -m 0600 gdrive-token.json /etc/s03/gdrive-token.json`，然后删掉本地副本。
 4. 编辑 `/etc/s03/reports.env`，填 `S03_GDRIVE_FOLDER_ID`（浏览器打开文件夹，地址栏 `folders/` 后面那一串）。
 5. 先手动跑一次：`sudo systemctl start s03-reports-fetch.service`，看 `journalctl -u s03-reports-fetch -u s03-reports-extract`。
-6. 没问题再启用每周扫描：`sudo systemctl enable --now s03-reports-fetch.timer`（周六 01:00 UTC 是示例值，可以改 timer）。
+6. 没问题再启用每周扫描：`sudo s03-modules on research`（v2.107；等于 `systemctl enable --now s03-reports-fetch.timer`）（周六 01:00 UTC 是示例值，可以改 timer）。
 
 ## 每周发生什么
 

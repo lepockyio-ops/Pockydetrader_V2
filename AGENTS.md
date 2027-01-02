@@ -22,9 +22,11 @@
 - 子 agent 失败就如实报告，不要自己接手执行命令。完整流程见 `deploy/hermes/AGENTS.md`。
 - **代你交易·第一阶段**（v2.54，限模拟盘，默认观察。每次决策须记录编号、理由、数据依据与置信度，维持用 `s03ft gate maintain`）：`s03-trader` 角色可以用 `s03ft gate preset` 在 Pocky 写好的方案清单（`/etc/s03/agent-presets.json`）之间切换、只调低风险，
   仅在独立授权时用 `s03ft gate resume` 恢复监控的关键告警自动暂停。规则（间隔、空仓换策略、恢复条件）由白名单代理强制执行，见 `deploy/hermes/roles/s03-trader.md`。
-- **第二步·全权运营**（v2.66–v2.70 开发版，档位 2，默认关闭）：只有在 Pocky 写好并启用 `/etc/s03/agent-bounds.json` 且档位为 2 时，运营者 `s03-operator`（没有工具，只返回 JSON）才会被 `s03-hermes-operator` 唤醒，由脚本校验后调用 `s03ft gate tune|strategy|allocate`：在边界内选交易对、调风险系数（≤ 1）、按编号换参数、启用登记过且判定通过的策略、在默认策略和交易计划之间分风险份额。对话里不要直接调用这三个命令。
+- **六个模块的开关**（v2.107，用户决定 2027-01-02：默认全部开启）：交易计划、研究、临场交易员（影子模式）、运营者（2027-03-01 起）、0x9e8b 跟随、AI 因子交易员由 `deploy/install.sh` 或 `sudo s03-modules on` 打开，缺的授权文件由它按 `docs/MODULES.md` 列出的数值生成。
+  `s03-modules on` 和 `s03-modules off` 只由 Pocky 以 root 运行，不要代做；`install.sh` 会顺带打开模块，列给 Pocky 确认时要写明；`s03-modules status` 只读，可以运行。生成的授权文件和边界文件与 Pocky 手写的同等对待：不要修改，也不要建议放宽里面的数值。
+- **第二步·全权运营**（v2.66–v2.70 开发版，档位 2；v2.107 起默认在 2027-03-01 自动开启，8 周实测期间必须保持关闭）：只有在 `/etc/s03/agent-bounds.json` 已启用（由 Pocky 写，或由 `s03-modules` 生成）且档位为 2 时，运营者 `s03-operator`（没有工具，只返回 JSON）才会被 `s03-hermes-operator` 唤醒，由脚本校验后调用 `s03ft gate tune|strategy|allocate`：在边界内选交易对、调风险系数（≤ 1）、按编号换参数、启用登记过且判定通过的策略、在默认策略和交易计划之间分风险份额。对话里不要直接调用这三个命令。
   自动回退后第二步被锁定，不要删除锁定标记（`/var/lib/s03-ft/agent-step2-lock.json`）或基准配置（`/etc/s03/agent-baseline.json`），解锁只由 Pocky 操作。不要读写或建议修改边界文件里的数值，被拒绝就如实报告；见 `docs/AGENT_OPERATOR.md`。
-- **第三阶段准备·影子模式**（v2.77–v2.78 开发版，档位 3，默认关闭，**不下单**；v2.87 的 `s03ft live-doctor` 只读体检可以运行）：只有在 Pocky 写好并启用 `/etc/s03/agent-live/bounds.json`、档位文件 `/etc/s03/agent-live/agent-level` 为 3 时，临场交易员 `s03-live-trader`（没有工具，只返回 JSON）才会被 `s03-hermes-live` 唤醒，决定由 `s03ft live record` 按边界核对后记成纸面成交。不要写档位文件或边界文件，不要读写或建议修改边界里的数值，不要启用 `s03-wake-live.timer`（由用户决定）；对话里不要手动调用 `s03ft live record` 伪造记录。见 `docs/AGENT_LIVE.md`。
+- **第三阶段准备·影子模式**（v2.77–v2.78 开发版，档位 3，v2.107 起默认开启影子模式，**不下单**；v2.87 的 `s03ft live-doctor` 只读体检可以运行）：只有在 `/etc/s03/agent-live/bounds.json` 已启用（由 Pocky 写，或由 `s03-modules` 生成）、档位文件 `/etc/s03/agent-live/agent-level` 为 3 时，临场交易员 `s03-live-trader`（没有工具，只返回 JSON）才会被 `s03-hermes-live` 唤醒，决定由 `s03ft live record` 按边界核对后记成纸面成交。不要写档位文件或边界文件，不要读写或建议修改边界里的数值，不要启用或停用 `s03-wake-live.timer`（由用户用 `s03-modules` 开关）；对话里不要手动调用 `s03ft live record` 伪造记录。见 `docs/AGENT_LIVE.md`。
 - **第三阶段·临场单**（v2.79–v2.80、v2.85–v2.86 开发版，限独立官方模拟盘 `s03-freqtrade-live`，默认不安装）：边界 `mode = testnet` 时，`s03-hermes-live` 把已接受的开仓决定的**编号**交给临场代理（`s03ft live-order submit`），由 AgentLive 下单。对话里不要手动调用 `s03ft live-order submit`、`manage` 或 `sync`（`status`、`list`、`show`、`export` 只读，可以用），不要创建或修改 `/etc/s03/agent-live/` 下的任何文件（`ft-config.json`、`testnet.env`、`gate.env`、`gate.token`、v2.88 的 `account.key` 和 `account.json`），不要代 Pocky 运行 `s03ft live-confirm yes|no`（v2.98 逐单确认，`list` 可以用），不要初始化或改写执行库 `/var/lib/s03-ft-live/execution.sqlite`，不要启动或解除暂停这个 bot。见 `docs/AGENT_LIVE_ORDERS.md`。
   除此之外下面“绝对不做”的各条照旧；路线是 第一阶段（切换方案）→ 第二阶段（全权运营）→ 第三阶段（临场下单），每一阶段都由用户决定后再放开。
 - **临场单的熔断与冷却**（v2.81 开发版，默认关闭）：`/etc/s03/agent-live/risk.json` 只由 Pocky 写，不要创建、修改或建议放宽里面的数值；不要删除或修改 `/var/lib/s03-live-risk/` 里的熔断状态和锁定标记；v2.97 的 `guard.json` 和解锁也只由 Pocky 操作。可以运行只读的 `s03ft live-risk status|check`；被拒绝就如实报告，不换方式绕过。见 `docs/AGENT_LIVE_RISK.md`。
@@ -58,7 +60,7 @@ v2.59 的 `s03-reports` 只把给定的一份机构周报整理成结构化记�
 | 纳斯达克 100 成分股快照（美股研究范围） | `s03ft lab universe fetch` |
 | 美股数据（v2.76，公开数据，手动；不要为它加定时器，要加由用户决定） | `s03ft lab usdata perps --exchange <交易所>` → `usdata perp-data --tf 1d|1h` → `usdata stocks`（`--sleep` 不低于 1 秒）、`usdata fred`、`usdata cboe`；复核 `usdata review --tf 1h`；美股因子 `s03ft lab factors --universe us-perps-long`，再 `--universe us-perps` |
 | 官方模拟盘检查（不读凭据值） | `s03ft testnet check --exchange <交易所> --online`（binance、okx、hyperliquid）（`testnet run` 只能由用户启动；不要创建、读取或修改 `testnet-*.env`，不要向用户索要凭据，不要去掉 `fw_testnet_only`） |
-| 模拟端口（Binance / OKX / Hyperliquid，只用公开行情） | `s03ft sim list` / `sim data --exchange <名>` / `sim backtest --exchange <名> --strategy <类名>`（模拟盘 `sim dryrun` 只能由用户启动；不要往配置里填任何密钥，不要去掉 `fw_sim_only`） |
+| 模拟端口（Binance / OKX / Hyperliquid，只用公开行情） | `s03ft sim list` / `sim data --exchange <名>` / `sim backtest --exchange <名> --strategy <类名>`（模拟盘 `sim dryrun` 只能由用户启动，包括用户运行 `s03-modules` 启动的 0x9e8b 和 AI 因子；不要往配置里填任何密钥，不要去掉 `fw_sim_only`） |
 | 固定交易对列表（回测前） | `s03ft pairs freeze --config-file $S03_FT_CONFIG`（只写 `user_data/pairs/`，不改配置） |
 | 偏差检查 | `s03ft research g0 --timerange 20250101-` |
 | 登记样本外起点（回测之前，只能一次） | `s03ft lab idea holdout --id <id> --start <日期>` |

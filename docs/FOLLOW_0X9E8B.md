@@ -41,13 +41,13 @@
 
 ```bash
 s03ft follow data                     # 下载他的历史成交，以及信号标的的小时线、日线和资金费
-cp deploy/follow/follow-0x9e8b-limits.example.json user_data/follow_0x9e8b/limits.json     # 填 risk_per_trade 和 max_open_risk
+cp deploy/follow/follow-0x9e8b-limits.example.json user_data/follow_0x9e8b/limits.json     # v2.107 起已填好 0.002 和 0.02（用户设定）
 s03ft follow backtest
 ```
 
 第二条命令先按原规则（无止损）重算，必须得到 84 笔、+0.20%；对不上时命令返回失败，后面的结果不要用。然后跑框架版并逐笔对照。结果在 `user_data/follow_0x9e8b/backtest/`：`summary.json`（汇总）、`compare.csv`（每个信号一行，含没做的原因）、`backtest.log`（完整日志）。
 
-2026-12-31 的结果（`risk_per_trade` 0.002、`max_open_risk` 0.02，示例值；都已扣 0.11% 成本和资金费）：
+2026-12-31 的结果（`risk_per_trade` 0.002、`max_open_risk` 0.02；都已扣 0.11% 成本和资金费）：
 
 | 口径 | 笔数 | 平均每笔 | 中位 | 胜率 | 最差 | 去掉最好 3 笔 |
 |---|---|---|---|---|---|---|
@@ -66,6 +66,8 @@ s03ft follow backtest
 
 ## 启动（由你执行）
 
+**v2.107 起默认开启**：安装脚本会做完下面全部步骤，单独打开用 `sudo s03-modules on follow`，单笔风险 0.2%、总风险 2%（用户设定 2027-01-02）。别的机器上已经在跑时用 `sudo bash deploy/install.sh --without follow`，不要开第二份。见 [MODULES](MODULES.md)。手动做法：
+
 装在单独的目录，不动主程序 `/opt/s03/ft-s03`，也不影响默认实例、交易计划实例和临场实例。等服务器的 v2.103 升级核对完再做。
 
 ```bash
@@ -73,7 +75,7 @@ sudo git clone <你的仓库目录或地址> /srv/s03-follow
 sudo chown -R s03trader:s03trader /srv/s03-follow/user_data
 sudo cp /srv/s03-follow/deploy/follow/follow-0x9e8b-limits.example.json /etc/s03/follow-0x9e8b-limits.json
 sudo chmod 644 /etc/s03/follow-0x9e8b-limits.json
-sudo nano /etc/s03/follow-0x9e8b-limits.json      # 填 risk_per_trade 和 max_open_risk
+sudo nano /etc/s03/follow-0x9e8b-limits.json      # 核对 risk_per_trade 和 max_open_risk
 
 sudo cp /srv/s03-follow/deploy/follow/s03-follow-0x9e8b.service.example /etc/systemd/system/s03-follow-0x9e8b.service
 sudo systemctl daemon-reload

@@ -26,7 +26,7 @@ GENESIS = "0" * 64
 WAKE_TOLERANCE_MIN = 30   # 唤醒须在登记时刻之后 30 分钟内（防止事后挑时间；示例值）
 NAME = re.compile(r"[A-Za-z0-9_]{1,40}")
 CONFIG_KEYS = {"name", "groups", "venue", "research_pairs", "confirm_pairs", "tf", "format", "funding_tf", "mark_tf",
-               "model", "prompt_version", "periods", "wake_times_utc", "news", "costs", "sim", "criteria",
+               "prompt_version", "periods", "wake_times_utc", "news", "costs", "sim", "criteria",
                "report_cost_monthly"}
 SCHEMA = (
     """CREATE TABLE chain(seq INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, experiment TEXT NOT NULL,
@@ -117,7 +117,7 @@ def _exact(obj, keys, what):
 
 
 def validate_config(c, now):
-    _exact(c, CONFIG_KEYS, "登记配置")
+    _exact(c, CONFIG_KEYS | ({"model"} & set(c) if isinstance(c, dict) else set()), "登记配置")      # model 可省（v2.107）
     if not isinstance(c["name"], str) or not NAME.fullmatch(c["name"]):
         raise ValueError("实验名须为 1–40 位字母、数字或下划线")
     if c["groups"] != list(GROUPS):
@@ -140,6 +140,8 @@ def validate_config(c, now):
             or c["mark_tf"] not in market.DERIV_PERIODS:
         raise ValueError("format、funding_tf 或 mark_tf 无效")
     for key in ("model", "prompt_version"):
+        if key == "model" and key not in c:
+            continue                                         # v2.107：模型由 agent 自己选，不登记就不核对，只记在判断里
         if not isinstance(c[key], str) or not c[key].strip() or len(c[key]) > 100:
             raise ValueError(f"{key} 为空或过长")
     _exact(c["periods"], PERIODS, "periods")
@@ -338,7 +340,7 @@ def record(db, a, now):
         body.update(decision_hash=row["decision_hash"], view=inp["view"],
                     adopted=sum(x["stance"] == "adopted" for x in inp["report_views"]),
                     views_handled=len(inp["report_views"]))
-        same = (inp["model"], inp["prompt_version"]) == (cfg["model"], cfg["prompt_version"])
+        same = inp["model"] == cfg.get("model", inp["model"]) and inp["prompt_version"] == cfg["prompt_version"]
         body["status"] = "ok" if same and a.exit_code == 0 else "mismatch"
     _append(db, now, "call", a.experiment, body)
     return body
