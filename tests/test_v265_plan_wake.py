@@ -103,6 +103,7 @@ class Fake:
         self.calls.append((cmd, kw))
         out, rc = {"ok": True}, 0
         if cmd[0].endswith("freqtrade"):
+            assert Path(cmd[cmd.index("--userdir") + 1]).is_dir()             # v2.108：目录不存在时真的 freqtrade 会报错退出
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if cmd[0] == plan.WAKE:
             if cmd[1] == "s03-observer":
@@ -256,7 +257,13 @@ def test_check_routes_actions_to_plan_gate(tmp_path):
     assert plan.main(["check"], run=fake, env=_env(tmp_path), now=Clock()) == 0
     acts = [g[2:] for g in fake.gate() if g[2] != "list"]
     assert acts == [["cancel", "p-wait"], ["tighten", "p-fill", "2950.5", "ac202612210016p01"]]
-    assert not any(c[0][0].endswith("freqtrade") for c in fake.calls)       # 检查不下载
+    dl = [i for i, c in enumerate(fake.calls) if c[0][0].endswith("freqtrade")]     # v2.108：检查前更新要检查的交易对
+    first = next(i for i, c in enumerate(fake.calls) if c[0][1:3] == ["market", "snapshot"])
+    cmd = fake.calls[dl[0]][0]
+    assert len(dl) == 1 and dl[0] < first and cmd[cmd.index("--pairs") + 1:cmd.index("--timeframes")] == ["BTC/USDT:USDT", "ETH/USDT:USDT"]
+    idle = Fake(plans=[])
+    assert plan.main(["check"], run=idle, env=_env(tmp_path), now=Clock()) == 0
+    assert not any(c[0][0].endswith("freqtrade") for c in idle.calls)        # 没有要检查的计划就不下载
     skipped = [r for r in _log(tmp_path) if r["event"] == "check_skipped"]
     assert {r["plan_id"] for r in skipped} == {"p-claim", "p-other"}
 

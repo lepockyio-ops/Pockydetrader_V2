@@ -31,8 +31,8 @@
   "confirm_pairs": ["SOL/USDT:USDT"],
   "tf": ["15m", "1h", "4h"],
   "format": "feather",
-  "funding_tf": "8h",
-  "mark_tf": "8h",
+  "funding_tf": "1h",
+  "mark_tf": "1h",
   "prompt_version": "s03-observer-v2.60",
   "periods": {
     "observe": {"start": "2027-01-04T00:00:00Z", "end": "2027-03-01T00:00:00Z"},
@@ -73,7 +73,7 @@ s03ft forward register --config abc_2027q1.json
 
 ## 运行
 
-安装后有 `s03-hermes-forward` 和 `s03-wake-forward.timer`，没登记实验时不启用。登记实验后，在 `/etc/s03/forward.env` 填实验名和行情目录，再由你打开（v2.107）：
+安装后有 `s03-hermes-forward` 和 `s03-wake-forward.timer`，没登记实验时不启用。登记实验后，在 `/etc/s03/forward.env` 填实验名和行情目录，再由你打开（v2.107）。v2.108 起每次唤醒前自动更新行情，所以行情目录要让 agent 账号能写，建议用 `/var/lib/s03-live/forward/futures`；以前装的 `forward.env` 写的是 `/opt/s03` 下的目录，要自己改：
 
 ```bash
 sudo s03-modules on research

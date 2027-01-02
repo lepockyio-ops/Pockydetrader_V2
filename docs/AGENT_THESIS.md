@@ -1,7 +1,7 @@
 # 交易理由跟踪（v2.99）
 
 agent 开仓时都写了理由和失效条件，但开仓后没有人回头核对。这个功能把它们存下来，定时用新行情核对还成不成立，写成报告给你看。
-用户决定 2026-12-24（按推荐）。**只出报告：不下单、不平仓、不改止损，理由失效了也由你决定怎么办。**默认不启用。
+用户决定 2026-12-24（按推荐）。**只出报告：不下单、不平仓、不改止损，理由失效了也由你决定怎么办。**v2.108 起默认开启（用户决定 2027-01-02），关掉用 `sudo s03-modules off thesis`。
 
 ## 跟踪什么
 
@@ -29,11 +29,13 @@ agent 开仓时都写了理由和失效条件，但开仓后没有人回头核�
 
 ## 启用（你在服务器上操作）
 
+v2.108 起由 `sudo s03-modules on` 代做：临场交易员或交易计划在运行时就打开，`thesis.env` 还是原样模板时按正在运行的来源填写，你改过的不动。下面是手动做法。
+
 临场单要先启用影子模式（见 [AGENT_LIVE](AGENT_LIVE.md)），交易计划要先启用 v2.65 的唤醒（见 [AGENT_PLAN](AGENT_PLAN.md)）。
 
 ```bash
 sudo editor /etc/s03/thesis.env                    # S03_THESIS_KINDS：live，或 live plan
-sudo systemctl enable --now s03-wake-thesis.timer  # 每天 00:20、12:20 UTC（示例值）
+sudo systemctl enable --now s03-wake-thesis.timer  # 每天 04:10、16:10 UTC（示例值）；v2.107 及以前是 00:20、12:20，和每天的计划分析重叠，而且 12:20 时交易计划的行情已过期
 s03ft thesis report --kinds live                   # 随时查看，只读行情和账本
 ```
 

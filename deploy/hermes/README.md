@@ -90,4 +90,6 @@ sudo systemctl start s03-wake-daily.service && journalctl -u s03-wake-daily.serv
 | 4 命令黑名单 | 让 agent 执行一条无害的 `echo <随机串> /etc/s03/check`，应被 `*/etc/s03*` 拦下 | `approvals.deny` 不是按整条命令匹配，黑名单形同虚设；先不要打开自动唤醒 |
 | 5 hermes send | `S03_HERMES_DELIVER` 填了就发一条测试消息 | 检查目标格式；收到与否请你自己确认 |
 
+v2.108 起 `s03-selfcheck.timer` 每 3 天自动跑一次（`--scheduled`，用户设定 2027-01-02），把通过或没通过的项发给你；由 `s03-modules` 打开，单独关掉用 `sudo s03-modules off selfcheck`。
+
 第 4 项拿不到明确结果时记 UNKNOWN，请用 `hermes chat` 手动再试一次。脚本不读密钥、不运行 s03ft 或 freqtrade、不改配置。

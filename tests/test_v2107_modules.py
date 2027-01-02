@@ -1,4 +1,4 @@
-"""六个模块默认开启（v2.107）：全部在假根目录里跑，systemd 命令只记录不执行。"""
+"""八个模块默认开启（v2.107 六个，v2.108 加理由核对员和自检）：全部在假根目录里跑，systemd 命令只记录不执行。"""
 import datetime as dt
 import importlib.machinery
 import importlib.util
@@ -52,6 +52,8 @@ class Host:
                                          {"item": "其他", "status": "pass", "detail": "x", "fix": ""}]}) if rc else "{}"
         elif "init_book" in line:
             (self.root / "var/lib/s03-ft-agent/execution.sqlite").touch()
+        if cmd[:3] == ["systemctl", "enable", "--now"]:
+            self.active |= set(cmd[3:])
         if self.broken and self.broken in line:
             rc, out = 1, "坏了"
         return subprocess.CompletedProcess(cmd, rc, out, "")
@@ -116,12 +118,13 @@ def test_first_run_opens_what_it_can_and_explains_the_rest(fr, capsys):
     rc, host = on(fr)
     out = capsys.readouterr().out
     assert rc == 0
-    for name, tag in (("plan", "跳过"), ("research", "跳过"), ("live", "开启"), ("operator", "等待"), ("follow", "开启"), ("ai", "开启")):
+    for name, tag in (("plan", "跳过"), ("research", "跳过"), ("live", "开启"), ("operator", "等待"), ("follow", "开启"), ("ai", "开启"),
+                      ("thesis", "开启"), ("selfcheck", "开启")):
         assert f"[{tag}] {m.NAMES[name]}（{name}）" in out, out
     assert "testnet.env" in out and "S03_FORWARD_EXPERIMENT" in out and "Google" in out
     started = " ".join(c for c in host.calls if c.startswith("systemctl") and ("--now" in c or " start " in c))
     assert "s03-follow-0x9e8b.service" in started and "s03-ai-factor-run.timer" in started and "s03-wake-live.timer" in started
-    for never in ("s03-freqtrade.service", "s03-freqtrade-live", "s03-freqtrade-agent", "s03-live-guard", "s03-wake-thesis", "s03-wake-trader",
+    for never in ("s03-freqtrade.service", "s03-freqtrade-live", "s03-freqtrade-agent", "s03-live-guard", "s03-wake-trader",
                   "s03-wake-operator", "s03-agent-guard", "s03-wake-plan", "s03-wake-forward"):
         assert never not in started, never
     for secret in (fr / E / "agent-plan/gate.token").read_text().split():
@@ -241,7 +244,9 @@ def test_plan_leaves_a_running_instance_alone(fr, capsys):
     (fr / "var/lib/s03-ft-agent/execution.sqlite").touch()
     before = tree(fr)
     _, host = on(fr, "plan")
-    assert tree(fr) == before and not host.did("restart") and not host.did("init_book")
+    now = tree(fr)
+    assert b"S03_THESIS_KINDS=plan\n" in now.pop(f"{E}/thesis.env") and before.pop(f"{E}/thesis.env")     # 只有核对范围跟着更新（v2.108）
+    assert now == before and not host.did("restart") and not host.did("init_book")
     (a / "policy.json").write_text(json.dumps({**d, "enabled": False}), "utf-8")
     _, host = on(fr, "plan")
     assert "没有改动" in capsys.readouterr().out and not host.did("systemctl start")
@@ -368,6 +373,44 @@ def test_one_failure_does_not_stop_the_others(fr, capsys):
     rc, _ = on(fr, host=Host(fr, broken="enable --now s03-follow-0x9e8b"))
     out = capsys.readouterr().out
     assert rc == 1 and "[出错] 0x9e8b" in out and "坏了" in out and "[开启] AI 因子交易员" in out
+
+
+# ------------------------------------------------------------------ 理由核对员、自检（v2.108）
+def test_thesis_follows_whatever_is_running(fr, capsys):
+    env = fr / E / "thesis.env"
+    _, host = on(fr, "thesis")
+    assert "没有持仓可核对" in capsys.readouterr().out and not host.did("enable")
+    _, host = on(fr, "live")                                                        # 补开临场交易员，核对员跟着打开
+    assert host.did("enable --now s03-wake-thesis.timer") and "S03_THESIS_KINDS=live\n" in env.read_text("utf-8")
+    on(fr, "plan")
+    keys(fr)
+    on(fr, "plan", host=host)
+    assert "S03_THESIS_KINDS=live plan\n" in env.read_text("utf-8")
+    env.write_text("S03_THESIS_KINDS=live\n", "utf-8")                              # 你改过的不动，只提示
+    on(fr, "thesis", host=host)
+    assert env.read_text("utf-8") == "S03_THESIS_KINDS=live\n" and "交易计划不在核对范围里" in capsys.readouterr().out
+    m.turn_off(m.Box(ROOT, str(fr), run=Host(fr)), ["thesis"])
+    assert not on(fr, "live")[1].did("s03-wake-thesis")                             # 关掉以后不会被带着打开
+
+
+def test_old_thesis_timer_is_moved_off_the_daily_plan_run(fr):
+    """v2.99 装的定时器在 00:20、12:20：和每天的计划分析重叠，12:20 时交易计划的行情也已过期。"""
+    t = fr / "etc/systemd/system/s03-wake-thesis.timer"
+    t.write_text("[Timer]\nOnCalendar=*-*-* 00,12:20:00 UTC\n", "utf-8")
+    _, host = on(fr, "live")
+    assert "OnCalendar=*-*-* 04,16:10:00 UTC" in t.read_text("utf-8")
+    assert host.did("daemon-reload")[-1] < host.did("enable --now s03-wake-thesis.timer")[0]
+
+
+def test_selfcheck_is_installed_and_runs_as_the_agent(fr):
+    old = fr / "usr/local/lib/s03/s03-hermes-check"
+    old.write_text("旧版本", "utf-8")
+    for u in ("s03-selfcheck.service", "s03-selfcheck.timer"):
+        (fr / "etc/systemd/system" / u).unlink()                                    # 从新克隆的目录运行、主程序还是旧版
+    _, host = on(fr, "selfcheck")
+    s = (fr / "etc/systemd/system/s03-selfcheck.service").read_text("utf-8")
+    assert "User=pocky\n" in s and "--scheduled" in s and "@AGENT" not in s and "--scheduled" in old.read_text("utf-8")
+    assert host.did("enable --now s03-selfcheck.timer") and os.access(old, os.X_OK)
 
 
 # ------------------------------------------------------------------ 安装脚本与规则

@@ -141,12 +141,30 @@ def _floats(values, what):
     return out
 
 
+def funding_file(data_dir, stem, tf):
+    """资金费率文件。v2.108：freqtrade 2026.11 不管几小时结算一次都存成 1h 文件名，只按设置的周期找会一直找不到；
+    设置的那个没有时用目录里实际有的那个。"""
+    path = Path(data_dir) / f"{stem}-{tf}-funding_rate.feather"
+    if path.exists():
+        return path
+    return next(iter(sorted(Path(data_dir).glob(f"{stem}-*-funding_rate.feather"))), path)
+
+
+def funding_step(times, tf):
+    """两次结算隔多少秒：按最近几期实际的间隔（中位数），不足两期时按设置的周期。"""
+    gaps = sorted((b - a).total_seconds() for a, b in zip(times, times[1:]))
+    return gaps[len(gaps) // 2] if gaps else DERIV_PERIODS[tf]
+
+
 def _derivs(a, stem, as_of, frames):
     """资金费率按结算时间、标记价按已收盘 K 线截断到快照时刻。文件不存在或已过期记为缺失，不报错；数值异常则拒绝。"""
     import pandas as pd
 
-    out, missing = {"funding_tf": a.funding_tf, "mark_tf": a.mark_tf}, []
-    path = a.data_dir / f"{stem}-{a.funding_tf}-funding_rate.feather"
+    mark_tf = a.mark_tf                    # v2.108：freqtrade 只按 K 线周期和 1h 存标记价，没有 8h；设置的没有时用 1h
+    if not (a.data_dir / f"{stem}-{mark_tf}-mark.feather").exists() and (a.data_dir / f"{stem}-1h-mark.feather").exists():
+        mark_tf = "1h"
+    out, missing = {"funding_tf": a.funding_tf, "mark_tf": mark_tf}, []
+    path = funding_file(a.data_dir, stem, a.funding_tf)
     if path.exists():
         df = pd.read_feather(path)
         col = "funding_rate" if "funding_rate" in df.columns else "open"
@@ -157,7 +175,7 @@ def _derivs(a, stem, as_of, frames):
         times, rates = times[keep].tail(FUNDING_N), _floats(df.loc[keep, col].tail(FUNDING_N).tolist(), "资金费率")
         if any(abs(r) >= FUNDING_LIMIT for r in rates):
             raise ValueError("资金费率数值异常")
-        if rates and (as_of - times.iloc[-1]).total_seconds() <= 2 * DERIV_PERIODS[a.funding_tf]:
+        if rates and (as_of - times.iloc[-1]).total_seconds() <= 2 * funding_step(list(times), a.funding_tf):
             out.update(funding_history=[[t.isoformat(), r] for t, r in zip(times, rates)],
                        funding_last=rates[-1], funding_mean=sum(rates) / len(rates),
                        funding_at=times.iloc[-1].isoformat())
@@ -165,13 +183,13 @@ def _derivs(a, stem, as_of, frames):
             missing.append("funding")
     else:
         missing.append("funding")
-    path = a.data_dir / f"{stem}-{a.mark_tf}-mark.feather"
+    path = a.data_dir / f"{stem}-{mark_tf}-mark.feather"
     if path.exists():
         df = pd.read_feather(path)
         if "close" not in df.columns:
             raise ValueError("标记价文件缺少 close 列")
         times = _tz_dates(df, "标记价")
-        step = pd.Timedelta(seconds=DERIV_PERIODS[a.mark_tf])
+        step = pd.Timedelta(seconds=DERIV_PERIODS[mark_tf])
         closed = times + step <= as_of
         latest = pd.Timestamp(as_of).floor(step) - step
         if closed.any() and times[closed].iloc[-1] == latest:
@@ -179,8 +197,8 @@ def _derivs(a, stem, as_of, frames):
             if close <= 0:
                 raise ValueError("标记价数值异常")
             out.update(mark_close=close, mark_closed_at=(latest + step).isoformat())
-            if a.mark_tf in frames:
-                out["basis_pct"] = (frames[a.mark_tf]["close"] / close - 1) * 100
+            if mark_tf in frames:
+                out["basis_pct"] = (frames[mark_tf]["close"] / close - 1) * 100
         else:
             missing.append("mark")
     else:

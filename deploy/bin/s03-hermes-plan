@@ -97,18 +97,24 @@ def _download(run, env, s, log):
         return
     data = Path(s["data_dir"])
     datadir = env.get("S03_PLAN_DL_DATADIR", "").strip() or str(data.parent if data.name == "futures" else data)
+    userdir = Path(datadir) / "ft-userdir"                   # v2.108：定时器从 / 启动，不给这个目录 freqtrade 会直接报错退出
     cmd = [env.get("S03_FREQTRADE_BIN", "/opt/s03/venv/bin/freqtrade"), "download-data"]
     if env.get("S03_PLAN_FT_CONFIG", "").strip():
         cmd += ["-c", env["S03_PLAN_FT_CONFIG"].strip()]
     cmd += ["--exchange", s["exchange"], "--trading-mode", "futures", "--pairs", *s["pairs"],
             "--timeframes", *s["tf"], "--candle-types", "futures", "funding_rate", "mark",
-            "--days", env.get("S03_PLAN_DOWNLOAD_DAYS", "30").strip(), "--datadir", datadir,
+            "--days", env.get("S03_PLAN_DOWNLOAD_DAYS", "30").strip(), "--datadir", datadir, "--userdir", str(userdir),
             "--data-format-ohlcv", s["format"]]
+    error = None
     try:
-        rc = getattr(run(cmd, capture_output=True, text=True, timeout=600), "returncode", 1)
-    except (OSError, subprocess.TimeoutExpired):
-        rc = 124
-    log("download", exit_code=rc)
+        userdir.mkdir(parents=True, exist_ok=True)
+        r = run(cmd, capture_output=True, text=True, timeout=600)
+        rc = getattr(r, "returncode", 1)
+        if rc:
+            error = ((getattr(r, "stderr", "") or getattr(r, "stdout", "") or "").strip().splitlines() or [""])[-1][-200:]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        rc, error = 124, type(e).__name__
+    log("download", exit_code=rc, **({"error": error} if error else {}))
 
 
 def _snapshot(run, s, wake, pair):
@@ -257,6 +263,10 @@ def check(run, env, s, log, now, clock):
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         log("plan_list_failed", error=str(e)[:200])
         return 1
+    # v2.108：检查前也要更新行情。以前只有每天的分析会下载，到检查时最新的 15 分钟 K 线早已过期，快照一律被拒
+    need = {p.get("pair") for p in plans if p.get("state") in CHECK_ACTIONS}
+    if need & set(s["pairs"]):
+        _download(run, env, {**s, "pairs": [p for p in s["pairs"] if p in need]}, log)
     stamp = now().strftime("%Y%m%d%H%M")
     failed = 0
     for i, plan in enumerate(plans):

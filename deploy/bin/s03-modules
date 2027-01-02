@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""六个模块的开关（v2.107，用户决定 2027-01-02：默认全部开启）。只由用户以 root 运行，agent 不得调用 on / off。
+"""八个模块的开关（v2.107 六个，v2.108 加理由核对员和自检；用户决定 2027-01-02：默认全部开启）。只由用户以 root 运行，agent 不得调用 on / off。
 
   sudo s03-modules on [模块…] [--without 模块,模块] [--agent-user 账号] [--operator-from 2027-03-01]
   sudo s03-modules off 模块…        # 停掉并记住，以后重装也不会再打开
@@ -8,6 +8,7 @@
   follow    0x9e8b 首仓跟随（本地模拟盘）          plan      交易计划（OKX 官方模拟盘）
   ai        AI 因子交易员（本地模拟盘）            live      临场交易员（影子模式，只记纸面成交）
   research  前向实验 + 机构周报（只做研究记录）    operator  运营者（默认 2027-03-01 起自动开启）
+  thesis    理由核对员（只出报告）                  selfcheck 自检（每 3 天一次，把结果发给你）
 
 install.sh 最后会运行 on；也可以从新克隆的目录单独运行（sudo python3 deploy/bin/s03-modules on），不更新主程序 /opt/s03。
 规则：已有的配置和授权文件一律不覆盖；缺密钥或缺数值的模块跳过并说明；某个模块出错不影响其他模块。
@@ -30,7 +31,8 @@ from pathlib import Path
 OPERATOR_FROM = "2027-03-01"                       # 用户设定 2027-01-02：8 周实测结束后再开，以免影响实测
 CRYPTO = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
 OKX_KEYS = ("FREQTRADE__EXCHANGE__KEY", "FREQTRADE__EXCHANGE__SECRET", "FREQTRADE__EXCHANGE__PASSWORD")
-NAMES = {"plan": "交易计划", "research": "研究", "live": "临场交易员", "operator": "运营者", "follow": "0x9e8b 跟随", "ai": "AI 因子交易员"}
+NAMES = {"plan": "交易计划", "research": "研究", "live": "临场交易员", "operator": "运营者", "follow": "0x9e8b 跟随", "ai": "AI 因子交易员",
+         "thesis": "理由核对员", "selfcheck": "自检"}
 ALIASES = {"0x9e8b": "follow", "ai-factor": "ai"}
 UNITS = {
     "plan": ("s03-wake-plan.timer", "s03-plan-check.timer", "s03-plan-report.timer"),
@@ -39,6 +41,8 @@ UNITS = {
     "operator": ("s03-operator-on.timer", "s03-wake-operator.timer", "s03-agent-guard.timer"),
     "follow": ("s03-follow-0x9e8b.service",),
     "ai": ("s03-ai-factor-run.timer", "s03-ai-factor.service"),
+    "thesis": ("s03-wake-thesis.timer",),
+    "selfcheck": ("s03-selfcheck.timer",),
 }
 PLAN_BOT = ("s03-ft-agent-monitor", "s03-freqtrade-agent", "s03-ft-agent-gate")
 # 复制到单独目录时不带的内容（和 install.sh 相同，另去掉本地运行产生的文件）
@@ -136,6 +140,17 @@ class Box:
         miss = [n for n in names if not self.p(self.unit(n)).exists()]
         if miss:
             raise Skip(f"没有安装 {'、'.join(miss)}：先运行 sudo bash deploy/install.sh")
+
+    def ship_unit(self, name: str) -> None:
+        """安装或更新框架自己的单元文件（和 install.sh 一样的替换），不含用户设定。"""
+        text = (self.src / "deploy/hermes/systemd" / name).read_text("utf-8")
+        for k, v in (("@AGENT_USER@", self.agent), ("@AGENT_GROUP@", self.group), ("@AGENT_HOME@", self.home)):
+            text = text.replace(k, v)
+        f = self.p(self.unit(name))
+        if not f.exists() or f.read_text("utf-8") != text:
+            f.write_text(text, "utf-8")
+            f.chmod(0o644)
+            self.systemctl("daemon-reload")
 
     def own_copy(self, dst: str, needs: str, owner: str) -> bool:
         """把当前版本复制成这个模块自己的目录；已有目录一律不动（测试期间不能换代码）。"""
@@ -237,6 +252,8 @@ def research(b: Box) -> str:
     if b.env("/etc/s03/forward.env").get("S03_FORWARD_EXPERIMENT"):
         b.systemctl("enable", "--now", "s03-wake-forward.timer")
         done.append("前向实验的定时唤醒已启动")
+        if b.env("/etc/s03/forward.env").get("S03_FORWARD_DATA_DIR", "").startswith("/opt/s03/"):
+            done.append("注意：S03_FORWARD_DATA_DIR 在 /opt/s03 下，agent 账号写不了，行情不会更新。改成 /var/lib/s03-live/forward/futures")
     else:
         miss.append("前向实验：还没登记。登记后把实验名填进 /etc/s03/forward.env 的 S03_FORWARD_EXPERIMENT（docs/FORWARD.md）")
     e = b.env("/etc/s03/reports.env")
@@ -374,7 +391,40 @@ def operator(b: Box) -> str:
     return "已开启：每周一东京 10:30 唤醒，只能在 /etc/s03/agent-bounds.json 的范围内调整模拟盘"
 
 
-MODULES = {"plan": plan, "research": research, "live": live, "operator": operator, "follow": follow, "ai": ai}
+def thesis(b: Box) -> str:
+    """理由核对员：只出报告。核对哪些来源取决于临场交易员和交易计划开没开。"""
+    b.need_units("s03-wake-thesis.service")
+    kinds = [k for k, u in (("live", "s03-wake-live.timer"), ("plan", "s03-wake-plan.timer")) if b.running(u)]
+    if not kinds:
+        raise Skip("临场交易员和交易计划都没在运行，没有持仓可核对。开了其中一个后会自动打开")
+    f, blank = b.p("/etc/s03/thesis.env"), (b.src / "deploy/thesis.env.example").read_text("utf-8")
+    b.new("/etc/s03/thesis.env", blank)
+    if f.read_text("utf-8") == blank:                                       # 还是原样的模板才填，你改过的不动
+        f.write_text(blank.replace("S03_THESIS_KINDS=live\n", f"S03_THESIS_KINDS={' '.join(kinds)}\n"), "utf-8")
+    b.ship_unit("s03-wake-thesis.timer")
+    b.systemctl("enable", "--now", "s03-wake-thesis.timer")
+    have = b.env("/etc/s03/thesis.env").get("S03_THESIS_KINDS", "live").split()
+    more = [NAMES[k] for k in kinds if k not in have]
+    return (f"每天东京 01:10 和 13:10 核对{'、'.join(NAMES.get(k, k) for k in have)}的持仓理由，只出报告"
+            + (f"\n/etc/s03/thesis.env 是你改过的，没有动；{'、'.join(more)}不在核对范围里" if more else ""))
+
+
+def selfcheck(b: Box) -> str:
+    b.need_units("s03-hermes-alerts.service")                               # 只有 Hermes 版有
+    lib = b.p("/usr/local/lib/s03/s03-hermes-check")
+    lib.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(b.src / "deploy/bin/s03-hermes-check", lib)             # 只有自检用它；旧版不认定时参数
+    lib.chmod(0o755)
+    b.ship_unit("s03-selfcheck.service")
+    b.ship_unit("s03-selfcheck.timer")
+    b.systemctl("enable", "--now", "s03-selfcheck.timer")
+    where = "结果发给你" if b.env("/etc/s03/hermes.env").get("S03_HERMES_DELIVER") else \
+        "S03_HERMES_DELIVER 没填，结果只在 journalctl -u s03-selfcheck"
+    return f"每 3 天东京 12:10 检查一次，{where}"
+
+
+MODULES = {"plan": plan, "research": research, "live": live, "operator": operator, "follow": follow, "ai": ai,
+           "thesis": thesis, "selfcheck": selfcheck}
 
 
 # ------------------------------------------------------------------ 开关状态
@@ -406,6 +456,8 @@ def turn_on(b: Box, names: list[str], without: list[str], when: str | None, sche
         me.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(__file__, me)
         me.chmod(0o755)
+    if names and "thesis" not in names and "thesis" not in off and {"plan", "live"} & set(names):
+        names = [*names, "thesis"]                                          # 补开了其中一个，核对范围也跟着更新
     bad = 0
     print("\n== 模块（默认全部开启；关掉某个：sudo s03-modules off <模块>）")
     for name in names or MODULES:

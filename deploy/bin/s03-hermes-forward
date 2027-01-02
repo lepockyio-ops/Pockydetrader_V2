@@ -3,7 +3,7 @@
 
   s03-hermes-forward <实验名>
 
-对本期登记的每个交易对：先用 s03ft forward snapshot 从一份行情读数派生 A、B、C 三份快照，
+先用 freqtrade download-data 更新公开行情（v2.108；S03_FORWARD_DOWNLOAD=0 跳过）。对本期登记的每个交易对：先用 s03ft forward snapshot 从一份行情读数派生 A、B、C 三份快照，
 再按随机顺序依次用 s03-hermes-wake s03-observer 叫醒观察员（只开 delegation，角色说明由 s03-hermes-wake 内联），
 每组调用结束后用 s03ft forward record 记下顺序、耗时和退出码。某一组失败不影响其他组，这次唤醒记为不完整。
 本程序不读令牌，不调用 gate，不碰交易服务。由 s03-wake-forward.timer 触发（只安装不启用）。
@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
 S03FT = os.environ.get("S03FT_BIN", "/usr/local/bin/s03ft")
@@ -27,6 +28,26 @@ def _json(run, args, timeout=120):
     if r.returncode or not body.get("ok"):
         raise ValueError(body.get("error") or f"s03ft forward {args[0]} 失败")
     return body
+
+
+def download(run, env, st, data_dir) -> None:
+    """公开行情，不需要密钥。失败时仍用目录里已有的数据，过旧的会被快照拒绝。"""
+    if env.get("S03_FORWARD_DOWNLOAD", "1").strip() == "0" or not st.get("venue"):
+        return
+    data = Path(data_dir)
+    datadir = data.parent if data.name == "futures" else data
+    userdir = datadir / "ft-userdir"                         # 定时器从 / 启动，不给这个目录 freqtrade 会直接报错退出
+    cmd = [env.get("S03_FREQTRADE_BIN", "").strip() or "/opt/s03/venv/bin/freqtrade", "download-data", "--exchange", st["venue"],
+           "--trading-mode", "futures", "--pairs", *st["pairs"], "--timeframes", *st["tf"],
+           "--candle-types", "futures", "funding_rate", "mark", "--days", env.get("S03_FORWARD_DOWNLOAD_DAYS", "").strip() or "30",
+           "--datadir", str(datadir), "--userdir", str(userdir), "--data-format-ohlcv", st["format"]]
+    try:
+        userdir.mkdir(parents=True, exist_ok=True)
+        r = run(cmd, capture_output=True, text=True, timeout=600)
+        if r.returncode:
+            print("行情下载失败：" + ((r.stderr or r.stdout or "").strip().splitlines() or [""])[-1][-200:])
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"行情下载失败：{type(e).__name__}")
 
 
 def main(argv=None, run=subprocess.run, env=None, rng=random.SystemRandom(), clock=time.monotonic, now=None) -> int:
@@ -48,6 +69,7 @@ def main(argv=None, run=subprocess.run, env=None, rng=random.SystemRandom(), clo
     if not st.get("period") or not st.get("on_schedule"):
         print("不在登记的期间或唤醒时间内，本次不唤醒")
         return 0
+    download(run, env, st, data_dir)
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d%H%M")
     failed = 0
     for i, pair in enumerate(st["pairs"]):

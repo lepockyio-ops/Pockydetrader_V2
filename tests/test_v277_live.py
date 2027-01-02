@@ -369,6 +369,7 @@ class Fake:
     def __call__(self, cmd, **kw):
         self.calls.append((cmd, kw))
         if cmd[0].endswith("freqtrade"):
+            assert Path(cmd[cmd.index("--userdir") + 1]).is_dir()             # v2.108：目录不存在时真的 freqtrade 会报错退出
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if cmd[0] == driver.WAKE:
             body = json.loads(kw["input"])

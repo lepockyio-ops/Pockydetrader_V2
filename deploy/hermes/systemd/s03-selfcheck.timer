@@ -1,0 +1,10 @@
+[Unit]
+Description=v2.108：每 3 天自检一次（用户设定 2027-01-02；由 s03-modules 启用）
+
+[Timer]
+# 每天东京 12:10 触发，脚本只在每第 3 天真的检查。systemd 写不出固定的 3 天间隔：按日期写月底会变成 1 天
+OnCalendar=*-*-* 03:10:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target
